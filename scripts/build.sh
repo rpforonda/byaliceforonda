@@ -23,7 +23,7 @@ cp -R public/. "$OUT/"
 
 echo "==> fonts (self-hosted, so no visitor IPs go to Google)"
 : > "$OUT/fonts.css"
-for f in nunito/400 nunito/600 nunito/700 poppins/400 lora/400 lora/400-italic ms-madi/400; do
+for f in nunito/400 nunito/600 nunito/700 poppins/400 lora/400 lora/400-italic ms-madi/400 momo-signature/latin-400; do
   pkg="${f%%/*}"
   mkdir -p "$OUT/fonts/$pkg"
   css="node_modules/@fontsource/$f.css"

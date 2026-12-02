@@ -13,6 +13,13 @@
 @import "./pages/privacy.css";
 
 @layer base {
+  /* Header wordmark: Momo Signature, self-hosted (scripts/build.sh), never fetched from Google */
+  .header-wordmark {
+    font-family: "Momo Signature", "Brush Script MT", cursive;
+    font-weight: 400;
+    line-height: 1.2;
+  }
+
   /* Hide caret on non-editable page content (e.g. links/headings) */
   body {
     caret-color: transparent;

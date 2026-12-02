@@ -77,7 +77,7 @@ pub fn Shell(children: Children) -> impl IntoView {
                         <div class="flex items-center justify-start md:justify-center gap-3">
                             <a href="/" class="header-logo-link flex w-fit select-none items-center gap-3 leading-none" aria-label="Alice Foronda, go to home">
                                 <img src="/assets/alice_logopink.jpg" alt="" width="128" height="128" class="block h-12 w-12 rounded-full md:h-16 md:w-16" />
-                                <span class="text-lg font-black lowercase tracking-[0.06em] text-[#352f47] md:text-2xl" aria-hidden="true">"alice foronda"</span>
+                                <span class="header-wordmark text-2xl text-[#352f47] md:text-3xl" aria-hidden="true">"Alice Foronda"</span>
                             </a>
                         </div>
                         <div class="flex flex-shrink-0 items-center gap-3 md:absolute md:right-6 md:top-1/2 md:-translate-y-1/2">

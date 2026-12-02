@@ -27,6 +27,7 @@ fn page(meta: &PageMeta, body: &str, css: &str) -> String {
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/{css}">
+<link rel="preload" href="/fonts/momo-signature/momo-signature-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="modulepreload" href="/pkg/app.js">
 {head}</head>
 <body class="bg-white text-gray-900 antialiased min-h-screen flex flex-col">{body}<script type="module">import init, {{ hydrate }} from "/pkg/app.js"; init({{ module_or_path: "/pkg/app_bg.wasm" }}).then(hydrate);</script>
