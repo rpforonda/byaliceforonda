@@ -7,6 +7,15 @@ built, so it can be reproduced and extended consistently.
 
 > For stack, structure, and how to run the site, see the [README](../README.md).
 
+> **Leptos branch note.** This document was written for the SvelteKit build. The Leptos port
+> keeps the same colours, type, layout classes and per-page CSS (now in `styles/pages/`), with
+> these differences: Svelte components are now Leptos components in `app/src/components/` and
+> `app/src/pages/`; page view transitions and responsive image `srcset` were not ported; the
+> Hoksi Haus Google Form link is replaced by the on-site order form, order status page and
+> `/admin`; and the site is being recentred on Alice's brand collaborations (`/collaborate`,
+> `/media-kit`) with the book and Hoksi Haus as their own pages. File paths below that point at
+> `src/` refer to the SvelteKit version on `main`.
+
 ---
 
 ## 1. Color
