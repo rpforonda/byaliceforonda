@@ -1,6 +1,15 @@
 @import "tailwindcss";
 /* Tailwind reads the class names straight from the Leptos components */
 @source "../app/src";
+/* page styles (from the Svelte <style> blocks) */
+@import "./pages/about.css";
+@import "./pages/cosmic-dash.css";
+@import "./pages/freebies.css";
+@import "./pages/hoksi-haus.css";
+@import "./pages/home.css";
+@import "./pages/order-status.css";
+@import "./pages/page-backdrop.css";
+@import "./pages/privacy.css";
 
 @layer base {
   /* Hide caret on non-editable page content (e.g. links/headings) */

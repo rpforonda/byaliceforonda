@@ -13,6 +13,10 @@ orders = { path = "../orders", features = ["server"] }
 serde.workspace = true
 serde_json.workspace = true
 async-trait = "0.1"
+base64 = "0.22"
+sha2 = { version = "0.10", features = ["oid"] }
+# Cloudflare Access JWT (RS256) verification, pure Rust so it builds for wasm32 without ring.
+rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 orders = { path = "../orders", features = ["server", "wasm"] }
@@ -21,3 +25,5 @@ wasm-bindgen.workspace = true
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rsa = { version = "0.9", features = ["sha2"] }

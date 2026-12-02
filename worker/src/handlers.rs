@@ -1,0 +1,1010 @@
+//! The `/api/*` endpoints, platform-independent. See `orders::api` for the contract.
+
+use crate::access::{self, JwksCache, JwksSource};
+use crate::http::{ApiRequest, ApiResponse};
+use crate::store::*;
+use crate::time::{Clock, rfc3339, utc_date};
+use crate::turnstile::Turnstile;
+use orders::api::*;
+use orders::crypto::{self, Keyring};
+use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+/// Largest JSON body the public and admin JSON endpoints read.
+pub const MAX_JSON_BYTES: usize = 32 * 1024;
+pub const MAX_ADMIN_NOTES_CHARS: usize = 10_000;
+pub const MAX_PROOF_NOTE_CHARS: usize = 500;
+/// Rows re-encrypted per rotate-keys call, so one call stays inside D1's per-invocation query
+/// limit on the free plan. Call again until every count is 0.
+pub const ROTATE_BATCH: usize = 40;
+
+/// Requests per hour per client IP (HMAC) and route.
+pub const LIMIT_SUBMIT: u32 = 5;
+pub const LIMIT_LOOKUP: u32 = 10;
+pub const LIMIT_FEEDBACK: u32 = 20;
+pub const LIMIT_PROOF_FETCH: u32 = 120;
+pub const LIMIT_INQUIRY: u32 = 5;
+const WINDOW_SECS: i64 = 3600;
+
+pub struct Config {
+    /// `None` when PII_ENC_KEY is missing or invalid: anything that stores or reads personal data
+    /// answers 503.
+    pub keyring: Option<Keyring>,
+    pub hmac_key: Option<Vec<u8>>,
+    pub turnstile_site_key: String,
+    pub access_aud: Option<String>,
+    pub access_team_domain: Option<String>,
+}
+
+pub struct Ctx<'a> {
+    pub store: &'a dyn Store,
+    pub turnstile: &'a dyn Turnstile,
+    pub jwks: &'a dyn JwksSource,
+    pub jwks_cache: &'a JwksCache,
+    pub clock: &'a dyn Clock,
+    pub config: &'a Config,
+}
+
+type R<T> = Result<T, ApiResponse>;
+
+// ---- responses ------------------------------------------------------------------------------
+
+fn base_headers(content_type: &str) -> Vec<(String, String)> {
+    vec![
+        ("content-type".into(), content_type.into()),
+        ("cache-control".into(), "no-store".into()),
+        ("x-content-type-options".into(), "nosniff".into()),
+        ("referrer-policy".into(), "no-referrer".into()),
+        ("x-frame-options".into(), "DENY".into()),
+    ]
+}
+
+pub fn json<T: Serialize>(status: u16, v: &T) -> ApiResponse {
+    ApiResponse {
+        status,
+        headers: base_headers("application/json; charset=utf-8"),
+        body: serde_json::to_vec(v).unwrap_or_default(),
+    }
+}
+
+pub fn error(status: u16, msg: &str) -> ApiResponse {
+    json(
+        status,
+        &ApiError {
+            error: msg.into(),
+            fields: vec![],
+        },
+    )
+}
+
+fn field_error(fields: Vec<FieldError>) -> ApiResponse {
+    json(
+        400,
+        &ApiError {
+            error: "Please check the highlighted fields.".into(),
+            fields,
+        },
+    )
+}
+
+fn one_field(field: &str, message: &str) -> ApiResponse {
+    field_error(vec![FieldError {
+        field: field.into(),
+        message: message.into(),
+    }])
+}
+
+fn image(content_type: &str, data: Vec<u8>) -> ApiResponse {
+    let mut headers = base_headers(content_type);
+    headers[1].1 = "private, no-store".into();
+    headers.push((
+        "content-security-policy".into(),
+        "default-src 'none'; sandbox".into(),
+    ));
+    headers.push(("content-disposition".into(), "inline".into()));
+    ApiResponse {
+        status: 200,
+        headers,
+        body: data,
+    }
+}
+
+fn internal(what: &str, e: impl std::fmt::Display) -> ApiResponse {
+    log(&format!("{what}: {e}"));
+    error(
+        500,
+        "Something went wrong on our side. Please try again later.",
+    )
+}
+
+fn log(msg: &str) {
+    #[cfg(target_arch = "wasm32")]
+    worker::console_error!("{msg}");
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{msg}");
+}
+
+const NOT_FOUND_ORDER: &str = "We couldn't find that order. Please check the link.";
+const LOOKUP_NOT_FOUND: &str = "We couldn't find an order with that number and email address.";
+const TURNSTILE_FAILED: &str = "The anti-spam check didn't pass. Please try again.";
+const NOT_CONFIGURED: &str = "Orders can't be taken online right now. Please try again later.";
+
+// ---- request helpers -------------------------------------------------------------------------
+
+fn parse_json<T: DeserializeOwned>(req: &ApiRequest) -> R<T> {
+    if req.body.len() > MAX_JSON_BYTES {
+        return Err(error(413, "The request is too large."));
+    }
+    serde_json::from_slice(&req.body).map_err(|_| error(400, "We couldn't read the request."))
+}
+
+fn client_ip(req: &ApiRequest) -> Option<&str> {
+    req.get_header("cf-connecting-ip")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn store_err(e: StoreError) -> ApiResponse {
+    internal("store", e)
+}
+
+impl Ctx<'_> {
+    fn now(&self) -> String {
+        rfc3339(self.clock.now_ms())
+    }
+
+    fn keys(&self) -> R<(&Keyring, &[u8])> {
+        match (&self.config.keyring, &self.config.hmac_key) {
+            (Some(k), Some(h)) => Ok((k, h.as_slice())),
+            _ => {
+                log("PII_ENC_KEY or PII_HMAC_KEY is missing or invalid");
+                Err(error(503, NOT_CONFIGURED))
+            }
+        }
+    }
+
+    fn enc(&self, s: &str) -> R<String> {
+        self.keys()?
+            .0
+            .encrypt(s)
+            .map_err(|e| internal("encrypt", e))
+    }
+
+    fn dec(&self, s: &str) -> R<String> {
+        self.keys()?
+            .0
+            .decrypt(s)
+            .map_err(|e| internal("decrypt", e))
+    }
+
+    async fn turnstile(&self, req: &ApiRequest, token: &str) -> R<()> {
+        if self.turnstile.verify(token.trim(), client_ip(req)).await {
+            Ok(())
+        } else {
+            Err(error(403, TURNSTILE_FAILED))
+        }
+    }
+
+    /// Fixed one-hour windows keyed by HMAC(client IP) and route.
+    async fn rate_limit(&self, req: &ApiRequest, route: &str, limit: u32) -> R<()> {
+        let (_, hk) = self.keys()?;
+        let key = format!(
+            "{}:{route}",
+            crypto::ip_hmac(hk, client_ip(req).unwrap_or("unknown"))
+        );
+        let now = self.clock.now_ms().div_euclid(1000);
+        let window = now - now.rem_euclid(WINDOW_SECS);
+        let count = self
+            .store
+            .rate_limit_hit(&key, window)
+            .await
+            .map_err(store_err)?;
+        // Now and then, drop windows that have ended.
+        if crypto::random_bytes::<1>().is_ok_and(|b| b[0] < 16)
+            && let Err(e) = self.store.rate_limit_prune(window).await
+        {
+            log(&format!("rate limit prune: {e}"));
+        }
+        if count > limit {
+            let mut r = error(429, "Too many requests. Please wait a while and try again.");
+            r.headers.push((
+                "retry-after".into(),
+                (window + WINDOW_SECS - now).max(1).to_string(),
+            ));
+            return Err(r);
+        }
+        Ok(())
+    }
+
+    async fn order_by_token(&self, token: &str) -> R<OrderRow> {
+        let token = token.trim();
+        if token.is_empty() || token.len() > 128 {
+            return Err(error(404, NOT_FOUND_ORDER));
+        }
+        self.store
+            .order_by_token_hash(&crypto::token_hash(token))
+            .await
+            .map_err(store_err)?
+            .ok_or_else(|| error(404, NOT_FOUND_ORDER))
+    }
+
+    async fn status_view(&self, row: &OrderRow) -> R<OrderStatusView> {
+        let o = &row.order;
+        let proofs = self
+            .store
+            .proofs_for_order(row.id)
+            .await
+            .map_err(store_err)?;
+        let mut messages = Vec::new();
+        for m in self
+            .store
+            .messages_for_order(row.id)
+            .await
+            .map_err(store_err)?
+        {
+            messages.push(MessageView {
+                id: m.id,
+                created_at: m.created_at,
+                author: m.author,
+                proof_id: m.proof_id,
+                body: self.dec(&m.body_enc)?,
+            });
+        }
+        Ok(OrderStatusView {
+            order_number: o.order_number.clone(),
+            kind: o.kind,
+            status: o.status,
+            status_label: o.status.label().into(),
+            created_at: o.created_at.clone(),
+            needed_by: o.needed_by.clone(),
+            banner_size: o.banner_size,
+            ball_type: o.ball_type,
+            print_colors: o.print_colors.clone(),
+            rush: o.rush,
+            proofs: proofs
+                .into_iter()
+                .map(|p| ProofView {
+                    id: p.id,
+                    created_at: p.created_at,
+                    note: p.note,
+                    state: p.state,
+                    content_type: p.content_type,
+                })
+                .collect(),
+            messages,
+        })
+    }
+
+    async fn admin_detail(&self, row: &OrderRow) -> R<AdminOrderDetail> {
+        let o = &row.order;
+        Ok(AdminOrderDetail {
+            view: self.status_view(row).await?,
+            name: self.dec(&o.pii.name_enc)?,
+            email: self.dec(&o.pii.email_enc)?,
+            phone: self.dec(&o.pii.phone_enc)?,
+            address: self.dec(&o.pii.address_enc)?,
+            design: self.dec(&o.pii.design_enc)?,
+            occasion: o.occasion,
+            buy_ball: o.buy_ball,
+            print_size: o.print_size.clone(),
+            delivery: o.delivery,
+            payment: o.payment,
+            admin_notes: self.dec(&o.pii.admin_notes_enc)?,
+        })
+    }
+
+    async fn reload(&self, order_number: &str) -> R<OrderRow> {
+        self.store
+            .order_by_number(order_number)
+            .await
+            .map_err(store_err)?
+            .ok_or_else(|| error(404, "No such order."))
+    }
+}
+
+// ---- router ------------------------------------------------------------------------------------
+
+pub async fn handle(ctx: &Ctx<'_>, req: &ApiRequest) -> ApiResponse {
+    match route(ctx, req).await {
+        Ok(r) | Err(r) => r,
+    }
+}
+
+async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let path = req.path.trim_end_matches('/');
+    let segs: Vec<&str> = path.split('/').skip(1).collect();
+    let m = req.method.to_ascii_uppercase();
+    if segs.get(1) == Some(&"admin") {
+        return admin(ctx, req, &m, &segs[2..]).await;
+    }
+    match (m.as_str(), &segs[..]) {
+        ("GET", ["api", "config"]) => Ok(json(
+            200,
+            &PublicConfig {
+                turnstile_site_key: ctx.config.turnstile_site_key.clone(),
+                max_3d_print_colors: orders::MAX_3D_PRINT_COLORS,
+            },
+        )),
+        ("POST", ["api", "orders"]) => submit(ctx, req).await,
+        ("POST", ["api", "orders", "status"]) => status(ctx, req).await,
+        ("POST", ["api", "orders", "lookup"]) => lookup(ctx, req).await,
+        ("POST", ["api", "orders", "feedback"]) => feedback(ctx, req).await,
+        ("GET", ["api", "orders", "proofs", id]) => customer_proof(ctx, req, id).await,
+        ("POST", ["api", "inquiries"]) => submit_inquiry(ctx, req).await,
+        (
+            _,
+            ["api", "config"]
+            | ["api", "orders"]
+            | ["api", "orders", "status" | "lookup" | "feedback"],
+        )
+        | (_, ["api", "orders", "proofs", _])
+        | (_, ["api", "inquiries"]) => Err(error(405, "Method not allowed.")),
+        _ => Err(error(404, "Not found.")),
+    }
+}
+
+// ---- public endpoints ------------------------------------------------------------------------
+
+async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let r: OrderRequest = parse_json(req)?;
+    if !r.website.trim().is_empty() {
+        // Honeypot: a bot filled the hidden field. Look successful, store nothing.
+        let fake = OrderCreated {
+            order_number: crypto::new_order_number().map_err(|e| internal("random", e))?,
+            status_token: crypto::new_status_token().map_err(|e| internal("random", e))?,
+        };
+        return Ok(json(201, &fake));
+    }
+    let today = utc_date(ctx.clock.now_ms());
+    r.validate(Some(&today)).map_err(field_error)?;
+    let (_, hk) = ctx.keys()?;
+    ctx.turnstile(req, &r.turnstile_token).await?;
+    ctx.rate_limit(req, "submit", LIMIT_SUBMIT).await?;
+
+    let kind = r
+        .kind
+        .ok_or_else(|| one_field("kind", "Please choose what you'd like to order."))?;
+    let delivery = r
+        .delivery
+        .ok_or_else(|| one_field("delivery", "Please choose pick-up or delivery."))?;
+    let now = ctx.now();
+    let address = if delivery == Delivery::Delivery {
+        r.address.trim()
+    } else {
+        ""
+    };
+    let pii = OrderPii {
+        name_enc: ctx.enc(r.name.trim())?,
+        email_enc: ctx.enc(r.email.trim())?,
+        phone_enc: ctx.enc(r.phone.trim())?,
+        address_enc: ctx.enc(address)?,
+        design_enc: ctx.enc(r.design.trim())?,
+        admin_notes_enc: ctx.enc("")?,
+        email_hmac: crypto::email_hmac(hk, &r.email),
+    };
+    let mut order = NewOrder {
+        order_number: String::new(),
+        kind,
+        status: OrderStatus::Received,
+        created_at: now.clone(),
+        needed_by: r.needed_by.trim().to_string(),
+        occasion: r
+            .occasion
+            .ok_or_else(|| one_field("occasion", "Please choose what you're celebrating."))?,
+        banner_size: if kind == OrderKind::Banner {
+            r.banner_size
+        } else {
+            None
+        },
+        ball_type: if kind == OrderKind::PaintedBall {
+            r.ball_type
+        } else {
+            None
+        },
+        buy_ball: kind == OrderKind::PaintedBall && r.buy_ball,
+        print_colors: if kind == OrderKind::Print3d {
+            r.print_colors
+                .iter()
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .collect()
+        } else {
+            vec![]
+        },
+        print_size: if kind == OrderKind::Print3d {
+            r.print_size.trim().to_string()
+        } else {
+            String::new()
+        },
+        rush: r.rush,
+        delivery,
+        payment: r
+            .payment
+            .ok_or_else(|| one_field("payment", "Please choose how you'd like to pay."))?,
+        pii,
+    };
+    let mut id = None;
+    for _ in 0..5 {
+        order.order_number = crypto::new_order_number().map_err(|e| internal("random", e))?;
+        match ctx.store.insert_order(&order).await {
+            Ok(i) => {
+                id = Some(i);
+                break;
+            }
+            Err(StoreError::Conflict) => continue,
+            Err(e) => return Err(store_err(e)),
+        }
+    }
+    let id = id.ok_or_else(|| internal("order number", "five collisions in a row"))?;
+    let token = crypto::new_status_token().map_err(|e| internal("random", e))?;
+    ctx.store
+        .insert_token(id, &crypto::token_hash(&token), &now)
+        .await
+        .map_err(store_err)?;
+    Ok(json(
+        201,
+        &OrderCreated {
+            order_number: order.order_number,
+            status_token: token,
+        },
+    ))
+}
+
+async fn status(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let r: StatusRequest = parse_json(req)?;
+    ctx.keys()?;
+    let row = ctx.order_by_token(&r.token).await?;
+    Ok(json(200, &ctx.status_view(&row).await?))
+}
+
+async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let r: LookupRequest = parse_json(req)?;
+    let (_, hk) = ctx.keys()?;
+    ctx.turnstile(req, &r.turnstile_token).await?;
+    ctx.rate_limit(req, "lookup", LIMIT_LOOKUP).await?;
+    // Wrong number and wrong email get the same answer, and the email's HMAC is computed either way.
+    let given = crypto::email_hmac(hk, &r.email);
+    let row = match crypto::normalize_order_number(&r.order_number) {
+        Some(n) => ctx.store.order_by_number(&n).await.map_err(store_err)?,
+        None => None,
+    };
+    let row = match row {
+        Some(row) if crypto::ct_eq(row.order.pii.email_hmac.as_bytes(), given.as_bytes()) => row,
+        _ => return Err(error(404, LOOKUP_NOT_FOUND)),
+    };
+    let token = crypto::new_status_token().map_err(|e| internal("random", e))?;
+    ctx.store
+        .insert_token(row.id, &crypto::token_hash(&token), &ctx.now())
+        .await
+        .map_err(store_err)?;
+    Ok(json(
+        200,
+        &LookupResponse {
+            status_token: token,
+        },
+    ))
+}
+
+async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let r: FeedbackRequest = parse_json(req)?;
+    let message = r.message.trim();
+    if message.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(one_field(
+            "message",
+            &format!("Please keep this under {MAX_MESSAGE_CHARS} characters."),
+        ));
+    }
+    if !r.approve && message.is_empty() {
+        return Err(one_field("message", "Please write your feedback."));
+    }
+    if r.approve && r.proof_id.is_none() {
+        return Err(one_field(
+            "proof_id",
+            "Please choose the proof you're approving.",
+        ));
+    }
+    ctx.keys()?;
+    ctx.turnstile(req, &r.turnstile_token).await?;
+    ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
+    let row = ctx.order_by_token(&r.token).await?;
+    if let Some(pid) = r.proof_id {
+        match ctx.store.proof_meta(pid).await.map_err(store_err)? {
+            Some(p) if p.order_id == row.id => {}
+            _ => return Err(error(404, "We couldn't find that proof.")),
+        }
+    }
+    let now = ctx.now();
+    if !message.is_empty() {
+        let msg = MessageRow {
+            id: 0,
+            order_id: row.id,
+            created_at: now.clone(),
+            author: Author::Customer,
+            proof_id: r.proof_id,
+            body_enc: ctx.enc(message)?,
+        };
+        ctx.store.insert_message(&msg).await.map_err(store_err)?;
+    }
+    if let Some(pid) = r.proof_id {
+        let state = if r.approve {
+            ProofState::Approved
+        } else {
+            ProofState::ChangesRequested
+        };
+        ctx.store
+            .set_proof_state(pid, state)
+            .await
+            .map_err(store_err)?;
+        // Approving moves the order on; asking for changes too, once it was waiting on feedback.
+        let next = match row.order.status {
+            OrderStatus::Ready | OrderStatus::Completed | OrderStatus::Cancelled => None,
+            OrderStatus::AwaitingFeedback => Some(OrderStatus::InProgress),
+            _ if r.approve => Some(OrderStatus::InProgress),
+            _ => None,
+        };
+        if let Some(s) = next.filter(|s| *s != row.order.status) {
+            ctx.store
+                .set_order_status(row.id, s, &now)
+                .await
+                .map_err(store_err)?;
+        }
+    }
+    let row = ctx.reload(&row.order.order_number).await?;
+    Ok(json(200, &ctx.status_view(&row).await?))
+}
+
+async fn customer_proof(ctx: &Ctx<'_>, req: &ApiRequest, id: &str) -> R<ApiResponse> {
+    ctx.keys()?;
+    ctx.rate_limit(req, "proof", LIMIT_PROOF_FETCH).await?;
+    let not_found = || error(404, "We couldn't find that proof.");
+    let id: i64 = id.parse().map_err(|_| not_found())?;
+    let row = ctx
+        .order_by_token(req.get_header("x-order-token").unwrap_or(""))
+        .await
+        .map_err(|_| not_found())?;
+    let meta = match ctx.store.proof_meta(id).await.map_err(store_err)? {
+        Some(m) if m.order_id == row.id => m,
+        _ => return Err(not_found()),
+    };
+    let data = ctx
+        .store
+        .proof_data(id)
+        .await
+        .map_err(store_err)?
+        .ok_or_else(not_found)?;
+    Ok(image(&meta.content_type, data))
+}
+
+async fn submit_inquiry(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let r: InquiryRequest = parse_json(req)?;
+    if !r.honeypot.trim().is_empty() {
+        let reference = crypto::new_inquiry_reference().map_err(|e| internal("random", e))?;
+        return Ok(json(201, &InquiryCreated { reference }));
+    }
+    let problems = r.validate();
+    if !problems.is_empty() {
+        return Err(field_error(problems));
+    }
+    ctx.keys()?;
+    ctx.turnstile(req, &r.turnstile_token).await?;
+    ctx.rate_limit(req, "inquiry", LIMIT_INQUIRY).await?;
+    let now = ctx.now();
+    let mut q = NewInquiry {
+        reference: String::new(),
+        created_at: now,
+        status: InquiryStatus::New,
+        pii: InquiryPii {
+            name_enc: ctx.enc(r.name.trim())?,
+            email_enc: ctx.enc(r.email.trim())?,
+            company_enc: ctx.enc(r.company.trim())?,
+            website_enc: ctx.enc(r.website.trim())?,
+            budget_enc: ctx.enc(r.budget.trim())?,
+            timeline_enc: ctx.enc(r.timeline.trim())?,
+            message_enc: ctx.enc(r.message.trim())?,
+            admin_notes_enc: ctx.enc("")?,
+        },
+    };
+    for _ in 0..5 {
+        q.reference = crypto::new_inquiry_reference().map_err(|e| internal("random", e))?;
+        match ctx.store.insert_inquiry(&q).await {
+            Ok(_) => {
+                return Ok(json(
+                    201,
+                    &InquiryCreated {
+                        reference: q.reference,
+                    },
+                ));
+            }
+            Err(StoreError::Conflict) => continue,
+            Err(e) => return Err(store_err(e)),
+        }
+    }
+    Err(internal("inquiry reference", "five collisions in a row"))
+}
+
+// ---- admin -------------------------------------------------------------------------------------
+
+async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<ApiResponse> {
+    let cfg = ctx.config;
+    if let Err(e) = access::verify(
+        req.get_header("cf-access-jwt-assertion"),
+        cfg.access_aud.as_deref(),
+        cfg.access_team_domain.as_deref(),
+        ctx.clock.now_ms(),
+        ctx.jwks,
+        ctx.jwks_cache,
+    )
+    .await
+    {
+        if e == access::AccessError::NotConfigured {
+            log("admin refused: ACCESS_AUD or ACCESS_TEAM_DOMAIN is not set");
+        }
+        return Err(error(403, "Forbidden."));
+    }
+    // Belt and braces against cross-site requests riding on the Access cookie.
+    if m != "GET"
+        && let Some(site) = req.get_header("sec-fetch-site")
+        && !matches!(site, "same-origin" | "none")
+    {
+        return Err(error(403, "Forbidden."));
+    }
+    ctx.keys()?;
+    let is_json = || {
+        req.get_header("content-type").is_some_and(|c| {
+            c.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+    };
+    match (m, segs) {
+        ("GET", ["orders"]) => admin_list(ctx, req).await,
+        ("GET", ["orders", n]) => Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?)),
+        ("PATCH", ["orders", n]) if is_json() => admin_update(ctx, req, n).await,
+        ("POST", ["orders", n, "messages"]) if is_json() => admin_message(ctx, req, n).await,
+        ("POST", ["orders", n, "proofs"]) => admin_upload_proof(ctx, req, n).await,
+        ("GET", ["proofs", id]) => {
+            let id: i64 = id.parse().map_err(|_| error(404, "No such proof."))?;
+            let meta = ctx
+                .store
+                .proof_meta(id)
+                .await
+                .map_err(store_err)?
+                .ok_or_else(|| error(404, "No such proof."))?;
+            let data = ctx
+                .store
+                .proof_data(id)
+                .await
+                .map_err(store_err)?
+                .ok_or_else(|| error(404, "No such proof."))?;
+            Ok(image(&meta.content_type, data))
+        }
+        ("POST", ["rotate-keys"]) => rotate(ctx).await,
+        ("GET", ["inquiries"]) => admin_list_inquiries(ctx, req).await,
+        ("GET", ["inquiries", r]) => Ok(json(
+            200,
+            &inquiry_detail(ctx, &reload_inquiry(ctx, r).await?)?,
+        )),
+        ("PATCH", ["inquiries", r]) if is_json() => admin_update_inquiry(ctx, req, r).await,
+        ("PATCH", ["orders", _] | ["inquiries", _]) | ("POST", ["orders", _, "messages"]) => Err(
+            error(415, "Please send JSON (content-type: application/json)."),
+        ),
+        _ => Err(error(404, "Not found.")),
+    }
+}
+
+async fn admin_list(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let status = match req.query_param("status").filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) => Some(OrderStatus::parse(&s).ok_or_else(|| error(400, "Unknown status."))?),
+    };
+    let mut out = Vec::new();
+    for row in ctx.store.list_orders(status).await.map_err(store_err)? {
+        let o = &row.order;
+        out.push(AdminOrderSummary {
+            order_number: o.order_number.clone(),
+            kind: o.kind,
+            status: o.status,
+            created_at: o.created_at.clone(),
+            needed_by: o.needed_by.clone(),
+            name: ctx.dec(&o.pii.name_enc)?,
+            rush: o.rush,
+        });
+    }
+    Ok(json(200, &out))
+}
+
+async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
+    let u: AdminUpdate = parse_json(req)?;
+    let row = ctx.reload(n).await?;
+    let now = ctx.now();
+    if let Some(notes) = &u.admin_notes {
+        if notes.chars().count() > MAX_ADMIN_NOTES_CHARS {
+            return Err(one_field(
+                "admin_notes",
+                &format!("Please keep notes under {MAX_ADMIN_NOTES_CHARS} characters."),
+            ));
+        }
+        ctx.store
+            .set_admin_notes(row.id, &ctx.enc(notes)?, &now)
+            .await
+            .map_err(store_err)?;
+    }
+    if let Some(s) = u.status {
+        ctx.store
+            .set_order_status(row.id, s, &now)
+            .await
+            .map_err(store_err)?;
+    }
+    Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
+}
+
+async fn admin_message(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
+    let m: AdminMessage = parse_json(req)?;
+    let body = m.body.trim();
+    if body.is_empty() {
+        return Err(one_field("body", "Please write a message."));
+    }
+    if body.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(one_field(
+            "body",
+            &format!("Please keep this under {MAX_MESSAGE_CHARS} characters."),
+        ));
+    }
+    let row = ctx.reload(n).await?;
+    let msg = MessageRow {
+        id: 0,
+        order_id: row.id,
+        created_at: ctx.now(),
+        author: Author::Studio,
+        proof_id: None,
+        body_enc: ctx.enc(body)?,
+    };
+    ctx.store.insert_message(&msg).await.map_err(store_err)?;
+    Ok(json(200, &ctx.admin_detail(&row).await?))
+}
+
+/// The image type the bytes start with.
+pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
+    let max = orders::MAX_PROOF_BYTES;
+    if req.body.len() > max {
+        return Err(error(
+            413,
+            &format!(
+                "The image is {:.1} MB; proofs can be at most {:.1} MB. Please shrink it (the admin page does this automatically) and try again.",
+                req.body.len() as f64 / 1_000_000.0,
+                max as f64 / 1_000_000.0
+            ),
+        ));
+    }
+    let declared = req
+        .get_header("content-type")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+        return Err(error(415, "Proofs must be JPEG, PNG or WebP images."));
+    }
+    if req.body.is_empty() {
+        return Err(error(400, "The image is empty."));
+    }
+    if sniff_image(&req.body) != Some(declared.as_str()) {
+        return Err(error(
+            400,
+            "The file isn't a valid image of the type it claims to be.",
+        ));
+    }
+    let note = req
+        .query_param("note")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if note.chars().count() > MAX_PROOF_NOTE_CHARS {
+        return Err(one_field(
+            "note",
+            &format!("Please keep the note under {MAX_PROOF_NOTE_CHARS} characters."),
+        ));
+    }
+    let row = ctx.reload(n).await?;
+    let now = ctx.now();
+    let meta = ProofMeta {
+        id: 0,
+        order_id: row.id,
+        created_at: now.clone(),
+        note,
+        state: ProofState::Pending,
+        content_type: declared,
+        size: req.body.len() as i64,
+    };
+    ctx.store
+        .insert_proof(&meta, &req.body)
+        .await
+        .map_err(store_err)?;
+    ctx.store
+        .set_order_status(row.id, OrderStatus::AwaitingFeedback, &now)
+        .await
+        .map_err(store_err)?;
+    Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
+}
+
+async fn reload_inquiry(ctx: &Ctx<'_>, r: &str) -> R<InquiryRow> {
+    let not_found = || error(404, "No such inquiry.");
+    let r = crypto::normalize_inquiry_reference(r).ok_or_else(not_found)?;
+    ctx.store
+        .inquiry_by_reference(&r)
+        .await
+        .map_err(store_err)?
+        .ok_or_else(not_found)
+}
+
+fn inquiry_detail(ctx: &Ctx<'_>, row: &InquiryRow) -> R<AdminInquiryDetail> {
+    let q = &row.inquiry;
+    Ok(AdminInquiryDetail {
+        reference: q.reference.clone(),
+        created_at: q.created_at.clone(),
+        company: ctx.dec(&q.pii.company_enc)?,
+        name: ctx.dec(&q.pii.name_enc)?,
+        status: q.status,
+        email: ctx.dec(&q.pii.email_enc)?,
+        website: ctx.dec(&q.pii.website_enc)?,
+        budget: ctx.dec(&q.pii.budget_enc)?,
+        timeline: ctx.dec(&q.pii.timeline_enc)?,
+        message: ctx.dec(&q.pii.message_enc)?,
+        admin_notes: ctx.dec(&q.pii.admin_notes_enc)?,
+    })
+}
+
+async fn admin_list_inquiries(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let status = match req.query_param("status").filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) => Some(InquiryStatus::parse(&s).ok_or_else(|| error(400, "Unknown status."))?),
+    };
+    let mut out = Vec::new();
+    for row in ctx.store.list_inquiries(status).await.map_err(store_err)? {
+        let q = &row.inquiry;
+        out.push(AdminInquirySummary {
+            reference: q.reference.clone(),
+            created_at: q.created_at.clone(),
+            company: ctx.dec(&q.pii.company_enc)?,
+            name: ctx.dec(&q.pii.name_enc)?,
+            status: q.status,
+        });
+    }
+    Ok(json(200, &out))
+}
+
+async fn admin_update_inquiry(ctx: &Ctx<'_>, req: &ApiRequest, r: &str) -> R<ApiResponse> {
+    let u: AdminInquiryUpdate = parse_json(req)?;
+    let row = reload_inquiry(ctx, r).await?;
+    let now = ctx.now();
+    if let Some(notes) = &u.admin_notes {
+        if notes.chars().count() > MAX_ADMIN_NOTES_CHARS {
+            return Err(one_field(
+                "admin_notes",
+                &format!("Please keep notes under {MAX_ADMIN_NOTES_CHARS} characters."),
+            ));
+        }
+        ctx.store
+            .set_inquiry_admin_notes(row.id, &ctx.enc(notes)?, &now)
+            .await
+            .map_err(store_err)?;
+    }
+    if let Some(s) = u.status {
+        ctx.store
+            .set_inquiry_status(row.id, s, &now)
+            .await
+            .map_err(store_err)?;
+    }
+    Ok(json(
+        200,
+        &inquiry_detail(ctx, &reload_inquiry(ctx, r).await?)?,
+    ))
+}
+
+/// Re-encrypts rows that aren't on the current key (or whose email HMAC isn't from the current
+/// HMAC key), at most [`ROTATE_BATCH`] per call. Returns how many rows it rewrote.
+async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
+    let (ring, hk) = ctx.keys()?;
+    let mut budget = ROTATE_BATCH;
+    let re = |s: &str| -> R<String> {
+        if ring.needs_rotation(s) {
+            ring.reencrypt(s)
+                .map_err(|e| error(500, &format!("Can't re-encrypt: {e}")))
+        } else {
+            Ok(s.to_string())
+        }
+    };
+    let (mut orders_n, mut messages_n, mut inquiries_n) = (0u32, 0u32, 0u32);
+    for row in ctx.store.list_orders(None).await.map_err(store_err)? {
+        if budget == 0 {
+            break;
+        }
+        let p = &row.order.pii;
+        let email = ring
+            .decrypt(&p.email_enc)
+            .map_err(|e| error(500, &format!("Can't decrypt an order: {e}")))?;
+        let new = OrderPii {
+            name_enc: re(&p.name_enc)?,
+            email_enc: re(&p.email_enc)?,
+            phone_enc: re(&p.phone_enc)?,
+            address_enc: re(&p.address_enc)?,
+            design_enc: re(&p.design_enc)?,
+            admin_notes_enc: re(&p.admin_notes_enc)?,
+            email_hmac: crypto::email_hmac(hk, &email),
+        };
+        if new != *p {
+            ctx.store
+                .set_order_pii(row.id, &new)
+                .await
+                .map_err(store_err)?;
+            orders_n += 1;
+            budget -= 1;
+        }
+    }
+    if budget > 0 {
+        for m in ctx.store.all_messages().await.map_err(store_err)? {
+            if budget == 0 {
+                break;
+            }
+            if ring.needs_rotation(&m.body_enc) {
+                ctx.store
+                    .set_message_body(m.id, &re(&m.body_enc)?)
+                    .await
+                    .map_err(store_err)?;
+                messages_n += 1;
+                budget -= 1;
+            }
+        }
+    }
+    if budget > 0 {
+        for row in ctx.store.list_inquiries(None).await.map_err(store_err)? {
+            if budget == 0 {
+                break;
+            }
+            let p = &row.inquiry.pii;
+            let new = InquiryPii {
+                name_enc: re(&p.name_enc)?,
+                email_enc: re(&p.email_enc)?,
+                company_enc: re(&p.company_enc)?,
+                website_enc: re(&p.website_enc)?,
+                budget_enc: re(&p.budget_enc)?,
+                timeline_enc: re(&p.timeline_enc)?,
+                message_enc: re(&p.message_enc)?,
+                admin_notes_enc: re(&p.admin_notes_enc)?,
+            };
+            if new != *p {
+                ctx.store
+                    .set_inquiry_pii(row.id, &new)
+                    .await
+                    .map_err(store_err)?;
+                inquiries_n += 1;
+                budget -= 1;
+            }
+        }
+    }
+    let mut v = serde_json::to_value(RotateReport {
+        orders: orders_n,
+        messages: messages_n,
+    })
+    .unwrap_or_default();
+    v["inquiries"] = inquiries_n.into();
+    v["done"] = (budget > 0).into();
+    Ok(json(200, &v))
+}

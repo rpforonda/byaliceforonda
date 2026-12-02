@@ -1,0 +1,521 @@
+//! [`Store`] on Cloudflare D1 (schema: migrations/0001_init.sql).
+
+use crate::store::*;
+use async_trait::async_trait;
+use orders::api::{Author, InquiryStatus, OrderStatus, ProofState};
+use serde::Deserialize;
+use worker::wasm_bindgen::JsValue;
+use worker::{D1Database, D1PreparedStatement, js_sys, wasm_bindgen_futures::JsFuture};
+
+pub struct D1Store {
+    pub db: D1Database,
+}
+
+fn err(e: impl std::fmt::Display) -> StoreError {
+    let m = e.to_string();
+    if m.contains("UNIQUE constraint failed") || m.contains("SQLITE_CONSTRAINT_UNIQUE") {
+        StoreError::Conflict
+    } else {
+        StoreError::Other(m)
+    }
+}
+
+fn s(v: &str) -> JsValue {
+    JsValue::from_str(v)
+}
+fn n(v: i64) -> JsValue {
+    JsValue::from_f64(v as f64)
+}
+fn b(v: bool) -> JsValue {
+    n(v as i64)
+}
+fn opt(v: Option<String>) -> JsValue {
+    v.map(|v| s(&v)).unwrap_or(JsValue::NULL)
+}
+
+impl D1Store {
+    fn stmt(&self, sql: &str, args: &[JsValue]) -> StoreResult<D1PreparedStatement> {
+        self.db.prepare(sql).bind(args).map_err(err)
+    }
+    async fn run(&self, sql: &str, args: &[JsValue]) -> StoreResult<()> {
+        self.stmt(sql, args)?.run().await.map_err(err)?;
+        Ok(())
+    }
+    async fn all<T: for<'a> Deserialize<'a>>(
+        &self,
+        sql: &str,
+        args: &[JsValue],
+    ) -> StoreResult<Vec<T>> {
+        self.stmt(sql, args)?
+            .all()
+            .await
+            .map_err(err)?
+            .results::<T>()
+            .map_err(err)
+    }
+    async fn first<T: for<'a> Deserialize<'a>>(
+        &self,
+        sql: &str,
+        args: &[JsValue],
+    ) -> StoreResult<Option<T>> {
+        self.stmt(sql, args)?.first::<T>(None).await.map_err(err)
+    }
+    async fn insert_returning_id(&self, sql: &str, args: &[JsValue]) -> StoreResult<i64> {
+        self.stmt(sql, args)?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?
+            .ok_or_else(|| StoreError::Other("insert returned no id".into()))
+    }
+}
+
+const ORDER_COLS: &str = "o.id, o.order_number, o.kind, o.status, o.created_at, o.updated_at, o.needed_by, o.occasion, \
+    o.banner_size, o.ball_type, o.buy_ball, o.print_colors, o.print_size, o.rush, o.delivery, o.payment, \
+    o.name_enc, o.email_enc, o.phone_enc, o.address_enc, o.design_enc, o.admin_notes_enc, o.email_hmac";
+
+#[derive(Deserialize)]
+struct RawOrder {
+    id: i64,
+    order_number: String,
+    kind: String,
+    status: String,
+    created_at: String,
+    updated_at: String,
+    needed_by: String,
+    occasion: String,
+    banner_size: Option<String>,
+    ball_type: Option<String>,
+    buy_ball: i64,
+    print_colors: String,
+    print_size: String,
+    rush: i64,
+    delivery: String,
+    payment: String,
+    name_enc: String,
+    email_enc: String,
+    phone_enc: String,
+    address_enc: String,
+    design_enc: String,
+    admin_notes_enc: String,
+    email_hmac: String,
+}
+
+impl RawOrder {
+    fn into_row(self) -> StoreResult<OrderRow> {
+        Ok(OrderRow {
+            id: self.id,
+            updated_at: self.updated_at,
+            order: NewOrder {
+                order_number: self.order_number,
+                kind: parse_enum(&self.kind)?,
+                status: parse_enum(&self.status)?,
+                created_at: self.created_at,
+                needed_by: self.needed_by,
+                occasion: parse_enum(&self.occasion)?,
+                banner_size: self.banner_size.as_deref().map(parse_enum).transpose()?,
+                ball_type: self.ball_type.as_deref().map(parse_enum).transpose()?,
+                buy_ball: self.buy_ball != 0,
+                print_colors: serde_json::from_str(&self.print_colors).unwrap_or_default(),
+                print_size: self.print_size,
+                rush: self.rush != 0,
+                delivery: parse_enum(&self.delivery)?,
+                payment: parse_enum(&self.payment)?,
+                pii: OrderPii {
+                    name_enc: self.name_enc,
+                    email_enc: self.email_enc,
+                    phone_enc: self.phone_enc,
+                    address_enc: self.address_enc,
+                    design_enc: self.design_enc,
+                    admin_notes_enc: self.admin_notes_enc,
+                    email_hmac: self.email_hmac,
+                },
+            },
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawProof {
+    id: i64,
+    order_id: i64,
+    created_at: String,
+    note: String,
+    state: String,
+    content_type: String,
+    size: i64,
+}
+
+impl RawProof {
+    fn into_meta(self) -> StoreResult<ProofMeta> {
+        Ok(ProofMeta {
+            id: self.id,
+            order_id: self.order_id,
+            created_at: self.created_at,
+            note: self.note,
+            state: parse_enum(&self.state)?,
+            content_type: self.content_type,
+            size: self.size,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawMessage {
+    id: i64,
+    order_id: i64,
+    created_at: String,
+    author: String,
+    proof_id: Option<i64>,
+    body_enc: String,
+}
+
+impl RawMessage {
+    fn into_row(self) -> StoreResult<MessageRow> {
+        Ok(MessageRow {
+            id: self.id,
+            order_id: self.order_id,
+            created_at: self.created_at,
+            author: parse_enum::<Author>(&self.author)?,
+            proof_id: self.proof_id,
+            body_enc: self.body_enc,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct RawInquiry {
+    id: i64,
+    reference: String,
+    created_at: String,
+    updated_at: String,
+    status: String,
+    name_enc: String,
+    email_enc: String,
+    company_enc: String,
+    website_enc: String,
+    budget_enc: String,
+    timeline_enc: String,
+    message_enc: String,
+    admin_notes_enc: String,
+}
+
+impl RawInquiry {
+    fn into_row(self) -> StoreResult<InquiryRow> {
+        Ok(InquiryRow {
+            id: self.id,
+            updated_at: self.updated_at,
+            inquiry: NewInquiry {
+                reference: self.reference,
+                created_at: self.created_at,
+                status: parse_enum(&self.status)?,
+                pii: InquiryPii {
+                    name_enc: self.name_enc,
+                    email_enc: self.email_enc,
+                    company_enc: self.company_enc,
+                    website_enc: self.website_enc,
+                    budget_enc: self.budget_enc,
+                    timeline_enc: self.timeline_enc,
+                    message_enc: self.message_enc,
+                    admin_notes_enc: self.admin_notes_enc,
+                },
+            },
+        })
+    }
+}
+
+const PROOF_COLS: &str = "id, order_id, created_at, note, state, content_type, size";
+const MESSAGE_COLS: &str = "id, order_id, created_at, author, proof_id, body_enc";
+const INQUIRY_COLS: &str = "id, reference, created_at, updated_at, status, name_enc, email_enc, company_enc, \
+    website_enc, budget_enc, timeline_enc, message_enc, admin_notes_enc";
+
+#[async_trait(?Send)]
+impl Store for D1Store {
+    async fn insert_order(&self, o: &NewOrder) -> StoreResult<i64> {
+        let p = &o.pii;
+        self.insert_returning_id(
+            "INSERT INTO orders (order_number, kind, status, created_at, updated_at, needed_by, occasion, banner_size, \
+             ball_type, buy_ball, print_colors, print_size, rush, delivery, payment, name_enc, email_enc, phone_enc, \
+             address_enc, design_enc, admin_notes_enc, email_hmac) \
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) \
+             RETURNING id",
+            &[
+                s(&o.order_number),
+                s(&enum_str(&o.kind)),
+                s(o.status.as_str()),
+                s(&o.created_at),
+                s(&o.needed_by),
+                s(&enum_str(&o.occasion)),
+                opt(o.banner_size.as_ref().map(enum_str)),
+                opt(o.ball_type.as_ref().map(enum_str)),
+                b(o.buy_ball),
+                s(&serde_json::to_string(&o.print_colors).unwrap_or_else(|_| "[]".into())),
+                s(&o.print_size),
+                b(o.rush),
+                s(&enum_str(&o.delivery)),
+                s(&enum_str(&o.payment)),
+                s(&p.name_enc),
+                s(&p.email_enc),
+                s(&p.phone_enc),
+                s(&p.address_enc),
+                s(&p.design_enc),
+                s(&p.admin_notes_enc),
+                s(&p.email_hmac),
+            ],
+        )
+        .await
+    }
+    async fn order_by_number(&self, num: &str) -> StoreResult<Option<OrderRow>> {
+        self.first::<RawOrder>(
+            &format!("SELECT {ORDER_COLS} FROM orders o WHERE o.order_number = ?1"),
+            &[s(num)],
+        )
+        .await?
+        .map(RawOrder::into_row)
+        .transpose()
+    }
+    async fn order_by_token_hash(&self, h: &str) -> StoreResult<Option<OrderRow>> {
+        self.first::<RawOrder>(
+            &format!("SELECT {ORDER_COLS} FROM order_tokens t JOIN orders o ON o.id = t.order_id WHERE t.token_hash = ?1"),
+            &[s(h)],
+        )
+        .await?
+        .map(RawOrder::into_row)
+        .transpose()
+    }
+    async fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>> {
+        let rows: Vec<RawOrder> = match status {
+            Some(st) => {
+                self.all(&format!("SELECT {ORDER_COLS} FROM orders o WHERE o.status = ?1 ORDER BY o.created_at DESC, o.id DESC"), &[s(st.as_str())])
+                    .await?
+            }
+            None => self.all(&format!("SELECT {ORDER_COLS} FROM orders o ORDER BY o.created_at DESC, o.id DESC"), &[]).await?,
+        };
+        rows.into_iter().map(RawOrder::into_row).collect()
+    }
+    async fn set_order_status(&self, id: i64, status: OrderStatus, now: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE orders SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            &[s(status.as_str()), s(now), n(id)],
+        )
+        .await
+    }
+    async fn set_admin_notes(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE orders SET admin_notes_enc = ?1, updated_at = ?2 WHERE id = ?3",
+            &[s(enc), s(now), n(id)],
+        )
+        .await
+    }
+    async fn set_order_pii(&self, id: i64, p: &OrderPii) -> StoreResult<()> {
+        self.run(
+            "UPDATE orders SET name_enc = ?1, email_enc = ?2, phone_enc = ?3, address_enc = ?4, design_enc = ?5, \
+             admin_notes_enc = ?6, email_hmac = ?7 WHERE id = ?8",
+            &[
+                s(&p.name_enc),
+                s(&p.email_enc),
+                s(&p.phone_enc),
+                s(&p.address_enc),
+                s(&p.design_enc),
+                s(&p.admin_notes_enc),
+                s(&p.email_hmac),
+                n(id),
+            ],
+        )
+        .await
+    }
+    async fn insert_token(&self, order_id: i64, h: &str, now: &str) -> StoreResult<()> {
+        self.run(
+            "INSERT INTO order_tokens (token_hash, order_id, created_at) VALUES (?1, ?2, ?3)",
+            &[s(h), n(order_id), s(now)],
+        )
+        .await
+    }
+    async fn insert_proof(&self, m: &ProofMeta, data: &[u8]) -> StoreResult<i64> {
+        let bytes = js_sys::Uint8Array::from(data);
+        self.insert_returning_id(
+            "INSERT INTO proofs (order_id, created_at, note, state, content_type, size, data) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+            &[
+                n(m.order_id),
+                s(&m.created_at),
+                s(&m.note),
+                s(&enum_str(&m.state)),
+                s(&m.content_type),
+                n(m.size),
+                bytes.buffer().into(),
+            ],
+        )
+        .await
+    }
+    async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>> {
+        let rows: Vec<RawProof> = self
+            .all(
+                &format!("SELECT {PROOF_COLS} FROM proofs WHERE order_id = ?1 ORDER BY id"),
+                &[n(order_id)],
+            )
+            .await?;
+        rows.into_iter().map(RawProof::into_meta).collect()
+    }
+    async fn proof_meta(&self, id: i64) -> StoreResult<Option<ProofMeta>> {
+        self.first::<RawProof>(
+            &format!("SELECT {PROOF_COLS} FROM proofs WHERE id = ?1"),
+            &[n(id)],
+        )
+        .await?
+        .map(RawProof::into_meta)
+        .transpose()
+    }
+    async fn proof_data(&self, id: i64) -> StoreResult<Option<Vec<u8>>> {
+        // Read the BLOB as a JS value and copy it in one go (D1 hands BLOBs back as an array of
+        // numbers or an ArrayBuffer; going through serde would touch every byte separately).
+        let stmt = self.stmt("SELECT data FROM proofs WHERE id = ?1", &[n(id)])?;
+        let promise = stmt
+            .inner()
+            .first(Some("data"))
+            .map_err(|e| StoreError::Other(format!("{e:?}")))?;
+        let v = JsFuture::from(promise)
+            .await
+            .map_err(|e| StoreError::Other(format!("{e:?}")))?;
+        if v.is_null() || v.is_undefined() {
+            return Ok(None);
+        }
+        Ok(Some(js_sys::Uint8Array::new(&v).to_vec()))
+    }
+    async fn set_proof_state(&self, id: i64, state: ProofState) -> StoreResult<()> {
+        self.run(
+            "UPDATE proofs SET state = ?1 WHERE id = ?2",
+            &[s(&enum_str(&state)), n(id)],
+        )
+        .await
+    }
+    async fn insert_message(&self, m: &MessageRow) -> StoreResult<i64> {
+        self.insert_returning_id(
+            "INSERT INTO messages (order_id, created_at, author, proof_id, body_enc) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+            &[n(m.order_id), s(&m.created_at), s(&enum_str(&m.author)), m.proof_id.map(n).unwrap_or(JsValue::NULL), s(&m.body_enc)],
+        )
+        .await
+    }
+    async fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>> {
+        let rows: Vec<RawMessage> = self
+            .all(
+                &format!("SELECT {MESSAGE_COLS} FROM messages WHERE order_id = ?1 ORDER BY id"),
+                &[n(order_id)],
+            )
+            .await?;
+        rows.into_iter().map(RawMessage::into_row).collect()
+    }
+    async fn all_messages(&self) -> StoreResult<Vec<MessageRow>> {
+        let rows: Vec<RawMessage> = self
+            .all(
+                &format!("SELECT {MESSAGE_COLS} FROM messages ORDER BY id"),
+                &[],
+            )
+            .await?;
+        rows.into_iter().map(RawMessage::into_row).collect()
+    }
+    async fn set_message_body(&self, id: i64, enc: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE messages SET body_enc = ?1 WHERE id = ?2",
+            &[s(enc), n(id)],
+        )
+        .await
+    }
+    async fn insert_inquiry(&self, q: &NewInquiry) -> StoreResult<i64> {
+        let p = &q.pii;
+        self.insert_returning_id(
+            "INSERT INTO inquiries (reference, created_at, updated_at, status, name_enc, email_enc, company_enc, \
+             website_enc, budget_enc, timeline_enc, message_enc, admin_notes_enc) \
+             VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
+            &[
+                s(&q.reference),
+                s(&q.created_at),
+                s(q.status.as_str()),
+                s(&p.name_enc),
+                s(&p.email_enc),
+                s(&p.company_enc),
+                s(&p.website_enc),
+                s(&p.budget_enc),
+                s(&p.timeline_enc),
+                s(&p.message_enc),
+                s(&p.admin_notes_enc),
+            ],
+        )
+        .await
+    }
+    async fn inquiry_by_reference(&self, r: &str) -> StoreResult<Option<InquiryRow>> {
+        self.first::<RawInquiry>(
+            &format!("SELECT {INQUIRY_COLS} FROM inquiries WHERE reference = ?1"),
+            &[s(r)],
+        )
+        .await?
+        .map(RawInquiry::into_row)
+        .transpose()
+    }
+    async fn list_inquiries(&self, status: Option<InquiryStatus>) -> StoreResult<Vec<InquiryRow>> {
+        let rows: Vec<RawInquiry> = match status {
+            Some(st) => {
+                self.all(&format!("SELECT {INQUIRY_COLS} FROM inquiries WHERE status = ?1 ORDER BY created_at DESC, id DESC"), &[s(st.as_str())])
+                    .await?
+            }
+            None => self.all(&format!("SELECT {INQUIRY_COLS} FROM inquiries ORDER BY created_at DESC, id DESC"), &[]).await?,
+        };
+        rows.into_iter().map(RawInquiry::into_row).collect()
+    }
+    async fn set_inquiry_status(
+        &self,
+        id: i64,
+        status: InquiryStatus,
+        now: &str,
+    ) -> StoreResult<()> {
+        self.run(
+            "UPDATE inquiries SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            &[s(status.as_str()), s(now), n(id)],
+        )
+        .await
+    }
+    async fn set_inquiry_admin_notes(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE inquiries SET admin_notes_enc = ?1, updated_at = ?2 WHERE id = ?3",
+            &[s(enc), s(now), n(id)],
+        )
+        .await
+    }
+    async fn set_inquiry_pii(&self, id: i64, p: &InquiryPii) -> StoreResult<()> {
+        self.run(
+            "UPDATE inquiries SET name_enc = ?1, email_enc = ?2, company_enc = ?3, website_enc = ?4, budget_enc = ?5, \
+             timeline_enc = ?6, message_enc = ?7, admin_notes_enc = ?8 WHERE id = ?9",
+            &[
+                s(&p.name_enc),
+                s(&p.email_enc),
+                s(&p.company_enc),
+                s(&p.website_enc),
+                s(&p.budget_enc),
+                s(&p.timeline_enc),
+                s(&p.message_enc),
+                s(&p.admin_notes_enc),
+                n(id),
+            ],
+        )
+        .await
+    }
+    async fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32> {
+        let c = self
+            .stmt(
+                "INSERT INTO rate_limits (key, window_start, count) VALUES (?1, ?2, 1) \
+                 ON CONFLICT (key, window_start) DO UPDATE SET count = count + 1 RETURNING count",
+                &[s(key), n(window_start)],
+            )?
+            .first::<i64>(Some("count"))
+            .await
+            .map_err(err)?
+            .unwrap_or(1);
+        Ok(c.clamp(0, u32::MAX as i64) as u32)
+    }
+    async fn rate_limit_prune(&self, before: i64) -> StoreResult<()> {
+        self.run(
+            "DELETE FROM rate_limits WHERE window_start < ?1",
+            &[n(before)],
+        )
+        .await
+    }
+}

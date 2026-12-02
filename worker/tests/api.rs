@@ -1,0 +1,1001 @@
+//! End-to-end tests of the `/api/*` handlers with the in-memory store and fakes.
+
+use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use orders::api::*;
+use orders::crypto::Keyring;
+use orders::form::*;
+use rsa::pkcs1v15::SigningKey;
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::traits::PublicKeyParts;
+use rsa::{RsaPrivateKey, RsaPublicKey};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use std::sync::OnceLock;
+use worker_api::access::{JwksCache, JwksSource};
+use worker_api::handlers::{self, Config, Ctx};
+use worker_api::http::{ApiRequest, ApiResponse};
+use worker_api::memory::MemoryStore;
+use worker_api::time::FixedClock;
+use worker_api::turnstile::FakeTurnstile;
+
+const TEAM: &str = "hoksi.cloudflareaccess.com";
+const AUD: &str = "aud-tag-123";
+const PASS: &str = "turnstile-ok";
+/// 2026-12-02T09:00:00Z
+const NOW_MS: i64 = 1_796_202_000_000;
+
+fn keypair() -> &'static (RsaPrivateKey, RsaPrivateKey) {
+    static K: OnceLock<(RsaPrivateKey, RsaPrivateKey)> = OnceLock::new();
+    K.get_or_init(|| {
+        let mut rng = rand_core::OsRng;
+        (
+            RsaPrivateKey::new(&mut rng, 2048).unwrap(),
+            RsaPrivateKey::new(&mut rng, 2048).unwrap(),
+        )
+    })
+}
+
+struct FakeJwks {
+    calls: std::cell::Cell<u32>,
+}
+
+#[async_trait(?Send)]
+impl JwksSource for FakeJwks {
+    async fn fetch(&self, url: &str) -> Result<String, String> {
+        assert_eq!(url, format!("https://{TEAM}/cdn-cgi/access/certs"));
+        self.calls.set(self.calls.get() + 1);
+        let public = RsaPublicKey::from(&keypair().0);
+        let b = |v: &rsa::BigUint| URL_SAFE_NO_PAD.encode(v.to_bytes_be());
+        Ok(json!({ "keys": [
+            { "kid": "other", "kty": "RSA", "alg": "RS256", "n": "AQAB", "e": "AQAB" },
+            { "kid": "k1", "kty": "RSA", "alg": "RS256", "n": b(public.n()), "e": b(public.e()) }
+        ]})
+        .to_string())
+    }
+}
+
+fn jwt_with(key: &RsaPrivateKey, kid: &str, claims: Value) -> String {
+    let h = URL_SAFE_NO_PAD.encode(json!({ "alg": "RS256", "kid": kid, "typ": "JWT" }).to_string());
+    let p = URL_SAFE_NO_PAD.encode(claims.to_string());
+    let sig = SigningKey::<Sha256>::new(key.clone()).sign(format!("{h}.{p}").as_bytes());
+    format!("{h}.{p}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+}
+
+fn claims() -> Value {
+    let now = NOW_MS / 1000;
+    json!({ "aud": [AUD], "iss": format!("https://{TEAM}"), "exp": now + 600, "nbf": now - 10, "iat": now - 10, "email": "studio@example.com" })
+}
+
+fn good_jwt() -> String {
+    jwt_with(&keypair().0, "k1", claims())
+}
+
+struct TestEnv {
+    store: MemoryStore,
+    turnstile: FakeTurnstile,
+    jwks: FakeJwks,
+    cache: JwksCache,
+    clock: FixedClock,
+    config: Config,
+}
+
+fn ring(id: &str, k: u8) -> Keyring {
+    Keyring::new(id, &[k; 32]).unwrap()
+}
+
+impl TestEnv {
+    fn new() -> Self {
+        TestEnv {
+            store: MemoryStore::new(),
+            turnstile: FakeTurnstile::accepting(PASS),
+            jwks: FakeJwks {
+                calls: Default::default(),
+            },
+            cache: JwksCache::new(),
+            clock: FixedClock::new(NOW_MS),
+            config: Config {
+                keyring: Some(ring("1", 1)),
+                hmac_key: Some(vec![2; 32]),
+                turnstile_site_key: "site-key".into(),
+                access_aud: Some(AUD.into()),
+                access_team_domain: Some(TEAM.into()),
+            },
+        }
+    }
+    async fn call(&self, req: ApiRequest) -> ApiResponse {
+        let ctx = Ctx {
+            store: &self.store,
+            turnstile: &self.turnstile,
+            jwks: &self.jwks,
+            jwks_cache: &self.cache,
+            clock: &self.clock,
+            config: &self.config,
+        };
+        let res = handlers::handle(&ctx, &req.header("cf-connecting-ip", "203.0.113.7")).await;
+        assert_eq!(res.get_header("x-content-type-options"), Some("nosniff"));
+        assert!(
+            res.get_header("cache-control")
+                .unwrap()
+                .contains("no-store")
+        );
+        res
+    }
+    async fn admin(&self, req: ApiRequest) -> ApiResponse {
+        self.call(req.header("cf-access-jwt-assertion", &good_jwt()))
+            .await
+    }
+    async fn submit(&self, order: &OrderRequest) -> ApiResponse {
+        self.call(ApiRequest::new("POST", "/api/orders").json(order))
+            .await
+    }
+    async fn place(&self) -> OrderCreated {
+        let r = self.submit(&banner()).await;
+        assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+        serde_json::from_slice(&r.body).unwrap()
+    }
+    async fn status(&self, token: &str) -> ApiResponse {
+        self.call(
+            ApiRequest::new("POST", "/api/orders/status").json(&StatusRequest {
+                token: token.into(),
+            }),
+        )
+        .await
+    }
+    fn dump(&self) -> String {
+        format!("{:?}", self.store.state.borrow())
+    }
+}
+
+fn banner() -> OrderRequest {
+    OrderRequest {
+        kind: Some(OrderKind::Banner),
+        name: "Samira Testperson".into(),
+        email: "Samira@Example.com".into(),
+        phone: "+49 170 5550123".into(),
+        address: "Musterstrasse 9, Stuttgart".into(),
+        needed_by: "2027-01-20".into(),
+        occasion: Some(Occasion::Birthday),
+        banner_size: Some(BannerSize::M),
+        design: "Dinosaurs, green and orange".into(),
+        delivery: Some(Delivery::Delivery),
+        payment: Some(Payment::Cash),
+        turnstile_token: PASS.into(),
+        ..Default::default()
+    }
+}
+
+const PNG: &[u8] = &[
+    0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+];
+
+async fn upload(env: &TestEnv, order: &str) -> i64 {
+    let r = env
+        .admin(
+            ApiRequest::new(
+                "POST",
+                &format!("/api/admin/orders/{order}/proofs?note=First+draft"),
+            )
+            .header("content-type", "image/png")
+            .body(PNG),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    d.view.proofs.last().unwrap().id
+}
+
+#[tokio::test]
+async fn config_endpoint() {
+    let env = TestEnv::new();
+    let r = env.call(ApiRequest::new("GET", "/api/config")).await;
+    let c: PublicConfig = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(
+        c,
+        PublicConfig {
+            turnstile_site_key: "site-key".into(),
+            max_3d_print_colors: orders::MAX_3D_PRINT_COLORS
+        }
+    );
+    assert_eq!(
+        env.call(ApiRequest::new("DELETE", "/api/config"))
+            .await
+            .status,
+        405
+    );
+    assert_eq!(
+        env.call(ApiRequest::new("GET", "/api/nope")).await.status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn turnstile_rejection_stores_nothing() {
+    let env = TestEnv::new();
+    let r = env
+        .submit(&OrderRequest {
+            turnstile_token: "wrong".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 403);
+    assert_eq!(env.store.order_count(), 0);
+    let r = env
+        .submit(&OrderRequest {
+            turnstile_token: "".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 403);
+    assert_eq!(env.store.order_count(), 0);
+    assert!(env.store.state.borrow().rate_limits.is_empty());
+}
+
+#[tokio::test]
+async fn honeypot_pretends_and_stores_nothing() {
+    let env = TestEnv::new();
+    let r = env
+        .submit(&OrderRequest {
+            website: "http://spam".into(),
+            turnstile_token: "".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 201);
+    let c: OrderCreated = serde_json::from_slice(&r.body).unwrap();
+    assert!(c.order_number.starts_with("HH-"));
+    assert_eq!(env.store.order_count(), 0);
+    assert_eq!(env.turnstile.calls.get(), 0);
+    assert_eq!(env.status(&c.status_token).await.status, 404);
+}
+
+#[tokio::test]
+async fn valid_order_is_encrypted_and_status_hides_pii() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    assert!(created.order_number.starts_with("HH-") && created.order_number.len() == 11);
+    assert_eq!(env.store.order_count(), 1);
+    let dump = env.dump();
+    for plain in [
+        "Samira",
+        "amira@",
+        "5550123",
+        "Musterstrasse",
+        "Dinosaurs",
+        &created.status_token,
+    ] {
+        assert!(
+            !dump.to_lowercase().contains(&plain.to_lowercase()),
+            "{plain} stored in the clear"
+        );
+    }
+    let row = env.store.state.borrow().orders[0].clone();
+    assert!(row.order.pii.name_enc.starts_with("v1.1."));
+    assert_eq!(
+        row.order.pii.email_hmac,
+        orders::crypto::email_hmac(&[2; 32], "samira@example.com")
+    );
+
+    let r = env.status(&created.status_token).await;
+    assert_eq!(r.status, 200);
+    let text = String::from_utf8_lossy(&r.body).to_string();
+    for plain in [
+        "Samira",
+        "example.com",
+        "5550123",
+        "Musterstrasse",
+        "Dinosaurs",
+    ] {
+        assert!(!text.contains(plain), "status view shows {plain}");
+    }
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.order_number, created.order_number);
+    assert_eq!(v.status, OrderStatus::Received);
+    assert_eq!(v.created_at, "2026-12-02T09:00:00Z");
+    assert_eq!(v.banner_size, Some(BannerSize::M));
+    assert_eq!(env.status("not-a-token").await.status, 404);
+
+    let d: AdminOrderDetail = serde_json::from_slice(
+        &env.admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/orders/{}", created.order_number),
+        ))
+        .await
+        .body,
+    )
+    .unwrap();
+    assert_eq!(d.name, "Samira Testperson");
+    assert_eq!(d.email, "Samira@Example.com");
+    assert_eq!(d.address, "Musterstrasse 9, Stuttgart");
+}
+
+#[tokio::test]
+async fn lookup_answers_alike_and_issues_new_token() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let look = |n: &str, e: &str| {
+        ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+            order_number: n.into(),
+            email: e.into(),
+            turnstile_token: PASS.into(),
+        })
+    };
+    let wrong_email = env
+        .call(look(&created.order_number, "other@example.com"))
+        .await;
+    let wrong_number = env.call(look("HH-00000000", "samira@example.com")).await;
+    let garbage = env.call(look("nonsense", "samira@example.com")).await;
+    assert_eq!(wrong_email.status, 404);
+    assert_eq!(wrong_number.status, 404);
+    assert_eq!(wrong_email.body, wrong_number.body);
+    assert_eq!(garbage.body, wrong_number.body);
+
+    let ok = env
+        .call(look(
+            &created.order_number.to_lowercase(),
+            "  SAMIRA@example.COM ",
+        ))
+        .await;
+    assert_eq!(ok.status, 200);
+    let t: LookupResponse = serde_json::from_slice(&ok.body).unwrap();
+    assert_ne!(t.status_token, created.status_token);
+    assert_eq!(env.status(&t.status_token).await.status, 200);
+    assert_eq!(
+        env.status(&created.status_token).await.status,
+        200,
+        "old tokens keep working"
+    );
+
+    let bad_turnstile = env
+        .call(
+            ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+                order_number: created.order_number.clone(),
+                email: "samira@example.com".into(),
+                turnstile_token: "no".into(),
+            }),
+        )
+        .await;
+    assert_eq!(bad_turnstile.status, 403);
+}
+
+#[tokio::test]
+async fn print_colour_limit_enforced() {
+    let env = TestEnv::new();
+    let r = env
+        .submit(&OrderRequest {
+            kind: Some(OrderKind::Print3d),
+            banner_size: None,
+            print_colors: vec!["red".into(), "blue".into(), "green".into()],
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 400);
+    let e: ApiError = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(
+        e.fields
+            .iter()
+            .map(|f| f.field.as_str())
+            .collect::<Vec<_>>(),
+        ["print_colors"]
+    );
+    assert_eq!(env.store.order_count(), 0);
+    let ok = env
+        .submit(&OrderRequest {
+            kind: Some(OrderKind::Print3d),
+            print_colors: vec!["red".into(), " ".into(), "blue".into()],
+            ..banner()
+        })
+        .await;
+    assert_eq!(ok.status, 201);
+    let row = env.store.state.borrow().orders[0].clone();
+    assert_eq!(row.order.print_colors, ["red", "blue"]);
+    assert_eq!(row.order.banner_size, None);
+}
+
+#[tokio::test]
+async fn past_dates_and_bad_json_rejected() {
+    let env = TestEnv::new();
+    let r = env
+        .submit(&OrderRequest {
+            needed_by: "2026-12-01".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 400);
+    let r = env
+        .call(ApiRequest::new("POST", "/api/orders").body("{not json"))
+        .await;
+    assert_eq!(r.status, 400);
+    let r = env
+        .call(ApiRequest::new("POST", "/api/orders").body(vec![b' '; 40_000]))
+        .await;
+    assert_eq!(r.status, 413);
+    assert_eq!(env.store.order_count(), 0);
+}
+
+#[tokio::test]
+async fn access_jwt_checks() {
+    let env = TestEnv::new();
+    let list = || ApiRequest::new("GET", "/api/admin/orders");
+    assert_eq!(env.call(list()).await.status, 403, "missing header");
+    let (_, other_key) = keypair();
+    let bad_sig = jwt_with(other_key, "k1", claims());
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &bad_sig))
+            .await
+            .status,
+        403,
+        "bad signature"
+    );
+    let mut c = claims();
+    c["aud"] = json!(["someone-else"]);
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+            .await
+            .status,
+        403,
+        "wrong aud"
+    );
+    let mut c = claims();
+    c["iss"] = json!("https://evil.cloudflareaccess.com");
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+            .await
+            .status,
+        403,
+        "wrong iss"
+    );
+    let mut c = claims();
+    c["exp"] = json!(NOW_MS / 1000 - 3600);
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+            .await
+            .status,
+        403,
+        "expired"
+    );
+    let mut c = claims();
+    c["nbf"] = json!(NOW_MS / 1000 + 3600);
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+            .await
+            .status,
+        403,
+        "not yet valid"
+    );
+    assert_eq!(
+        env.call(list().header(
+            "cf-access-jwt-assertion",
+            &jwt_with(&keypair().0, "nope", claims())
+        ))
+        .await
+        .status,
+        403,
+        "unknown kid"
+    );
+    let mut tampered = good_jwt();
+    tampered.insert(tampered.find('.').unwrap() + 2, 'x');
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &tampered))
+            .await
+            .status,
+        403,
+        "tampered"
+    );
+    let none_alg = format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"none","kid":"k1"}"#),
+        URL_SAFE_NO_PAD.encode(claims().to_string())
+    );
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &none_alg))
+            .await
+            .status,
+        403,
+        "alg none"
+    );
+
+    let ok = env.admin(list()).await;
+    assert_eq!(ok.status, 200);
+    let mut c = claims();
+    c["aud"] = json!(AUD);
+    assert_eq!(
+        env.call(list().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+            .await
+            .status,
+        200,
+        "aud as string"
+    );
+    let calls = env.jwks.calls.get();
+    env.admin(list()).await;
+    assert_eq!(env.jwks.calls.get(), calls, "JWKS cached");
+    env.clock.advance_secs(2 * 3600);
+    let mut c = claims();
+    c["exp"] = json!(NOW_MS / 1000 + 3 * 3600);
+    env.call(list().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+        .await;
+    assert_eq!(env.jwks.calls.get(), calls + 1, "refetched after an hour");
+
+    // Cross-site writes are refused even with a valid token.
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/rotate-keys")
+                .header("sec-fetch-site", "cross-site"),
+        )
+        .await;
+    assert_eq!(r.status, 403);
+}
+
+#[tokio::test]
+async fn admin_fails_closed_without_config() {
+    let mut env = TestEnv::new();
+    env.config.access_aud = None;
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", "/api/admin/orders"))
+            .await
+            .status,
+        403
+    );
+    let mut env = TestEnv::new();
+    env.config.access_team_domain = Some("".into());
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", "/api/admin/orders"))
+            .await
+            .status,
+        403
+    );
+    assert_eq!(env.jwks.calls.get(), 0);
+}
+
+#[tokio::test]
+async fn proofs_upload_fetch_and_feedback() {
+    let env = TestEnv::new();
+    let a = env.place().await;
+    let b = env.place().await;
+
+    let too_big = vec![0xFFu8; orders::MAX_PROOF_BYTES + 1];
+    let r = env
+        .admin(
+            ApiRequest::new(
+                "POST",
+                &format!("/api/admin/orders/{}/proofs", a.order_number),
+            )
+            .header("content-type", "image/jpeg")
+            .body(too_big),
+        )
+        .await;
+    assert_eq!(r.status, 413);
+    assert!(
+        r.json_value()["error"]
+            .as_str()
+            .unwrap()
+            .contains("at most 1.5 MB")
+    );
+    let r = env
+        .admin(
+            ApiRequest::new(
+                "POST",
+                &format!("/api/admin/orders/{}/proofs", a.order_number),
+            )
+            .header("content-type", "image/jpeg")
+            .body(PNG),
+        )
+        .await;
+    assert_eq!(r.status, 400, "PNG bytes labelled JPEG");
+    let r = env
+        .admin(
+            ApiRequest::new(
+                "POST",
+                &format!("/api/admin/orders/{}/proofs", a.order_number),
+            )
+            .header("content-type", "image/gif")
+            .body(b"GIF89a".to_vec()),
+        )
+        .await;
+    assert_eq!(r.status, 415);
+    assert!(env.store.state.borrow().proofs.is_empty());
+
+    let pid = upload(&env, &a.order_number).await;
+    let v: OrderStatusView =
+        serde_json::from_slice(&env.status(&a.status_token).await.body).unwrap();
+    assert_eq!(v.status, OrderStatus::AwaitingFeedback);
+    assert_eq!(v.proofs[0].note, "First draft");
+    assert_eq!(v.proofs[0].state, ProofState::Pending);
+
+    let fetch = |token: &str| {
+        ApiRequest::new("GET", &format!("/api/orders/proofs/{pid}")).header("x-order-token", token)
+    };
+    let r = env.call(fetch(&a.status_token)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, PNG);
+    assert_eq!(r.get_header("content-type"), Some("image/png"));
+    assert_eq!(r.get_header("cache-control"), Some("private, no-store"));
+    assert_eq!(
+        env.call(fetch(&b.status_token)).await.status,
+        404,
+        "other order's token"
+    );
+    assert_eq!(
+        env.call(ApiRequest::new("GET", &format!("/api/orders/proofs/{pid}")))
+            .await
+            .status,
+        404,
+        "no token"
+    );
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", &format!("/api/admin/proofs/{pid}")))
+            .await
+            .body,
+        PNG
+    );
+
+    let fb = |token: &str, proof_id: Option<i64>, approve: bool, message: &str| {
+        ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+            token: token.into(),
+            proof_id,
+            approve,
+            message: message.into(),
+            turnstile_token: PASS.into(),
+        })
+    };
+    assert_eq!(
+        env.call(fb(&a.status_token, Some(pid), false, "  "))
+            .await
+            .status,
+        400,
+        "empty change request"
+    );
+    assert_eq!(
+        env.call(fb(
+            &a.status_token,
+            Some(pid),
+            false,
+            &"x".repeat(MAX_MESSAGE_CHARS + 1)
+        ))
+        .await
+        .status,
+        400
+    );
+    assert_eq!(
+        env.call(fb(&b.status_token, Some(pid), true, ""))
+            .await
+            .status,
+        404,
+        "proof of another order"
+    );
+    let mut bad = fb(&a.status_token, Some(pid), true, "");
+    bad.body = serde_json::to_vec(&FeedbackRequest {
+        token: a.status_token.clone(),
+        proof_id: Some(pid),
+        approve: true,
+        message: "".into(),
+        turnstile_token: "x".into(),
+    })
+    .unwrap();
+    assert_eq!(env.call(bad).await.status, 403);
+
+    let r = env
+        .call(fb(
+            &a.status_token,
+            Some(pid),
+            false,
+            "Bigger dinosaur please",
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.proofs[0].state, ProofState::ChangesRequested);
+    assert_eq!(v.messages[0].body, "Bigger dinosaur please");
+    assert_eq!(v.messages[0].author, Author::Customer);
+    assert!(
+        !env.dump().contains("Bigger dinosaur"),
+        "message stored in the clear"
+    );
+
+    let pid2 = upload(&env, &a.order_number).await;
+    let r = env.call(fb(&a.status_token, Some(pid2), true, "")).await;
+    assert_eq!(r.status, 200);
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.proofs[1].state, ProofState::Approved);
+    assert_eq!(v.status, OrderStatus::InProgress);
+    assert_eq!(v.messages.len(), 1);
+
+    // Studio reply and status change.
+    let r = env
+        .admin(
+            ApiRequest::new(
+                "POST",
+                &format!("/api/admin/orders/{}/messages", a.order_number),
+            )
+            .json(&AdminMessage {
+                body: "On it!".into(),
+            }),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let r = env
+        .admin(
+            ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", a.order_number)).json(
+                &AdminUpdate {
+                    status: Some(OrderStatus::Ready),
+                    admin_notes: Some("Paid in cash".into()),
+                },
+            ),
+        )
+        .await;
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(d.view.status, OrderStatus::Ready);
+    assert_eq!(d.admin_notes, "Paid in cash");
+    assert_eq!(d.view.messages.last().unwrap().author, Author::Studio);
+    assert!(!env.dump().contains("Paid in cash"));
+    let r = env
+        .admin(
+            ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", a.order_number)).body("{}"),
+        )
+        .await;
+    assert_eq!(r.status, 415, "admin JSON needs its content type");
+
+    let list: Vec<AdminOrderSummary> = serde_json::from_slice(
+        &env.admin(ApiRequest::new("GET", "/api/admin/orders?status=ready"))
+            .await
+            .body,
+    )
+    .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "Samira Testperson");
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", "/api/admin/orders?status=bogus"))
+            .await
+            .status,
+        400
+    );
+}
+
+#[tokio::test]
+async fn rate_limits() {
+    let env = TestEnv::new();
+    for _ in 0..handlers::LIMIT_SUBMIT {
+        env.place().await;
+    }
+    let r = env.submit(&banner()).await;
+    assert_eq!(r.status, 429);
+    assert!(r.get_header("retry-after").is_some());
+    assert_eq!(env.store.order_count(), handlers::LIMIT_SUBMIT as usize);
+    // Another client still gets through; the same client after the window ends too.
+    let other = env
+        .call(
+            ApiRequest::new("POST", "/api/orders")
+                .json(&banner())
+                .header("cf-connecting-ip", "198.51.100.1"),
+        )
+        .await;
+    // (the TestEnv adds its own IP header after; first header wins)
+    assert_eq!(other.status, 201);
+    env.clock.advance_secs(3600);
+    assert_eq!(env.submit(&banner()).await.status, 201);
+    // IPs are stored only as HMACs.
+    assert!(!env.dump().contains("203.0.113.7"));
+}
+
+#[tokio::test]
+async fn key_rotation_reencrypts_everything() {
+    let mut env = TestEnv::new();
+    let a = env.place().await;
+    let pid = upload(&env, &a.order_number).await;
+    env.call(
+        ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+            token: a.status_token.clone(),
+            proof_id: Some(pid),
+            approve: false,
+            message: "Change the font".into(),
+            turnstile_token: PASS.into(),
+        }),
+    )
+    .await;
+    let inq = env
+        .call(ApiRequest::new("POST", "/api/inquiries").json(&inquiry()))
+        .await;
+    assert_eq!(inq.status, 201);
+
+    env.config.keyring = Some(ring("2", 9).with_previous("1", &[1; 32]).unwrap());
+    env.config.hmac_key = Some(vec![3; 32]);
+    let r = env
+        .admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
+        .await;
+    assert_eq!(r.status, 200);
+    let rep: RotateReport = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(
+        rep,
+        RotateReport {
+            orders: 1,
+            messages: 1
+        }
+    );
+    assert_eq!(r.json_value()["inquiries"], 1);
+    let again: RotateReport = serde_json::from_slice(
+        &env.admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
+            .await
+            .body,
+    )
+    .unwrap();
+    assert_eq!(
+        again,
+        RotateReport {
+            orders: 0,
+            messages: 0
+        }
+    );
+
+    // The old key can go now.
+    env.config.keyring = Some(ring("2", 9));
+    assert!(!env.dump().contains("v1.1."));
+    let d: AdminOrderDetail = serde_json::from_slice(
+        &env.admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/orders/{}", a.order_number),
+        ))
+        .await
+        .body,
+    )
+    .unwrap();
+    assert_eq!(d.email, "Samira@Example.com");
+    assert_eq!(d.view.messages[0].body, "Change the font");
+    // Lookup works with the new HMAC key.
+    let r = env
+        .call(
+            ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+                order_number: a.order_number.clone(),
+                email: "samira@example.com".into(),
+                turnstile_token: PASS.into(),
+            }),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+}
+
+#[tokio::test]
+async fn missing_keys_fail_closed() {
+    let mut env = TestEnv::new();
+    env.config.keyring = None;
+    assert_eq!(env.submit(&banner()).await.status, 503);
+    assert_eq!(
+        env.turnstile.calls.get(),
+        0,
+        "no token is spent when orders are off"
+    );
+    assert_eq!(env.store.order_count(), 0);
+}
+
+fn inquiry() -> InquiryRequest {
+    InquiryRequest {
+        name: "Jordan Brandperson".into(),
+        email: "jordan@brand.example".into(),
+        company: "Toyco GmbH".into(),
+        website: "https://toyco.example".into(),
+        budget: "800 EUR".into(),
+        timeline: "January".into(),
+        message: "Three reels about our wooden trains".into(),
+        turnstile_token: PASS.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn inquiries() {
+    let env = TestEnv::new();
+    let post = |q: &InquiryRequest| ApiRequest::new("POST", "/api/inquiries").json(q);
+
+    assert_eq!(
+        env.call(post(&InquiryRequest {
+            turnstile_token: "bad".into(),
+            ..inquiry()
+        }))
+        .await
+        .status,
+        403
+    );
+    assert_eq!(env.store.inquiry_count(), 0);
+    let r = env
+        .call(post(&InquiryRequest {
+            honeypot: "x".into(),
+            ..inquiry()
+        }))
+        .await;
+    assert_eq!(r.status, 201);
+    assert_eq!(env.store.inquiry_count(), 0);
+    let r = env
+        .call(post(&InquiryRequest {
+            company: "".into(),
+            ..inquiry()
+        }))
+        .await;
+    assert_eq!(r.status, 400);
+    assert_eq!(
+        serde_json::from_slice::<ApiError>(&r.body).unwrap().fields[0].field,
+        "company"
+    );
+
+    let r = env.call(post(&inquiry())).await;
+    assert_eq!(r.status, 201);
+    let c: InquiryCreated = serde_json::from_slice(&r.body).unwrap();
+    assert!(c.reference.starts_with("IQ-") && c.reference.len() == 11);
+    assert_eq!(env.store.inquiry_count(), 1);
+    let dump = env.dump();
+    for plain in [
+        "Jordan",
+        "brand.example",
+        "Toyco",
+        "800 EUR",
+        "January",
+        "wooden trains",
+    ] {
+        assert!(!dump.contains(plain), "{plain} stored in the clear");
+    }
+
+    assert_eq!(
+        env.call(ApiRequest::new("GET", "/api/admin/inquiries"))
+            .await
+            .status,
+        403
+    );
+    let bad = jwt_with(&keypair().1, "k1", claims());
+    assert_eq!(
+        env.call(
+            ApiRequest::new("GET", "/api/admin/inquiries").header("cf-access-jwt-assertion", &bad)
+        )
+        .await
+        .status,
+        403
+    );
+    let list: Vec<AdminInquirySummary> = serde_json::from_slice(
+        &env.admin(ApiRequest::new("GET", "/api/admin/inquiries?status=new"))
+            .await
+            .body,
+    )
+    .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].company, "Toyco GmbH");
+
+    let r = env
+        .admin(
+            ApiRequest::new("PATCH", &format!("/api/admin/inquiries/{}", c.reference)).json(
+                &AdminInquiryUpdate {
+                    status: Some(InquiryStatus::Replied),
+                    admin_notes: Some("Sent rates".into()),
+                },
+            ),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminInquiryDetail = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(
+        (d.status, d.admin_notes.as_str(), d.message.as_str()),
+        (
+            InquiryStatus::Replied,
+            "Sent rates",
+            "Three reels about our wooden trains"
+        )
+    );
+    let d: AdminInquiryDetail = serde_json::from_slice(
+        &env.admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/inquiries/{}", c.reference.to_lowercase()),
+        ))
+        .await
+        .body,
+    )
+    .unwrap();
+    assert_eq!(d.email, "jordan@brand.example");
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", "/api/admin/inquiries/IQ-00000000"))
+            .await
+            .status,
+        404
+    );
+
+    for _ in 1..handlers::LIMIT_INQUIRY {
+        assert_eq!(env.call(post(&inquiry())).await.status, 201);
+    }
+    assert_eq!(env.call(post(&inquiry())).await.status, 429);
+}

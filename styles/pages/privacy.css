@@ -1,0 +1,44 @@
+/* Privacy page (app/src/pages/privacy.rs), from the <style> block of src/routes/privacy/+page.svelte */
+/* Spacing in lh (a line of the element's own text) follows the line height; each rem value
+   before it is the fallback for browsers without lh. */
+.privacy h2 {
+  margin-top: 2.25rem;
+  margin-top: 1lh;
+  font-size: 1.5rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: lowercase;
+  color: #352f47;
+}
+
+.privacy p,
+.privacy ul {
+  margin-top: 0.75rem;
+  margin-top: 0.5lh;
+  line-height: 1.65;
+}
+
+.privacy ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+
+.privacy li + li {
+  margin-top: 0.5rem;
+  margin-top: 0.3lh;
+}
+
+.privacy strong {
+  color: #352f47;
+}
+
+.privacy a {
+  font-weight: 600;
+  color: #352f47;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.privacy a:hover {
+  color: #d2234c;
+}

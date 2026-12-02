@@ -19,3 +19,14 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# RSA key generation in the Worker's tests is very slow unoptimized.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+# worker-build's wasm-bindgen reads the target_features section, which `strip = true` removes;
+# wasm-opt shrinks the Worker's wasm afterwards anyway.
+[profile.release.package.worker-api]
+strip = false

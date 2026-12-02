@@ -1,0 +1,54 @@
+# Cloudflare Worker for catchupwithalice.com (free plan): static site from dist/ plus the
+# Hoksi Haus /api/* endpoints in Rust (worker/), storing orders and inquiries in D1.
+#
+#   npm run build                         # scripts/build.sh -> dist/
+#   npx wrangler d1 migrations apply catchupwithalice-orders --local   (or --remote)
+#   npx wrangler dev                      # local, with .dev.vars (copy .dev.vars.example)
+#   npx wrangler deploy
+#
+# Secrets (never in this file; set with `npx wrangler secret put NAME`):
+#   TURNSTILE_SECRET_KEY  Turnstile widget secret
+#   PII_ENC_KEY           base64 of 32 random bytes (AES-256-GCM key for personal data)
+#   PII_ENC_KEY_ID        id stored with each ciphertext, default "1" (letters, digits, - _)
+#   PII_HMAC_KEY          base64 of 32 random bytes (email lookup hash, rate-limit IP hash)
+#   During a key rotation only (then POST /api/admin/rotate-keys until all counts are 0,
+#   then delete both):
+#   PII_ENC_KEY_PREV      the previous PII_ENC_KEY
+#   PII_ENC_KEY_PREV_ID   the previous PII_ENC_KEY_ID
+# Generate a key with: openssl rand -base64 32
+
+name = "catchupwithalice"
+main = "worker/build/index.js"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "bash scripts/build.sh && cd worker && worker-build --release"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "404-page"
+html_handling = "auto-trailing-slash"
+# Only the API runs the Worker; every other path is served straight from dist/.
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "catchupwithalice-orders"
+# `npx wrangler d1 create catchupwithalice-orders` prints the id.
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+# Turnstile site key (public). Cloudflare's documented always-pass TEST key for local work:
+#   1x00000000000000000000AA
+TURNSTILE_SITE_KEY = "REPLACE_WITH_TURNSTILE_SITE_KEY"
+# Cloudflare Access protects /admin and /api/admin/*. The Worker also checks the Access JWT
+# itself and refuses every admin call while either value is a placeholder or empty.
+# Team domain, e.g. "yourteam.cloudflareaccess.com"
+ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
+# The Access application's "Application Audience (AUD) Tag"
+ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD_TAG"
+
+[observability]
+enabled = true

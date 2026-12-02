@@ -1,13 +1,959 @@
-//! TODO: port from the SvelteKit page (git show main:src/routes/...).
+//! `/admin`: the studio's order list and order details.
+//!
+//! Cloudflare Access protects `/admin` and `/api/admin/*` at the edge; this page only calls the
+//! admin API (the Access cookie goes along same-origin). Any 401/403 shows the sign-in note and
+//! nothing else. Never linked from the nav; `noindex`, so the sitemap leaves it out.
+//! The prerendered page shows "Loading orders…"; everything else happens after hydration.
+
+use crate::components::proof_image::ProofImage;
+use crate::pages::order_status::{
+    MessageList, fmt_date, fmt_date_time, order_rows, proof_state_class,
+};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
+use orders::api::{AdminOrderDetail, AdminOrderSummary, OrderStatus, ProofState};
+use orders::form::OrderKind;
 
 pub fn meta() -> PageMeta {
-    PageMeta::new("/hoksi-haus/order-status", "admin | Alice Foronda", "")
+    PageMeta::new(
+        "/admin",
+        "Orders | Hoksi Haus admin",
+        "Hoksi Haus order admin.",
+    )
+    .noindex()
+}
+
+const DENIED: &str = "You need to sign in through Cloudflare Access to see orders.";
+
+/// Short status names for the studio.
+fn status_name(s: OrderStatus) -> &'static str {
+    match s {
+        OrderStatus::Received => "Received",
+        OrderStatus::Confirmed => "Confirmed",
+        OrderStatus::InProgress => "In progress",
+        OrderStatus::AwaitingFeedback => "Awaiting feedback",
+        OrderStatus::Ready => "Ready",
+        OrderStatus::Completed => "Completed",
+        OrderStatus::Cancelled => "Cancelled",
+    }
+}
+
+fn proof_state_name(s: ProofState) -> &'static str {
+    match s {
+        ProofState::Pending => "Waiting for the customer",
+        ProofState::Approved => "Approved",
+        ProofState::ChangesRequested => "Changes requested",
+    }
+}
+
+fn kind_short(k: OrderKind) -> &'static str {
+    match k {
+        OrderKind::Banner => "Banner",
+        OrderKind::PaintedBall => "Ball",
+        OrderKind::Print3d => "3D print",
+    }
+}
+
+/// 1234567 → "1.2 MB", 81234 → "82 KB".
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn fmt_bytes(n: usize) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} MB", n as f64 / 1_000_000.0)
+    } else {
+        format!("{} KB", n.div_ceil(1000))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum ListState {
+    Loading,
+    Loaded(Vec<AdminOrderSummary>),
+    Failed(String),
+}
+
+/// Shared by the page's parts. All signals, so it is `Copy`.
+#[derive(Clone, Copy)]
+struct Ctx {
+    /// An admin call answered 401/403.
+    denied: RwSignal<bool>,
+    filter: RwSignal<String>,
+    list: RwSignal<ListState>,
+    /// The open order's number.
+    selected: RwSignal<Option<String>>,
+    /// Polite announcements for screen readers.
+    notice: RwSignal<String>,
+    /// Bumped to reload the list (e.g. after a status change).
+    reload: RwSignal<u32>,
 }
 
 #[component]
 pub fn Page() -> impl IntoView {
     use_title(&meta());
-    view! { <section class="page-shell py-16"><h1>"admin"</h1></section> }
+    let ctx = Ctx {
+        denied: RwSignal::new(false),
+        filter: RwSignal::new(String::new()),
+        list: RwSignal::new(ListState::Loading),
+        selected: RwSignal::new(None),
+        notice: RwSignal::new(String::new()),
+        reload: RwSignal::new(0),
+    };
+
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let filter = ctx.filter.get();
+        ctx.reload.track();
+        net::load_list(ctx, filter);
+    });
+
+    view! {
+        <section class="text-[#3c1f08]">
+            <div class="page-shell py-10 md:py-14">
+                <p class="sr-only" role="status" aria-live="polite">{move || ctx.notice.get()}</p>
+                {move || {
+                    if ctx.denied.get() {
+                        view! {
+                            <p class="hoksi-card mx-auto max-w-lg p-6 text-center font-semibold" role="alert">
+                                {DENIED}
+                            </p>
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <h1 class="fluid-text-2xl-3xl text-center text-2xl font-black lowercase tracking-[0.04em] md:text-3xl">
+                                "orders"
+                            </h1>
+                            <div class="mx-auto mt-6 max-w-4xl">
+                                {move || match ctx.selected.get() {
+                                    Some(number) => view! { <Detail ctx=ctx number=number /> }.into_any(),
+                                    None => view! { <OrderList ctx=ctx /> }.into_any(),
+                                }}
+                            </div>
+                        }
+                        .into_any()
+                    }
+                }}
+            </div>
+        </section>
+    }
+}
+
+// ---------- list ----------
+
+#[component]
+fn OrderList(ctx: Ctx) -> impl IntoView {
+    view! {
+        <div class="flex flex-wrap items-end justify-between gap-3">
+            <div>
+                <label for="status-filter" class="block text-sm font-bold">"Show"</label>
+                <select
+                    id="status-filter"
+                    class="order-input mt-1 w-auto"
+                    prop:value=move || ctx.filter.get()
+                    on:change=move |ev| ctx.filter.set(event_target_value(&ev))
+                >
+                    <option value="">"All orders"</option>
+                    {OrderStatus::ALL
+                        .into_iter()
+                        .map(|s| view! { <option value=s.as_str()>{status_name(s)}</option> })
+                        .collect_view()}
+                </select>
+            </div>
+            <button type="button" class="order-button-outline" on:click=move |_| ctx.reload.update(|n| *n += 1)>
+                "Refresh"
+            </button>
+        </div>
+        <div class="mt-4">
+            {move || match ctx.list.get() {
+                ListState::Loading => view! {
+                    <p class="hoksi-card p-5 text-center font-semibold" role="status">"Loading orders…"</p>
+                }
+                .into_any(),
+                ListState::Failed(msg) => view! {
+                    <p class="hoksi-card p-5 text-center font-semibold" role="alert">{msg}</p>
+                }
+                .into_any(),
+                ListState::Loaded(orders) if orders.is_empty() => view! {
+                    <p class="hoksi-card p-5 text-center">"No orders here."</p>
+                }
+                .into_any(),
+                ListState::Loaded(orders) => view! { <OrderTable ctx=ctx orders=orders /> }.into_any(),
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn OrderTable(ctx: Ctx, orders: Vec<AdminOrderSummary>) -> impl IntoView {
+    let count = orders.len();
+    view! {
+        <div class="hoksi-card overflow-x-auto p-3 md:p-4">
+            <table class="admin-table w-full text-left text-sm">
+                <caption class="sr-only">{format!("Orders, newest first ({count})")}</caption>
+                <thead>
+                    <tr class="border-b-2 border-[#3c1f08]/25 text-xs uppercase tracking-[0.12em]">
+                        <th scope="col">"number"</th>
+                        <th scope="col">"kind"</th>
+                        <th scope="col">"name"</th>
+                        <th scope="col">"needed by"</th>
+                        <th scope="col">"rush"</th>
+                        <th scope="col">"status"</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {orders
+                        .into_iter()
+                        .map(|o| {
+                            let number = o.order_number.clone();
+                            view! {
+                                <tr class="border-b border-[#3c1f08]/15 last:border-0">
+                                    <th scope="row">
+                                        <button
+                                            type="button"
+                                            class="font-black underline underline-offset-2"
+                                            on:click=move |_| ctx.selected.set(Some(number.clone()))
+                                        >
+                                            {o.order_number.clone()}
+                                        </button>
+                                    </th>
+                                    <td>{kind_short(o.kind)}</td>
+                                    <td>{o.name}</td>
+                                    <td class="whitespace-nowrap">{fmt_date(&o.needed_by)}</td>
+                                    <td>{if o.rush { "Rush" } else { "" }}</td>
+                                    <td>
+                                        <span class=format!("order-badge status-{}", o.status.as_str())>
+                                            {status_name(o.status)}
+                                        </span>
+                                    </td>
+                                </tr>
+                            }
+                        })
+                        .collect_view()}
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+// ---------- one order ----------
+
+#[derive(Clone, PartialEq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum DetailState {
+    Loading,
+    Loaded,
+    Failed(String),
+}
+
+/// What one open order's parts share.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+struct DetailCtx {
+    page: Ctx,
+    number: StoredValue<String>,
+    state: RwSignal<DetailState>,
+    detail: RwSignal<Option<AdminOrderDetail>>,
+    busy: RwSignal<bool>,
+}
+
+#[component]
+fn Detail(ctx: Ctx, number: String) -> impl IntoView {
+    let d = DetailCtx {
+        page: ctx,
+        number: StoredValue::new(number.clone()),
+        state: RwSignal::new(DetailState::Loading),
+        detail: RwSignal::new(None),
+        busy: RwSignal::new(false),
+    };
+    let status_sel = RwSignal::new(String::new());
+    let notes = RwSignal::new(String::new());
+    let heading = NodeRef::<leptos::html::H2>::new();
+
+    #[cfg(feature = "hydrate")]
+    {
+        net::load_detail(d, status_sel, notes);
+        Effect::new(move |_| {
+            if let Some(h) = heading.get() {
+                let _ = h.focus();
+            }
+        });
+    }
+
+    let back = move |_| {
+        ctx.selected.set(None);
+        ctx.reload.update(|n| *n += 1);
+    };
+
+    view! {
+        <button type="button" class="order-button-outline" on:click=back>"← all orders"</button>
+        <h2
+            node_ref=heading
+            tabindex="-1"
+            class="mt-4 text-2xl font-black tracking-[0.04em] outline-none"
+        >
+            {format!("Order {number}")}
+        </h2>
+        {move || match d.state.get() {
+            DetailState::Loading => view! {
+                <p class="hoksi-card mt-4 p-5 text-center font-semibold" role="status">"Loading the order…"</p>
+            }
+            .into_any(),
+            DetailState::Failed(msg) => view! {
+                <p class="hoksi-card mt-4 p-5 text-center font-semibold" role="alert">{msg}</p>
+            }
+            .into_any(),
+            DetailState::Loaded => view! {
+                <div class="mt-4 grid gap-4 md:grid-cols-2">
+                    <Info d=d />
+                    <StatusForm d=d status_sel=status_sel notes=notes />
+                </div>
+                <Proofs d=d />
+                <Messages d=d />
+            }
+            .into_any(),
+        }}
+    }
+}
+
+#[component]
+fn Info(d: DetailCtx) -> impl IntoView {
+    move || {
+        d.detail.get().map(|o| {
+            let v = &o.view;
+            let mut rows: Vec<(&'static str, String)> = vec![
+                ("Status", status_name(v.status).to_string()),
+                ("Name", o.name.clone()),
+                ("Email", o.email.clone()),
+                ("Phone", o.phone.clone()),
+                ("Address", o.address.clone()),
+            ];
+            rows.extend(order_rows(v));
+            rows.push(("Occasion", o.occasion.label().to_string()));
+            if v.ball_type.is_some() {
+                rows.push(("Buy the ball", if o.buy_ball { "Yes" } else { "No, customer brings it" }.to_string()));
+            }
+            if !o.print_size.is_empty() {
+                rows.push(("Print size", o.print_size.clone()));
+            }
+            rows.push(("Delivery", o.delivery.label().to_string()));
+            rows.push(("Payment", o.payment.label().to_string()));
+            let email = o.email.clone();
+            view! {
+                <div class="hoksi-card p-4 md:p-5">
+                    <h3 class="text-lg font-black lowercase">"details"</h3>
+                    <dl class="mt-2 text-sm">
+                        {rows
+                            .into_iter()
+                            .filter(|(_, v)| !v.is_empty())
+                            .map(|(k, val)| {
+                                let link = (k == "Email").then(|| format!("mailto:{email}"));
+                                view! {
+                                    <div class="flex justify-between gap-4 border-b border-[#3c1f08]/15 py-1.5 last:border-0">
+                                        <dt class="font-bold">{k}</dt>
+                                        <dd class="min-w-0 break-words text-right whitespace-pre-line">
+                                            {match link {
+                                                Some(href) => view! { <a href=href class="underline">{val}</a> }.into_any(),
+                                                None => val.into_any(),
+                                            }}
+                                        </dd>
+                                    </div>
+                                }
+                            })
+                            .collect_view()}
+                    </dl>
+                    <h4 class="mt-4 font-black lowercase">"design"</h4>
+                    <p class="mt-1 whitespace-pre-line break-words text-sm">{o.design.clone()}</p>
+                </div>
+            }
+        })
+    }
+}
+
+#[component]
+fn StatusForm(
+    d: DetailCtx,
+    status_sel: RwSignal<String>,
+    notes: RwSignal<String>,
+) -> impl IntoView {
+    let message = RwSignal::new(String::new());
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(status) = OrderStatus::parse(&status_sel.get_untracked()) else {
+            message.set("Choose a status.".into());
+            return;
+        };
+        let update = orders::api::AdminUpdate {
+            status: Some(status),
+            admin_notes: Some(notes.get_untracked()),
+        };
+        #[cfg(feature = "hydrate")]
+        net::patch(d, update, status_sel, notes, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = update;
+    };
+    view! {
+        <form class="hoksi-card p-4 md:p-5" on:submit=save>
+            <h3 class="text-lg font-black lowercase">"status & notes"</h3>
+            <label for="admin-status" class="mt-2 block text-sm font-bold">"Status"</label>
+            <select
+                id="admin-status"
+                class="order-input mt-1"
+                prop:value=move || status_sel.get()
+                on:change=move |ev| status_sel.set(event_target_value(&ev))
+            >
+                {OrderStatus::ALL
+                    .into_iter()
+                    .map(|s| view! { <option value=s.as_str()>{status_name(s)}</option> })
+                    .collect_view()}
+            </select>
+            <p class="mt-1 text-xs">
+                "The customer sees: "
+                {move || OrderStatus::parse(&status_sel.get()).map(|s| s.label()).unwrap_or("")}
+            </p>
+            <label for="admin-notes" class="mt-3 block text-sm font-bold">"Notes (only you see these)"</label>
+            <textarea
+                id="admin-notes"
+                rows="5"
+                class="order-input mt-1"
+                prop:value=move || notes.get()
+                on:input=move |ev| notes.set(event_target_value(&ev))
+            ></textarea>
+            <button type="submit" class="hoksi-button compact mt-3" prop:disabled=move || d.busy.get()>
+                "save"
+            </button>
+            <p class="mt-2 text-sm font-semibold" role="status" aria-live="polite">{move || message.get()}</p>
+        </form>
+    }
+}
+
+#[component]
+fn Proofs(d: DetailCtx) -> impl IntoView {
+    view! {
+        <section aria-labelledby="admin-proofs-heading" class="hoksi-card mt-4 p-4 md:p-5">
+            <h3 id="admin-proofs-heading" class="text-lg font-black lowercase">"proofs"</h3>
+            {move || {
+                d.detail.with(|o| {
+                    let proofs = o.as_ref().map(|o| o.view.proofs.clone()).unwrap_or_default();
+                    if proofs.is_empty() {
+                        view! { <p class="mt-2 text-sm">"No proofs yet."</p> }.into_any()
+                    } else {
+                        view! {
+                            <ul class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                                {proofs
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, p)| {
+                                        let name = format!("Proof {}", i + 1);
+                                        view! {
+                                            <li class="text-sm">
+                                                <div class="overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
+                                                    <ProofImage
+                                                        src=format!("/api/admin/proofs/{}", p.id)
+                                                        alt=name.clone()
+                                                        class="block aspect-[4/3] w-full object-cover"
+                                                    />
+                                                </div>
+                                                <p class="mt-1 font-bold">{name}</p>
+                                                <p>
+                                                    <span class=format!("order-badge {}", proof_state_class(p.state))>
+                                                        {proof_state_name(p.state)}
+                                                    </span>
+                                                </p>
+                                                <p class="mt-1">{fmt_date_time(&p.created_at)}</p>
+                                                {(!p.note.is_empty())
+                                                    .then(|| view! { <p class="mt-1 whitespace-pre-line break-words">{p.note.clone()}</p> })}
+                                            </li>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </ul>
+                        }
+                        .into_any()
+                    }
+                })
+            }}
+            <Upload d=d />
+        </section>
+    }
+}
+
+#[component]
+fn Upload(d: DetailCtx) -> impl IntoView {
+    // The shrunk JPEG, ready to send.
+    let ready: RwSignal<Option<Vec<u8>>> = RwSignal::new(None);
+    let status = RwSignal::new(String::new());
+    let note = RwSignal::new(String::new());
+    let input = NodeRef::<leptos::html::Input>::new();
+
+    let on_file = move |_ev: leptos::ev::Event| {
+        ready.set(None);
+        #[cfg(feature = "hydrate")]
+        {
+            let Some(file) = input.get().and_then(|i| i.files()).and_then(|f| f.get(0)) else {
+                status.set(String::new());
+                return;
+            };
+            status.set("Shrinking the image…".into());
+            leptos::task::spawn_local(async move {
+                match shrink::to_jpeg(file).await {
+                    Ok(out) => {
+                        let mut msg = format!(
+                            "Ready to upload: {} × {} px, {} (JPEG quality {}%).",
+                            out.width,
+                            out.height,
+                            fmt_bytes(out.bytes.len()),
+                            (out.quality * 100.0).round()
+                        );
+                        if out.bytes.len() > orders::MAX_PROOF_BYTES {
+                            msg.push_str(&format!(
+                                " That's still over the {} limit, so the upload will probably be refused.",
+                                fmt_bytes(orders::MAX_PROOF_BYTES)
+                            ));
+                        }
+                        let _ = status.try_set(msg);
+                        let _ = ready.try_set(Some(out.bytes));
+                    }
+                    Err(e) => {
+                        let _ = status.try_set(e);
+                    }
+                }
+            });
+        }
+    };
+
+    let upload = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(bytes) = ready.get_untracked() else {
+            status.set("Choose an image first.".into());
+            return;
+        };
+        #[cfg(feature = "hydrate")]
+        net::upload(d, bytes, note.get_untracked(), status, move || {
+            ready.set(None);
+            note.set(String::new());
+            if let Some(i) = input.get_untracked() {
+                i.set_value("");
+            }
+        });
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (bytes, &input);
+    };
+
+    view! {
+        <form class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4" on:submit=upload>
+            <h4 class="font-black lowercase">"upload a proof"</h4>
+            <label for="proof-file" class="mt-2 block text-sm font-bold">"Image"</label>
+            <input
+                id="proof-file"
+                node_ref=input
+                type="file"
+                accept="image/*"
+                class="mt-1 block w-full text-sm"
+                aria-describedby="proof-file-status"
+                on:change=on_file
+            />
+            <p id="proof-file-status" class="mt-2 text-sm font-semibold" role="status" aria-live="polite">
+                {move || status.get()}
+            </p>
+            <label for="proof-note" class="mt-3 block text-sm font-bold">"Note for the customer (optional)"</label>
+            <input
+                id="proof-note"
+                type="text"
+                maxlength="500"
+                class="order-input mt-1"
+                prop:value=move || note.get()
+                on:input=move |ev| note.set(event_target_value(&ev))
+            />
+            <button
+                type="submit"
+                class="hoksi-button compact mt-3"
+                prop:disabled=move || d.busy.get() || ready.with(|r| r.is_none())
+            >
+                "upload proof"
+            </button>
+        </form>
+    }
+}
+
+#[component]
+fn Messages(d: DetailCtx) -> impl IntoView {
+    let reply = RwSignal::new(String::new());
+    let message = RwSignal::new(String::new());
+    let send = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let body = reply.get_untracked().trim().to_string();
+        if body.is_empty() {
+            message.set("Write a reply first.".into());
+            return;
+        }
+        if body.chars().count() > orders::api::MAX_MESSAGE_CHARS {
+            message.set(format!(
+                "Keep it under {} characters.",
+                orders::api::MAX_MESSAGE_CHARS
+            ));
+            return;
+        }
+        #[cfg(feature = "hydrate")]
+        net::reply(d, body, message, move || reply.set(String::new()));
+        #[cfg(not(feature = "hydrate"))]
+        let _ = body;
+    };
+    view! {
+        <section aria-labelledby="admin-messages-heading" class="hoksi-card mt-4 p-4 md:p-5">
+            <h3 id="admin-messages-heading" class="text-lg font-black lowercase">"messages"</h3>
+            {move || {
+                d.detail.get().map(|o| {
+                    if o.view.messages.is_empty() {
+                        view! { <p class="mt-2 text-sm">"No messages yet."</p> }.into_any()
+                    } else {
+                        view! {
+                            <MessageList messages=o.view.messages proofs=o.view.proofs customer_name=o.name />
+                        }
+                        .into_any()
+                    }
+                })
+            }}
+            <form class="mt-4" on:submit=send>
+                <label for="admin-reply" class="block text-sm font-bold">"Reply to the customer"</label>
+                <textarea
+                    id="admin-reply"
+                    rows="4"
+                    maxlength=orders::api::MAX_MESSAGE_CHARS.to_string()
+                    class="order-input mt-1"
+                    prop:value=move || reply.get()
+                    on:input=move |ev| reply.set(event_target_value(&ev))
+                ></textarea>
+                <button type="submit" class="hoksi-button compact mt-3" prop:disabled=move || d.busy.get()>
+                    "send reply"
+                </button>
+                <p class="mt-2 text-sm font-semibold" role="status" aria-live="polite">{move || message.get()}</p>
+            </form>
+        </section>
+    }
+}
+
+// ---------- browser only ----------
+
+/// Shrinks a photo in the browser: longest side ≤ [`orders::PROOF_MAX_DIMENSION`], JPEG, quality
+/// stepped down from 0.85 until it fits [`orders::MAX_PROOF_BYTES`].
+#[cfg(feature = "hydrate")]
+mod shrink {
+    use leptos::prelude::*;
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{Blob, CanvasRenderingContext2d, File, HtmlCanvasElement, ImageBitmap};
+
+    pub struct Shrunk {
+        pub bytes: Vec<u8>,
+        pub width: u32,
+        pub height: u32,
+        pub quality: f64,
+    }
+
+    const QUALITIES: [f64; 7] = [0.85, 0.78, 0.7, 0.62, 0.55, 0.47, 0.4];
+
+    pub async fn to_jpeg(file: File) -> Result<Shrunk, String> {
+        const UNREADABLE: &str = "This browser couldn't read that image. Try a JPEG or PNG.";
+        let promise = window()
+            .create_image_bitmap_with_blob(&file)
+            .map_err(|_| UNREADABLE.to_string())?;
+        let bitmap: ImageBitmap = JsFuture::from(promise)
+            .await
+            .ok()
+            .and_then(|b| b.dyn_into().ok())
+            .ok_or_else(|| UNREADABLE.to_string())?;
+        let (w, h) = (bitmap.width().max(1), bitmap.height().max(1));
+        let scale = (orders::PROOF_MAX_DIMENSION as f64 / w.max(h) as f64).min(1.0);
+        let width = ((w as f64 * scale).round() as u32).max(1);
+        let height = ((h as f64 * scale).round() as u32).max(1);
+
+        const FAILED: &str = "Couldn't shrink the image in this browser.";
+        let canvas: HtmlCanvasElement = document()
+            .create_element("canvas")
+            .ok()
+            .and_then(|c| c.dyn_into().ok())
+            .ok_or_else(|| FAILED.to_string())?;
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let ctx: CanvasRenderingContext2d = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|c| c.dyn_into().ok())
+            .ok_or_else(|| FAILED.to_string())?;
+        // JPEG has no transparency: put PNG cut-outs on white, not black.
+        ctx.set_fill_style_str("#ffffff");
+        ctx.fill_rect(0.0, 0.0, width as f64, height as f64);
+        ctx.draw_image_with_image_bitmap_and_dw_and_dh(
+            &bitmap,
+            0.0,
+            0.0,
+            width as f64,
+            height as f64,
+        )
+        .map_err(|_| FAILED.to_string())?;
+        bitmap.close();
+
+        let mut last = None;
+        for quality in QUALITIES {
+            let blob = to_blob(&canvas, quality)
+                .await
+                .ok_or_else(|| FAILED.to_string())?;
+            let bytes = blob_bytes(&blob).await.ok_or_else(|| FAILED.to_string())?;
+            let fits = bytes.len() <= orders::MAX_PROOF_BYTES;
+            last = Some(Shrunk {
+                bytes,
+                width,
+                height,
+                quality,
+            });
+            if fits {
+                break;
+            }
+        }
+        // free the canvas memory now rather than at GC
+        canvas.set_width(0);
+        canvas.set_height(0);
+        last.ok_or_else(|| FAILED.to_string())
+    }
+
+    async fn to_blob(canvas: &HtmlCanvasElement, quality: f64) -> Option<Blob> {
+        let canvas = canvas.clone();
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            let done = Closure::once_into_js(move |blob: JsValue| {
+                let _ = resolve.call1(&JsValue::NULL, &blob);
+            });
+            if canvas
+                .to_blob_with_type_and_encoder_options(
+                    done.unchecked_ref(),
+                    "image/jpeg",
+                    &JsValue::from_f64(quality),
+                )
+                .is_err()
+            {
+                let _ = reject.call0(&JsValue::NULL);
+            }
+        });
+        JsFuture::from(promise).await.ok()?.dyn_into::<Blob>().ok()
+    }
+
+    async fn blob_bytes(blob: &Blob) -> Option<Vec<u8>> {
+        let buffer = JsFuture::from(blob.array_buffer()).await.ok()?;
+        Some(js_sys::Uint8Array::new(&buffer).to_vec())
+    }
+}
+
+#[cfg(feature = "hydrate")]
+mod net {
+    use super::Ctx;
+    use super::{DENIED, DetailCtx, DetailState, ListState};
+    use gloo_net::http::{Request, Response};
+    use leptos::prelude::*;
+    use leptos::task::spawn_local;
+    use orders::api::{AdminMessage, AdminOrderDetail, AdminOrderSummary, AdminUpdate, ApiError};
+
+    const GENERIC: &str = "Something went wrong. Please try again.";
+    const NETWORK: &str = "Couldn't reach the server. Check the connection and try again.";
+
+    enum Fail {
+        Denied,
+        Message(String),
+    }
+
+    fn encode(s: &str) -> String {
+        js_sys::encode_uri_component(s)
+            .as_string()
+            .unwrap_or_default()
+    }
+
+    async fn error_text(r: &Response) -> String {
+        match r.json::<ApiError>().await {
+            Ok(e) if !e.error.is_empty() => e.error,
+            _ => format!("{GENERIC} (error {})", r.status()),
+        }
+    }
+
+    async fn run<T: serde::de::DeserializeOwned>(
+        request: Result<Request, gloo_net::Error>,
+    ) -> Result<T, Fail> {
+        let request = request.map_err(|_| Fail::Message(GENERIC.into()))?;
+        let r = request
+            .send()
+            .await
+            .map_err(|_| Fail::Message(NETWORK.into()))?;
+        match r.status() {
+            401 | 403 => Err(Fail::Denied),
+            413 => Err(Fail::Message(format!(
+                "That image is still too big (the limit is {}). Try a smaller or cropped photo.",
+                super::fmt_bytes(orders::MAX_PROOF_BYTES)
+            ))),
+            _ if r.ok() => r
+                .json::<T>()
+                .await
+                .map_err(|_| Fail::Message(GENERIC.into())),
+            _ => Err(Fail::Message(error_text(&r).await)),
+        }
+    }
+
+    fn get(url: &str) -> Result<Request, gloo_net::Error> {
+        Request::get(url).build()
+    }
+
+    /// Shows the sign-in note for 401/403; returns other messages.
+    fn handle(ctx: Ctx, fail: Fail) -> Option<String> {
+        match fail {
+            Fail::Denied => {
+                ctx.denied.set(true);
+                ctx.notice.set(DENIED.into());
+                None
+            }
+            Fail::Message(m) => Some(m),
+        }
+    }
+
+    pub(super) fn load_list(ctx: Ctx, filter: String) {
+        ctx.list.set(ListState::Loading);
+        spawn_local(async move {
+            let url = if filter.is_empty() {
+                "/api/admin/orders".to_string()
+            } else {
+                format!("/api/admin/orders?status={}", encode(&filter))
+            };
+            match run::<Vec<AdminOrderSummary>>(get(&url)).await {
+                Ok(mut orders) => {
+                    orders.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+                    ctx.notice.set(format!("{} orders loaded.", orders.len()));
+                    ctx.list.set(ListState::Loaded(orders));
+                }
+                Err(f) => {
+                    if let Some(m) = handle(ctx, f) {
+                        ctx.list.set(ListState::Failed(m));
+                    }
+                }
+            }
+        });
+    }
+
+    fn order_url(d: DetailCtx, rest: &str) -> String {
+        format!("/api/admin/orders/{}{rest}", encode(&d.number.get_value()))
+    }
+
+    fn set_form(detail: &AdminOrderDetail, status_sel: RwSignal<String>, notes: RwSignal<String>) {
+        status_sel.try_set(detail.view.status.as_str().to_string());
+        notes.try_set(detail.admin_notes.clone());
+    }
+
+    pub(super) fn load_detail(d: DetailCtx, status_sel: RwSignal<String>, notes: RwSignal<String>) {
+        spawn_local(async move {
+            match run::<AdminOrderDetail>(get(&order_url(d, ""))).await {
+                Ok(detail) => {
+                    set_form(&detail, status_sel, notes);
+                    d.detail.try_set(Some(detail));
+                    d.state.try_set(DetailState::Loaded);
+                    d.page
+                        .notice
+                        .set(format!("Order {} loaded.", d.number.get_value()));
+                }
+                Err(f) => {
+                    if let Some(m) = handle(d.page, f) {
+                        d.state.try_set(DetailState::Failed(m));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Runs a call that returns the updated order, keeping `busy` and messages up to date.
+    fn update(
+        d: DetailCtx,
+        request: Result<Request, gloo_net::Error>,
+        message: RwSignal<String>,
+        working: &'static str,
+        done: String,
+        on_success: impl FnOnce(&AdminOrderDetail) + 'static,
+    ) {
+        if d.busy.get_untracked() {
+            return;
+        }
+        d.busy.set(true);
+        message.set(working.into());
+        spawn_local(async move {
+            let result = run::<AdminOrderDetail>(request).await;
+            d.busy.try_set(false);
+            match result {
+                Ok(detail) => {
+                    on_success(&detail);
+                    d.detail.try_set(Some(detail));
+                    message.try_set(done);
+                }
+                Err(f) => {
+                    let m = handle(d.page, f);
+                    message.try_set(m.unwrap_or_default());
+                }
+            }
+        });
+    }
+
+    pub(super) fn patch(
+        d: DetailCtx,
+        body: AdminUpdate,
+        status_sel: RwSignal<String>,
+        notes: RwSignal<String>,
+        message: RwSignal<String>,
+    ) {
+        let request = Request::patch(&order_url(d, "")).json(&body);
+        update(
+            d,
+            request,
+            message,
+            "Saving…",
+            "Saved.".into(),
+            move |detail| set_form(detail, status_sel, notes),
+        );
+    }
+
+    pub(super) fn reply(
+        d: DetailCtx,
+        body: String,
+        message: RwSignal<String>,
+        on_success: impl FnOnce() + 'static,
+    ) {
+        let request = Request::post(&order_url(d, "/messages")).json(&AdminMessage { body });
+        update(
+            d,
+            request,
+            message,
+            "Sending…",
+            "Reply sent.".into(),
+            move |_| on_success(),
+        );
+    }
+
+    pub(super) fn upload(
+        d: DetailCtx,
+        bytes: Vec<u8>,
+        note: String,
+        message: RwSignal<String>,
+        on_success: impl FnOnce() + 'static,
+    ) {
+        let size = super::fmt_bytes(bytes.len());
+        let note = note.trim().to_string();
+        let rest = if note.is_empty() {
+            "/proofs".to_string()
+        } else {
+            format!("/proofs?note={}", encode(&note))
+        };
+        let body = js_sys::Uint8Array::from(bytes.as_slice());
+        let request = Request::post(&order_url(d, &rest))
+            .header("content-type", "image/jpeg")
+            .body(body);
+        update(
+            d,
+            request,
+            message,
+            "Uploading…",
+            format!("Proof uploaded ({size})."),
+            move |_| on_success(),
+        );
+    }
 }

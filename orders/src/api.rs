@@ -18,7 +18,15 @@
 //! - `POST  /api/admin/orders/{number}/proofs?note=` raw image body (`image/jpeg|png|webp`,
 //!   at most [`crate::MAX_PROOF_BYTES`]) → [`AdminOrderDetail`]
 //! - `GET   /api/admin/proofs/{proof_id}` → image bytes
-//! - `POST  /api/admin/rotate-keys` → [`RotateReport`]
+//! - `POST  /api/admin/rotate-keys` → [`RotateReport`] (re-encrypts at most a batch of rows per
+//!   call; the JSON also has an `inquiries` count. Call again until every count is 0.)
+//!
+//! Collaboration inquiries (companies asking about social media content):
+//! - `POST  /api/inquiries` [`InquiryRequest`] → 201 [`InquiryCreated`] | 400 [`ApiError`] with `fields`
+//!   (Turnstile-protected, rate-limited)
+//! - `GET   /api/admin/inquiries?status=` → `Vec<`[`AdminInquirySummary`]`>`
+//! - `GET   /api/admin/inquiries/{reference}` → [`AdminInquiryDetail`]
+//! - `PATCH /api/admin/inquiries/{reference}` [`AdminInquiryUpdate`] → [`AdminInquiryDetail`]
 
 use serde::{Deserialize, Serialize};
 
@@ -225,4 +233,146 @@ pub struct AdminMessage {
 pub struct RotateReport {
     pub orders: u32,
     pub messages: u32,
+}
+
+// ---- Collaboration inquiries -------------------------------------------------------------
+
+/// A company's media/brand collaboration inquiry. Everything personal is encrypted by the Worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InquiryRequest {
+    pub name: String,
+    pub email: String,
+    pub company: String,
+    /// The company's website (optional).
+    pub website: String,
+    /// Optional free text.
+    pub budget: String,
+    /// Optional free text.
+    pub timeline: String,
+    pub message: String,
+    /// Hidden field real visitors never fill in; bots do. (`website` is the company's site here.)
+    #[serde(rename = "hp")]
+    pub honeypot: String,
+    /// Cloudflare Turnstile response token.
+    pub turnstile_token: String,
+}
+
+/// Longest inquiry message, in characters.
+pub const MAX_INQUIRY_MESSAGE_CHARS: usize = 4000;
+const MAX_INQUIRY_SHORT: usize = 200;
+
+impl InquiryRequest {
+    /// Every problem at once, keyed by field (empty when the inquiry is fine).
+    pub fn validate(&self) -> Vec<FieldError> {
+        let mut e = Vec::new();
+        let mut push = |field: &str, message: String| e.push(FieldError { field: field.into(), message });
+        for (field, value, what) in
+            [("name", &self.name, "your name"), ("company", &self.company, "your company or brand")]
+        {
+            if value.trim().is_empty() {
+                push(field, format!("Please enter {what}."));
+            } else if value.chars().count() > MAX_INQUIRY_SHORT {
+                push(field, format!("Please keep this under {MAX_INQUIRY_SHORT} characters."));
+            }
+        }
+        if self.email.trim().is_empty() {
+            push("email", "Please enter your email address.".into());
+        } else if !crate::form::looks_like_email(&self.email) {
+            push("email", "Please check your email address.".into());
+        }
+        for (field, value) in [("website", &self.website), ("budget", &self.budget), ("timeline", &self.timeline)] {
+            if value.chars().count() > MAX_INQUIRY_SHORT {
+                push(field, format!("Please keep this under {MAX_INQUIRY_SHORT} characters."));
+            }
+        }
+        if self.message.trim().is_empty() {
+            push("message", "Please tell us about the collaboration.".into());
+        } else if self.message.chars().count() > MAX_INQUIRY_MESSAGE_CHARS {
+            push("message", format!("Please keep this under {MAX_INQUIRY_MESSAGE_CHARS} characters."));
+        }
+        e
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InquiryCreated {
+    /// e.g. "IQ-7K3M9Q2D"
+    pub reference: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InquiryStatus {
+    New,
+    Replied,
+    Archived,
+}
+
+impl InquiryStatus {
+    pub const ALL: [InquiryStatus; 3] = [InquiryStatus::New, InquiryStatus::Replied, InquiryStatus::Archived];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InquiryStatus::New => "new",
+            InquiryStatus::Replied => "replied",
+            InquiryStatus::Archived => "archived",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminInquirySummary {
+    pub reference: String,
+    pub created_at: String,
+    pub company: String,
+    pub name: String,
+    pub status: InquiryStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminInquiryDetail {
+    pub reference: String,
+    pub created_at: String,
+    pub company: String,
+    pub name: String,
+    pub status: InquiryStatus,
+    pub email: String,
+    pub website: String,
+    pub budget: String,
+    pub timeline: String,
+    pub message: String,
+    pub admin_notes: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminInquiryUpdate {
+    pub status: Option<InquiryStatus>,
+    pub admin_notes: Option<String>,
+}
+
+#[cfg(test)]
+mod inquiry_tests {
+    use super::*;
+
+    #[test]
+    fn inquiry_validation() {
+        let ok = InquiryRequest {
+            name: "Sam".into(),
+            email: "sam@brand.example".into(),
+            company: "Brand".into(),
+            message: "A reel about our new toy".into(),
+            ..Default::default()
+        };
+        assert!(ok.validate().is_empty());
+        let fields: Vec<String> = InquiryRequest::default().validate().into_iter().map(|f| f.field).collect();
+        assert_eq!(fields, ["name", "company", "email", "message"]);
+        let long = InquiryRequest { budget: "x".repeat(201), ..ok.clone() };
+        assert_eq!(long.validate()[0].field, "budget");
+        let json = serde_json::to_value(InquiryRequest { honeypot: "bot".into(), ..ok }).unwrap();
+        assert_eq!(json["hp"], "bot");
+        assert_eq!(InquiryStatus::parse("replied"), Some(InquiryStatus::Replied));
+    }
 }

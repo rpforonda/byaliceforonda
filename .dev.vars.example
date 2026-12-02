@@ -1,0 +1,18 @@
+# DEV ONLY. Copy to .dev.vars (gitignored) for `npx wrangler dev`. These keys were generated at
+# random for local development and protect nothing: never use them in production; production
+# secrets go in with `npx wrangler secret put NAME` (see wrangler.toml).
+
+# Cloudflare's documented Turnstile TEST secret that always passes (pair it with the test site
+# key 1x00000000000000000000AA in TURNSTILE_SITE_KEY).
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+TURNSTILE_SITE_KEY=1x00000000000000000000AA
+
+# DEV ONLY random keys (base64 of 32 bytes)
+PII_ENC_KEY=nC4zpuvAJldsb/u6ZQKv/RAEBxxWPfTi8G7YdI30iPE=
+PII_ENC_KEY_ID=dev1
+PII_HMAC_KEY=IBtuSwJh/Dh5VsnnAqzQ0wj42bIl/tWeY4giQ+tfw8Y=
+
+# Admin API: the Worker refuses all /api/admin/* calls unless these are set and the request
+# carries a valid Cloudflare Access JWT, so the admin API can't be used in plain local dev.
+# ACCESS_TEAM_DOMAIN=yourteam.cloudflareaccess.com
+# ACCESS_AUD=your-access-aud-tag

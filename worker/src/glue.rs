@@ -1,0 +1,184 @@
+//! The Worker entry point: converts `worker::Request`/`Response`, reads vars and secrets, and
+//! hands `/api/*` to [`crate::handlers`]. Everything else goes to Workers Static Assets (normally
+//! the platform serves it without running the Worker, see `run_worker_first` in wrangler.toml).
+//!
+//! Vars: TURNSTILE_SITE_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD.
+//! Secrets: TURNSTILE_SECRET_KEY, PII_ENC_KEY, PII_ENC_KEY_ID (optional, default "1"),
+//! PII_ENC_KEY_PREV + PII_ENC_KEY_PREV_ID (only during a rotation), PII_HMAC_KEY.
+
+use crate::access::{JwksCache, JwksSource};
+use crate::d1::D1Store;
+use crate::handlers::{self, Config, Ctx};
+use crate::http::{ApiRequest, ApiResponse};
+use crate::time::Clock;
+use crate::turnstile::{self, Turnstile};
+use async_trait::async_trait;
+use orders::crypto::{Keyring, decode_key};
+use std::rc::Rc;
+use worker::wasm_bindgen::JsValue;
+use worker::*;
+
+thread_local! {
+    /// Access signing keys, kept for the life of the isolate.
+    static JWKS: Rc<JwksCache> = Rc::new(JwksCache::new());
+}
+
+struct JsClock;
+impl Clock for JsClock {
+    fn now_ms(&self) -> i64 {
+        js_sys::Date::now() as i64
+    }
+}
+
+struct HttpTurnstile {
+    secret: Option<String>,
+}
+
+#[async_trait(?Send)]
+impl Turnstile for HttpTurnstile {
+    async fn verify(&self, token: &str, remote_ip: Option<&str>) -> bool {
+        let Some(secret) = &self.secret else {
+            console_error!("TURNSTILE_SECRET_KEY is not set; refusing");
+            return false;
+        };
+        if token.is_empty() || token.len() > 2048 {
+            return false;
+        }
+        let headers = Headers::new();
+        if headers.set("content-type", "application/json").is_err() {
+            return false;
+        }
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_headers(headers)
+            .with_body(Some(JsValue::from_str(&turnstile::siteverify_body(
+                secret, token, remote_ip,
+            ))));
+        let result = async {
+            let req = Request::new_with_init(turnstile::SITEVERIFY_URL, &init)?;
+            let mut resp = Fetch::Request(req).send().await?;
+            resp.text().await
+        }
+        .await;
+        match result {
+            Ok(body) => turnstile::siteverify_success(&body),
+            Err(e) => {
+                console_error!("turnstile: {e}");
+                false
+            }
+        }
+    }
+}
+
+struct HttpJwks;
+
+#[async_trait(?Send)]
+impl JwksSource for HttpJwks {
+    async fn fetch(&self, url: &str) -> std::result::Result<String, String> {
+        let url = Url::parse(url).map_err(|e| e.to_string())?;
+        let mut resp = Fetch::Url(url).send().await.map_err(|e| e.to_string())?;
+        if resp.status_code() != 200 {
+            return Err(format!("JWKS answered {}", resp.status_code()));
+        }
+        resp.text().await.map_err(|e| e.to_string())
+    }
+}
+
+fn env_str(env: &Env, name: &str) -> Option<String> {
+    env.secret(name)
+        .map(|s| s.to_string())
+        .or_else(|_| env.var(name).map(|v| v.to_string()))
+        .ok()
+        .map(|s| s.trim().to_string())
+        // Empty values and wrangler.toml's "REPLACE_WITH_..." placeholders count as unset.
+        .filter(|s| !s.is_empty() && !s.starts_with("REPLACE_WITH"))
+}
+
+fn config(env: &Env) -> Config {
+    let keyring = env_str(env, "PII_ENC_KEY").and_then(|k| {
+        Keyring::from_env_values(
+            &k,
+            env_str(env, "PII_ENC_KEY_ID").as_deref(),
+            env_str(env, "PII_ENC_KEY_PREV").as_deref(),
+            env_str(env, "PII_ENC_KEY_PREV_ID").as_deref(),
+        )
+        .map_err(|e| console_error!("PII_ENC_KEY: {e}"))
+        .ok()
+    });
+    let hmac_key = env_str(env, "PII_HMAC_KEY").and_then(|k| {
+        decode_key(&k)
+            .map(|k| k.to_vec())
+            .map_err(|e| console_error!("PII_HMAC_KEY: {e}"))
+            .ok()
+    });
+    Config {
+        keyring,
+        hmac_key,
+        turnstile_site_key: env_str(env, "TURNSTILE_SITE_KEY").unwrap_or_default(),
+        access_aud: env_str(env, "ACCESS_AUD"),
+        access_team_domain: env_str(env, "ACCESS_TEAM_DOMAIN"),
+    }
+}
+
+/// Bodies bigger than this aren't read at all (the handlers apply the exact per-route limits).
+const MAX_READ_BYTES: usize = orders::MAX_PROOF_BYTES + 64 * 1024;
+
+#[event(fetch)]
+async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    let url = req.url()?;
+    let path = url.path().to_string();
+    if path != "/api" && !path.starts_with("/api/") {
+        return env.assets("ASSETS")?.fetch_request(req).await;
+    }
+
+    let method = req.method().to_string();
+    let headers: Vec<(String, String)> = req.headers().entries().collect();
+    let declared_len = req
+        .headers()
+        .get("content-length")?
+        .and_then(|l| l.parse::<usize>().ok())
+        .unwrap_or(0);
+    let body = if method == "GET" || method == "HEAD" {
+        Vec::new()
+    } else if declared_len > MAX_READ_BYTES {
+        return to_response(handlers::error(413, "The request is too large."));
+    } else {
+        let b = req.bytes().await.unwrap_or_default();
+        if b.len() > MAX_READ_BYTES {
+            return to_response(handlers::error(413, "The request is too large."));
+        }
+        b
+    };
+    let api_req = ApiRequest {
+        method,
+        path,
+        query: url.query().unwrap_or("").to_string(),
+        headers,
+        body,
+    };
+
+    let cfg = config(&env);
+    let store = D1Store { db: env.d1("DB")? };
+    let ts = HttpTurnstile {
+        secret: env_str(&env, "TURNSTILE_SECRET_KEY"),
+    };
+    let cache = JWKS.with(Rc::clone);
+    let ctx = Ctx {
+        store: &store,
+        turnstile: &ts,
+        jwks: &HttpJwks,
+        jwks_cache: &cache,
+        clock: &JsClock,
+        config: &cfg,
+    };
+    to_response(handlers::handle(&ctx, &api_req).await)
+}
+
+fn to_response(api: ApiResponse) -> Result<Response> {
+    let mut resp = Response::from_bytes(api.body)?.with_status(api.status);
+    let h = resp.headers_mut();
+    for (k, v) in &api.headers {
+        h.set(k, v)?;
+    }
+    Ok(resp)
+}

@@ -6,6 +6,8 @@
 //! SvelteKit site used (prerender + hydrate), and it needs no server: Cloudflare serves the
 //! files, and the Worker in `worker/` only answers `/api/*`.
 
+#![recursion_limit = "512"]
+
 use leptos::prelude::*;
 use leptos_router::{
     components::{Route, Router, Routes},
@@ -13,6 +15,7 @@ use leptos_router::{
 };
 
 pub mod components;
+pub mod hoksi;
 pub mod layout;
 pub mod pages;
 pub mod seo;

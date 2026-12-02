@@ -1,0 +1,185 @@
+//! Storage the handlers need, as a trait: D1 in the Worker ([`crate::d1`]), memory in tests
+//! ([`crate::memory`]). Personal fields arrive here already encrypted (`*_enc`).
+
+use async_trait::async_trait;
+use orders::api::{Author, InquiryStatus, OrderStatus, ProofState};
+use orders::form::{BallType, BannerSize, Delivery, Occasion, OrderKind, Payment};
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    /// A unique constraint failed (an order number that's already taken).
+    Conflict,
+    Other(String),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::Conflict => f.write_str("unique constraint failed"),
+            StoreError::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+pub type StoreResult<T> = Result<T, StoreError>;
+
+/// The encrypted personal fields of an order, plus the email's keyed hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderPii {
+    pub name_enc: String,
+    pub email_enc: String,
+    pub phone_enc: String,
+    pub address_enc: String,
+    pub design_enc: String,
+    pub admin_notes_enc: String,
+    pub email_hmac: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewOrder {
+    pub order_number: String,
+    pub kind: OrderKind,
+    pub status: OrderStatus,
+    pub created_at: String,
+    pub needed_by: String,
+    pub occasion: Occasion,
+    pub banner_size: Option<BannerSize>,
+    pub ball_type: Option<BallType>,
+    pub buy_ball: bool,
+    pub print_colors: Vec<String>,
+    pub print_size: String,
+    pub rush: bool,
+    pub delivery: Delivery,
+    pub payment: Payment,
+    pub pii: OrderPii,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderRow {
+    pub id: i64,
+    pub updated_at: String,
+    pub order: NewOrder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofMeta {
+    pub id: i64,
+    pub order_id: i64,
+    pub created_at: String,
+    pub note: String,
+    pub state: ProofState,
+    pub content_type: String,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    pub id: i64,
+    pub order_id: i64,
+    pub created_at: String,
+    pub author: Author,
+    pub proof_id: Option<i64>,
+    pub body_enc: String,
+}
+
+/// A collaboration inquiry; every free-text field is encrypted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InquiryPii {
+    pub name_enc: String,
+    pub email_enc: String,
+    pub company_enc: String,
+    pub website_enc: String,
+    pub budget_enc: String,
+    pub timeline_enc: String,
+    pub message_enc: String,
+    pub admin_notes_enc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewInquiry {
+    pub reference: String,
+    pub created_at: String,
+    pub status: InquiryStatus,
+    pub pii: InquiryPii,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InquiryRow {
+    pub id: i64,
+    pub updated_at: String,
+    pub inquiry: NewInquiry,
+}
+
+#[async_trait(?Send)]
+pub trait Store {
+    /// Inserts an order and returns its id; `Err(Conflict)` if the order number is taken.
+    async fn insert_order(&self, order: &NewOrder) -> StoreResult<i64>;
+    async fn order_by_number(&self, order_number: &str) -> StoreResult<Option<OrderRow>>;
+    async fn order_by_token_hash(&self, token_hash: &str) -> StoreResult<Option<OrderRow>>;
+    /// Newest first; all orders when `status` is `None`.
+    async fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>>;
+    async fn set_order_status(
+        &self,
+        order_id: i64,
+        status: OrderStatus,
+        now: &str,
+    ) -> StoreResult<()>;
+    async fn set_admin_notes(
+        &self,
+        order_id: i64,
+        admin_notes_enc: &str,
+        now: &str,
+    ) -> StoreResult<()>;
+    async fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
+
+    async fn insert_token(&self, order_id: i64, token_hash: &str, now: &str) -> StoreResult<()>;
+
+    async fn insert_proof(&self, meta: &ProofMeta, data: &[u8]) -> StoreResult<i64>;
+    async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>>;
+    async fn proof_meta(&self, proof_id: i64) -> StoreResult<Option<ProofMeta>>;
+    async fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
+    async fn set_proof_state(&self, proof_id: i64, state: ProofState) -> StoreResult<()>;
+
+    async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;
+    async fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>>;
+    async fn all_messages(&self) -> StoreResult<Vec<MessageRow>>;
+    async fn set_message_body(&self, message_id: i64, body_enc: &str) -> StoreResult<()>;
+
+    /// Inserts an inquiry and returns its id; `Err(Conflict)` if the reference is taken.
+    async fn insert_inquiry(&self, inquiry: &NewInquiry) -> StoreResult<i64>;
+    async fn inquiry_by_reference(&self, reference: &str) -> StoreResult<Option<InquiryRow>>;
+    /// Newest first; all inquiries when `status` is `None`.
+    async fn list_inquiries(&self, status: Option<InquiryStatus>) -> StoreResult<Vec<InquiryRow>>;
+    async fn set_inquiry_status(
+        &self,
+        id: i64,
+        status: InquiryStatus,
+        now: &str,
+    ) -> StoreResult<()>;
+    async fn set_inquiry_admin_notes(
+        &self,
+        id: i64,
+        admin_notes_enc: &str,
+        now: &str,
+    ) -> StoreResult<()>;
+    async fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()>;
+
+    /// Adds one hit to the fixed window and returns the count including this hit.
+    async fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32>;
+    /// Deletes windows that started before `before`.
+    async fn rate_limit_prune(&self, before: i64) -> StoreResult<()>;
+}
+
+/// Enum ↔ the string stored in a TEXT column (its serde name, e.g. "awaiting_feedback", "XL").
+pub fn enum_str<T: serde::Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+pub fn parse_enum<T: serde::de::DeserializeOwned>(s: &str) -> StoreResult<T> {
+    serde_json::from_value(serde_json::Value::String(s.to_string()))
+        .map_err(|_| StoreError::Other(format!("unexpected stored value {s:?}")))
+}
