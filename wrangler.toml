@@ -53,9 +53,9 @@ TURNSTILE_SITE_KEY = "0x4AAAAAAGctPCJs9JzDOpsF"
 # Cloudflare Access protects /admin and /api/admin/*. The Worker also checks the Access JWT
 # itself and refuses every admin call while either value is a placeholder or empty.
 # Team domain, e.g. "yourteam.cloudflareaccess.com"
-ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
+ACCESS_TEAM_DOMAIN = "silent-heart-dc6f.cloudflareaccess.com"
 # The Access application's "Application Audience (AUD) Tag"
-ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD_TAG"
+ACCESS_AUD = "f6e5874e17b3d4a0bee608d0d22b7d14f999fea714f77b1f2063d681a44aa2a5"
 # One short email to you per new order, new inquiry or customer feedback: the reference, what
 # happened and a link to /admin. No customer details. "on" sends it through Email Routing,
 # which needs Email Routing on the domain, NOTIFY_TO verified as a destination address there,
