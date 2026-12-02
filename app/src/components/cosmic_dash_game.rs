@@ -515,9 +515,14 @@ mod browser {
 
         /// Start the engine once the component is in the page, and stop it when it leaves.
         pub(super) fn mount(&self) {
+            // Wait for the wrapper and canvas to exist. On a full page load they are hydrated before
+            // this runs, but after a link click the router can run it before the new page's nodes
+            // are built; starting then left the engine with no canvas, so nothing was ever drawn.
             let this = self.clone();
-            Effect::new(move |done: Option<()>| {
-                if done.is_none() {
+            let refs = self.0.refs;
+            Effect::new(move |_| {
+                let ready = refs.wrapper.get().is_some() && refs.canvas.get().is_some();
+                if ready {
                     untrack(|| this.start());
                 }
             });

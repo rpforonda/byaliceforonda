@@ -36,7 +36,13 @@ pub struct PageMeta {
 
 impl PageMeta {
     pub const fn new(path: &'static str, title: &'static str, description: &'static str) -> Self {
-        Self { path, title, description, noindex: false, json_ld: None }
+        Self {
+            path,
+            title,
+            description,
+            noindex: false,
+            json_ld: None,
+        }
     }
 
     pub fn noindex(mut self) -> Self {
@@ -81,19 +87,29 @@ impl PageMeta {
              <meta name=\"twitter:description\" content=\"{d}\">\n\
              <meta name=\"twitter:image\" content=\"{}\">\n\
              <meta name=\"twitter:image:alt\" content=\"{}\">\n",
-            og.url, og.width, og.height, esc(og.alt), og.url, esc(og.alt)
+            og.url,
+            og.width,
+            og.height,
+            esc(og.alt),
+            og.url,
+            esc(og.alt)
         ));
         if let Some(ld) = &self.json_ld {
             // escape "<" so the content can't close the script tag
             let s = ld.to_string().replace('<', "\\u003c");
-            h.push_str(&format!("<script type=\"application/ld+json\">{s}</script>\n"));
+            h.push_str(&format!(
+                "<script type=\"application/ld+json\">{s}</script>\n"
+            ));
         }
         h
     }
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Alice as a person. The description uses only facts already on the site (the about page).

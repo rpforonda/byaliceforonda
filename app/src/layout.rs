@@ -21,7 +21,9 @@ fn year() -> i32 {
     }
     #[cfg(not(feature = "hydrate"))]
     {
-        option_env!("SITE_BUILD_YEAR").and_then(|y| y.parse().ok()).unwrap_or(2026)
+        option_env!("SITE_BUILD_YEAR")
+            .and_then(|y| y.parse().ok())
+            .unwrap_or(2026)
     }
 }
 
@@ -41,9 +43,14 @@ pub fn Shell(children: Children) -> impl IntoView {
             if !menu_open.get_untracked() {
                 return;
             }
-            let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()) else { return };
-            let inside = |el: Option<web_sys::Element>| el.is_some_and(|el| el.contains(Some(&target)));
-            if inside(menu_button.get_untracked().map(Into::into)) || inside(menu_panel.get_untracked().map(Into::into)) {
+            let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()) else {
+                return;
+            };
+            let inside =
+                |el: Option<web_sys::Element>| el.is_some_and(|el| el.contains(Some(&target)));
+            if inside(menu_button.get_untracked().map(Into::into))
+                || inside(menu_panel.get_untracked().map(Into::into))
+            {
                 return;
             }
             set_menu_open.set(false);
@@ -175,12 +182,22 @@ mod sticky {
                         .and_then(|s| s.get_property_value("--header").ok())
                         .and_then(|v| v.trim().trim_end_matches("px").parse::<f64>().ok())
                         .unwrap_or(0.0);
-                    let inner = win.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let inner = win
+                        .inner_height()
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
                     if let Ok(list) = main.query_selector_all(":scope > section") {
                         for i in 0..list.length() {
-                            if let Some(s) = list.item(i).and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok()) {
-                                let overflow = (s.offset_height() as f64 - (inner - header)).max(0.0);
-                                let _ = s.style().set_property("--overflow", &format!("{overflow}px"));
+                            if let Some(s) = list
+                                .item(i)
+                                .and_then(|n| n.dyn_into::<web_sys::HtmlElement>().ok())
+                            {
+                                let overflow =
+                                    (s.offset_height() as f64 - (inner - header)).max(0.0);
+                                let _ = s
+                                    .style()
+                                    .set_property("--overflow", &format!("{overflow}px"));
                             }
                         }
                     }
@@ -196,7 +213,10 @@ mod sticky {
                     r.disconnect();
                     if let Ok(list) = main.query_selector_all(":scope > section") {
                         for i in 0..list.length() {
-                            if let Some(el) = list.item(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+                            if let Some(el) = list
+                                .item(i)
+                                .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+                            {
                                 r.observe(&el);
                             }
                         }
@@ -210,7 +230,8 @@ mod sticky {
                 init.set_child_list(true);
                 let _ = mo.observe_with_options(&main, &init);
             }
-            let _ = window().add_event_listener_with_callback("resize", fit_cb.as_ref().unchecked_ref());
+            let _ = window()
+                .add_event_listener_with_callback("resize", fit_cb.as_ref().unchecked_ref());
             // these live as long as the page; the layout never unmounts
             fit_cb.forget();
             observe_cb.forget();

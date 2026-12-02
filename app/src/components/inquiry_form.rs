@@ -88,7 +88,9 @@ async fn send(request: &InquiryRequest) -> Outcome {
         },
         400 => match resp.json::<ApiError>().await {
             Ok(err) if !err.fields.is_empty() => Outcome::Invalid(err.fields),
-            Ok(err) if !err.error.trim().is_empty() => Outcome::Problem(Problem::Rejected(err.error)),
+            Ok(err) if !err.error.trim().is_empty() => {
+                Outcome::Problem(Problem::Rejected(err.error))
+            }
             _ => Outcome::Problem(Problem::Failed),
         },
         403 => Outcome::Problem(Problem::Spam),
@@ -103,18 +105,28 @@ struct Errors(RwSignal<Vec<FieldError>>);
 
 impl Errors {
     fn message(self, field: &str) -> Option<String> {
-        self.0.with(|e| e.iter().find(|e| e.field == field).map(|e| e.message.clone()))
+        self.0.with(|e| {
+            e.iter()
+                .find(|e| e.field == field)
+                .map(|e| e.message.clone())
+        })
     }
     fn has(self, field: &str) -> bool {
         self.0.with(|e| e.iter().any(|e| e.field == field))
     }
     fn clear(self, field: &str) {
-        if self.0.with_untracked(|e| e.iter().any(|e| e.field == field)) {
+        if self
+            .0
+            .with_untracked(|e| e.iter().any(|e| e.field == field))
+        {
             self.0.update(|e| e.retain(|e| e.field != field));
         }
     }
     /// `aria-invalid`
-    fn invalid(self, field: &'static str) -> impl Fn() -> Option<&'static str> + Copy + Send + Sync + 'static {
+    fn invalid(
+        self,
+        field: &'static str,
+    ) -> impl Fn() -> Option<&'static str> + Copy + Send + Sync + 'static {
         move || self.has(field).then_some("true")
     }
     /// `aria-describedby`: the field's hint (if any), then its error (while it has one).
@@ -179,7 +191,12 @@ pub fn InquiryForm() -> impl IntoView {
 
     // shows field errors in place, in page order, and moves focus to the first
     let show_errors = move |mut list: Vec<FieldError>| {
-        list.sort_by_key(|e| FIELD_ORDER.iter().position(|f| *f == e.field).unwrap_or(FIELD_ORDER.len()));
+        list.sort_by_key(|e| {
+            FIELD_ORDER
+                .iter()
+                .position(|f| *f == e.field)
+                .unwrap_or(FIELD_ORDER.len())
+        });
         let first = list.iter().find_map(|e| target_id(&e.field));
         errors.0.set(list);
         #[cfg(feature = "hydrate")]
@@ -198,7 +215,11 @@ pub fn InquiryForm() -> impl IntoView {
         problem.set(None);
         let req = request();
         // a bot filled in the hidden field: let the Worker answer it as it does
-        let mut list = if req.honeypot.trim().is_empty() { req.validate() } else { Vec::new() };
+        let mut list = if req.honeypot.trim().is_empty() {
+            req.validate()
+        } else {
+            Vec::new()
+        };
         let unavailable = turnstile.state_untracked() == TurnstileState::Unavailable;
         if req.turnstile_token.is_empty() && !unavailable && req.honeypot.trim().is_empty() {
             list.push(FieldError {

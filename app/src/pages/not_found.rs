@@ -2,7 +2,12 @@ use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 
 pub fn meta() -> PageMeta {
-    PageMeta::new("/404", "Page not found | Alice Foronda", "This page doesn't exist.").noindex()
+    PageMeta::new(
+        "/404",
+        "Page not found | Alice Foronda",
+        "This page doesn't exist.",
+    )
+    .noindex()
 }
 
 #[component]

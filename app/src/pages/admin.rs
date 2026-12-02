@@ -25,7 +25,8 @@ pub fn meta() -> PageMeta {
     .noindex()
 }
 
-pub(crate) const DENIED: &str = "You need to sign in through Cloudflare Access to see orders and inquiries.";
+pub(crate) const DENIED: &str =
+    "You need to sign in through Cloudflare Access to see orders and inquiries.";
 
 /// Which list the page shows.
 #[derive(Clone, Copy, PartialEq, Eq)]

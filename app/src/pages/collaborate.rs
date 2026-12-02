@@ -44,9 +44,18 @@ const IDEAS: [Idea; 3] = [
 ];
 
 const STEPS: [(&str, &str); 3] = [
-    ("send an inquiry", "Tell Alice about your brand, the idea and your timeline with the form below."),
-    ("hear back by email", "Alice replies by email to talk through the details."),
-    ("agree on the details", "Content, timing and terms are agreed directly with Alice. This site takes no payments."),
+    (
+        "send an inquiry",
+        "Tell Alice about your brand, the idea and your timeline with the form below.",
+    ),
+    (
+        "hear back by email",
+        "Alice replies by email to talk through the details.",
+    ),
+    (
+        "agree on the details",
+        "Content, timing and terms are agreed directly with Alice. This site takes no payments.",
+    ),
 ];
 
 #[component]

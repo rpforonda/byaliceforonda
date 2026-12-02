@@ -1,7 +1,10 @@
 //! Renders every page of the site to static HTML in `dist/` (run by scripts/build.sh).
 //! The browser then hydrates the same markup with `pkg/app.js` + `pkg/app_bg.wasm`.
 
-use app::{App, routes, seo::{PageMeta, SITE_URL}};
+use app::{
+    App, routes,
+    seo::{PageMeta, SITE_URL},
+};
 use leptos::prelude::*;
 use leptos_router::location::RequestUrl;
 use std::{fs, path::Path};
@@ -42,7 +45,11 @@ fn main() {
     for meta in routes() {
         let html = page(&meta, &render(meta.path), &css);
         // /about -> about.html: Cloudflare's asset handling serves it at /about
-        let file = if meta.path == "/" { "index.html".to_string() } else { format!("{}.html", &meta.path[1..]) };
+        let file = if meta.path == "/" {
+            "index.html".to_string()
+        } else {
+            format!("{}.html", &meta.path[1..])
+        };
         let dest = out.join(&file);
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         fs::write(&dest, html).unwrap();
@@ -52,7 +59,11 @@ fn main() {
         }
     }
     let not_found = app::pages::not_found::meta();
-    fs::write(out.join("404.html"), page(&not_found, &render("/404"), &css)).unwrap();
+    fs::write(
+        out.join("404.html"),
+        page(&not_found, &render("/404"), &css),
+    )
+    .unwrap();
 
     let urls: String = indexable
         .iter()

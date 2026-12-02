@@ -431,7 +431,9 @@ mod net {
             match run::<Vec<AdminInquirySummary>>(get(&url)).await {
                 Ok(mut list) => {
                     list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-                    q.page.notice.set(format!("{} inquiries loaded.", list.len()));
+                    q.page
+                        .notice
+                        .set(format!("{} inquiries loaded.", list.len()));
                     q.list.try_set(Load::Loaded(list));
                 }
                 Err(f) => {
@@ -459,7 +461,9 @@ mod net {
                     set_form(d, &detail);
                     d.detail.try_set(Some(detail));
                     d.state.try_set(Load::Loaded(()));
-                    d.q.page.notice.set(format!("Inquiry {} loaded.", d.reference.get_value()));
+                    d.q.page
+                        .notice
+                        .set(format!("Inquiry {} loaded.", d.reference.get_value()));
                 }
                 Err(f) => {
                     if let Some(m) = handle(d.q.page, f) {
