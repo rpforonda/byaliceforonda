@@ -92,7 +92,7 @@ When `NOTIFY_EMAIL = "on"`, the Worker sends the owner one short email per new o
 inquiry or customer reply: the reference, what happened and a link to `/admin`. It carries no
 customer details, and a failed send never fails the customer's request. Replies to customers are
 written by hand; the admin page has a "copy contact details" button for that. Sending needs
-Email Routing on the domain (setup step 7), so it stays `off` until the domain is on Cloudflare.
+Email Routing on the domain (setup step 7), so it stays `off` until that is set up.
 
 ## Cloudflare setup (test on workers.dev first)
 
@@ -126,8 +126,8 @@ Nothing here touches the live site or DNS until step 8.
    - Copy the application's **Audience (AUD) tag** into `ACCESS_AUD` and the team domain
      (`<team>.cloudflareaccess.com`) into `ACCESS_TEAM_DOMAIN` in `wrangler.toml`. Redeploy.
      The Worker refuses admin calls while either is a placeholder.
-7. **Email Routing** (optional notices; needs the domain on Cloudflare, so do it with the
-   cutover). Email → Email Routing on `catchupwithalice.com`. Enabling it changes the domain's
+7. **Email Routing** (optional notices; the domain's DNS is already on Cloudflare, so this can
+   be done before the cutover). Email → Email Routing on `catchupwithalice.com`. Enabling it changes the domain's
    MX records, so check first whether the domain already receives mail somewhere else. Add and
    verify your address as a destination, then set `NOTIFY_FROM` (an address on the domain),
    `NOTIFY_TO` (the verified address) and `NOTIFY_EMAIL = "on"`. Redeploy.
