@@ -61,7 +61,7 @@ fn hero_section() -> AnyView {
                 />
                 <div>
                     <p class="creator-eyebrow">"artist · author · content creator"</p>
-                    <h1 class="fluid-text-4xl-5xl mt-3 text-4xl font-black tracking-[0.02em] text-[#352f47] md:text-5xl">
+                    <h1 class="script-heading fluid-text-4xl-5xl mt-3 text-4xl text-[#352f47] md:text-5xl">
                         "Hi, I’m Alice."
                     </h1>
                     // TODO(copy): Alice's own words about the content Alice makes and the brands

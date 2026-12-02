@@ -20,6 +20,14 @@
     line-height: 1.2;
   }
 
+  /* Home page "Hi, I'm Alice." in the same face; only weight 400 exists, so no faux bold */
+  .script-heading {
+    font-family: "Momo Signature", "Brush Script MT", cursive;
+    font-weight: 400;
+    letter-spacing: normal;
+    line-height: 1.2;
+  }
+
   /* Hide caret on non-editable page content (e.g. links/headings) */
   body {
     caret-color: transparent;
