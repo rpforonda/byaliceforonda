@@ -46,6 +46,8 @@ jobs:
           cp -R dist "$out/dist"
           cp -R worker/build "$out/worker/build"
           cp -R migrations package.json package-lock.json "$out/"
+          # worker-build writes a .gitignore of "*" into worker/build; drop any so the output is committed.
+          find "$out" -name .gitignore -delete
           # Same config without [build]: this branch already holds the built output.
           sed '/^\[build\]$/,/^$/d' wrangler.toml > "$out/wrangler.toml"
           grep -q '^\[build\]' "$out/wrangler.toml" && { echo "[build] still present"; exit 1; }
@@ -61,5 +63,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
+          git ls-files --error-unmatch worker/build/index.js dist/index.html > /dev/null
           git commit -q -m "Build of ${GITHUB_SHA::7}"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" cloudflare-deploy
