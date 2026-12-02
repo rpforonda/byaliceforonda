@@ -28,6 +28,27 @@ pub fn siteverify_success(body: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Siteverify's `error-codes` and `hostname`, for the Worker log when a check fails. Holds no
+/// token or secret.
+pub fn siteverify_failure_note(body: &str) -> String {
+    let v: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => return "unreadable siteverify answer".into(),
+    };
+    let codes = v
+        .get("error-codes")
+        .and_then(|c| c.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    let host = v.get("hostname").and_then(|h| h.as_str()).unwrap_or("");
+    format!("error-codes=[{codes}] hostname={host}")
+}
+
 /// Accepts exactly one token (tests).
 pub struct FakeTurnstile {
     pub accept: String,
@@ -48,5 +69,23 @@ impl Turnstile for FakeTurnstile {
     async fn verify(&self, token: &str, _remote_ip: Option<&str>) -> bool {
         self.calls.set(self.calls.get() + 1);
         !token.is_empty() && token == self.accept
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::*;
+
+    #[test]
+    fn failure_note_lists_codes_and_host() {
+        let body = r#"{"success":false,"error-codes":["invalid-input-secret","timeout-or-duplicate"],"hostname":"x.workers.dev"}"#;
+        assert_eq!(
+            siteverify_failure_note(body),
+            "error-codes=[invalid-input-secret,timeout-or-duplicate] hostname=x.workers.dev"
+        );
+        assert_eq!(
+            siteverify_failure_note("nope"),
+            "unreadable siteverify answer"
+        );
     }
 }

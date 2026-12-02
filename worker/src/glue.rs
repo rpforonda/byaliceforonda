@@ -9,14 +9,14 @@
 use crate::access::{JwksCache, JwksSource};
 use crate::d1::D1Store;
 use crate::handlers::{self, Config, Ctx};
-use crate::notify::{Notice, NoopNotifier, Notifier, raw_message};
-use worker::email::{EmailMessage, SendEmail};
 use crate::http::{ApiRequest, ApiResponse};
+use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
 use crate::time::Clock;
 use crate::turnstile::{self, Turnstile};
 use async_trait::async_trait;
 use orders::crypto::{Keyring, decode_key};
 use std::rc::Rc;
+use worker::email::{EmailMessage, SendEmail};
 use worker::wasm_bindgen::JsValue;
 use worker::*;
 
@@ -44,6 +44,10 @@ impl Turnstile for HttpTurnstile {
             return false;
         };
         if token.is_empty() || token.len() > 2048 {
+            console_error!(
+                "turnstile: token missing or too long ({} chars)",
+                token.len()
+            );
             return false;
         }
         let headers = Headers::new();
@@ -63,7 +67,16 @@ impl Turnstile for HttpTurnstile {
         }
         .await;
         match result {
-            Ok(body) => turnstile::siteverify_success(&body),
+            Ok(body) => {
+                let ok = turnstile::siteverify_success(&body);
+                if !ok {
+                    console_error!(
+                        "turnstile: check failed: {}",
+                        turnstile::siteverify_failure_note(&body)
+                    );
+                }
+                ok
+            }
             Err(e) => {
                 console_error!("turnstile: {e}");
                 false
@@ -226,7 +239,10 @@ impl<'a> EmailNotifier<'a> {
 
 impl Notifier for EmailNotifier<'_> {
     fn notify(&self, notice: Notice) {
-        let date = js_sys::Date::new_0().to_utc_string().as_string().unwrap_or_default();
+        let date = js_sys::Date::new_0()
+            .to_utc_string()
+            .as_string()
+            .unwrap_or_default();
         let id = format!(
             "{}.{}",
             js_sys::Date::now() as u64,
