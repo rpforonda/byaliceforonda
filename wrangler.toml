@@ -42,7 +42,7 @@ migrations_dir = "migrations"
 [vars]
 # Turnstile site key (public). Cloudflare's documented always-pass TEST key for local work:
 #   1x00000000000000000000AA
-TURNSTILE_SITE_KEY = "REPLACE_WITH_TURNSTILE_SITE_KEY"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGctPCJs9JzDOpsF"
 # Cloudflare Access protects /admin and /api/admin/*. The Worker also checks the Access JWT
 # itself and refuses every admin call while either value is a placeholder or empty.
 # Team domain, e.g. "yourteam.cloudflareaccess.com"
