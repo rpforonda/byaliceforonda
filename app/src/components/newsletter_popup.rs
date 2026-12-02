@@ -83,7 +83,8 @@ pub fn NewsletterPopup() -> impl IntoView {
     });
 
     view! {
-        <div class="w-full bg-[#d7e6ff]">
+        // relative, so it paints over the book page's pinned backdrop
+        <div class="relative w-full bg-[#d7e6ff]">
             <div class="page-shell flex flex-col items-center gap-4 pb-12 text-center md:pb-16">
                 <h2 class="fluid-text-2xl-3xl text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
                     "crosby's crew"
