@@ -219,8 +219,25 @@ pub fn Page() -> impl IntoView {
 
     #[cfg(feature = "hydrate")]
     {
-        // Runs once, after hydration.
-        Effect::new(move |_| net::load_from_hash(ctx));
+        // Follows the router's copy of the hash, not only window.location: after a client-side
+        // link click (the link on the order form's thank-you screen) this Effect can first run
+        // before the address bar holds the new hash, so it reruns once the router has it.
+        let hash = leptos_router::hooks::use_location().hash;
+        Effect::new(move |_| {
+            let from_router = net::token_in(&hash.get());
+            match from_router.or_else(net::token_from_hash) {
+                Some(t) => {
+                    if ctx.token.get_untracked().as_deref() != Some(t.as_str()) {
+                        net::load(ctx, t);
+                    }
+                }
+                None => {
+                    if ctx.token.get_untracked().is_none() {
+                        ctx.mode.set(Mode::Lookup);
+                    }
+                }
+            }
+        });
         let handle = window_event_listener(leptos::ev::hashchange, move |_| {
             if let Some(t) = net::token_from_hash() {
                 if ctx.token.get_untracked().as_deref() != Some(t.as_str()) {
@@ -755,7 +772,11 @@ mod net {
         "There have been too many requests from your connection. Please try again later.";
 
     pub(super) fn token_from_hash() -> Option<String> {
-        let hash = window().location().hash().ok()?;
+        token_in(&window().location().hash().ok()?)
+    }
+
+    /// The `t=` value of a URL fragment, with or without its leading `#`.
+    pub(super) fn token_in(hash: &str) -> Option<String> {
         hash.trim_start_matches('#')
             .split('&')
             .find_map(|kv| kv.strip_prefix("t="))

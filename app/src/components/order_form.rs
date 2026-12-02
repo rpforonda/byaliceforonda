@@ -969,7 +969,8 @@ pub fn OrderForm() -> impl IntoView {
                     "Keep this link: it's how you check your order's status and see proofs of your design."
                 </p>
                 <p class="mt-2 break-all">
-                    <a href=path class="font-semibold underline underline-offset-2">
+                    // a full page load, so the status page always reads the link fresh
+                    <a href=path rel="external" class="font-semibold underline underline-offset-2">
                         {full}
                     </a>
                 </p>
