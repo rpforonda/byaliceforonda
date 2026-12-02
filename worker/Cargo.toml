@@ -14,6 +14,10 @@ serde.workspace = true
 serde_json.workspace = true
 async-trait = "0.1"
 base64 = "0.22"
+# Invoice PDFs (pure Rust, no fonts embedded: the standard Helvetica)
+pdf-writer = "0.13"
+# Reads the signature font's widths for the PDF.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 sha2 = { version = "0.10", features = ["oid"] }
 # Cloudflare Access JWT (RS256) verification, pure Rust so it builds for wasm32 without ring.
 rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit"] }

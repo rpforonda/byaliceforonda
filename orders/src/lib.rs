@@ -7,6 +7,7 @@
 //! - [`crypto`] (feature `server`): PII encryption (AES-256-GCM), keyed hashes (HMAC-SHA256)
 //!   and random tokens. Only the Worker uses it.
 
+pub mod agreement;
 pub mod api;
 #[cfg(feature = "server")]
 pub mod crypto;

@@ -29,6 +29,8 @@ pub const LIMIT_PROOF_FETCH: u32 = 120;
 pub const LIMIT_INQUIRY: u32 = 5;
 /// Recovery emails per order per hour, so nobody can flood a customer's inbox.
 pub const LIMIT_LOOKUP_MAIL_PER_ORDER: u32 = 3;
+/// Most orders one "email me my links" message lists.
+pub const MAX_LOOKUP_ORDERS: usize = 10;
 const WINDOW_SECS: i64 = 3600;
 
 /// A status link works for this many days after it was issued; after that the customer asks
@@ -53,6 +55,9 @@ pub struct Config {
     pub turnstile_site_key: String,
     pub access_aud: Option<String>,
     pub access_team_domain: Option<String>,
+    /// The seller details printed on invoices; `None` when SELLER_NAME, SELLER_ADDRESS or
+    /// SELLER_IBAN is missing (invoices then wait, and the admin is told).
+    pub seller: Option<crate::invoice::Seller>,
 }
 
 pub struct Ctx<'a> {
@@ -242,6 +247,139 @@ impl Ctx<'_> {
             .map_err(|e| internal("decrypt", e))
     }
 
+    /// Like [`Self::dec`], with "" meaning "nothing stored".
+    fn dec_opt(&self, s: &str) -> R<String> {
+        if s.is_empty() {
+            Ok(String::new())
+        } else {
+            self.dec(s)
+        }
+    }
+
+    fn invoice_items(&self, pii: &OrderPii) -> R<Vec<InvoiceItem>> {
+        let json = self.dec_opt(&pii.invoice_enc)?;
+        if json.is_empty() {
+            return Ok(vec![]);
+        }
+        serde_json::from_str(&json).map_err(|e| internal("invoice json", e))
+    }
+
+    fn signature(&self, pii: &OrderPii) -> R<Option<SignatureRecord>> {
+        let json = self.dec_opt(&pii.signature_enc)?;
+        if json.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| internal("signature json", e))
+    }
+
+    fn today(&self) -> String {
+        utc_date(self.clock.now_ms())
+    }
+
+    /// Days from today on that take no new order: held by a confirmed order, or blocked by hand.
+    async fn unavailable_days(&self) -> R<Vec<String>> {
+        let today = self.today();
+        let mut days: Vec<String> = self
+            .store
+            .held_days(&today)
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect();
+        days.extend(self.store.blocked_days(&today).await.map_err(store_err)?);
+        days.sort();
+        days.dedup();
+        Ok(days)
+    }
+
+    /// Who else holds `day`: another order's number, or "blocked" for a day blocked by hand.
+    async fn day_taken_by(&self, day: &str, except_order: &str) -> R<Option<String>> {
+        let day = day.trim();
+        if day.is_empty() {
+            return Ok(None);
+        }
+        let held = self.store.held_days(day).await.map_err(store_err)?;
+        if let Some((_, n)) = held
+            .into_iter()
+            .find(|(d, n)| d == day && n != except_order)
+        {
+            return Ok(Some(n));
+        }
+        let blocked = self.store.blocked_days(day).await.map_err(store_err)?;
+        Ok(blocked
+            .iter()
+            .any(|d| d == day)
+            .then(|| "blocked".to_string()))
+    }
+
+    /// Builds the invoice PDF and emails it to the address on the order. `Ok(false)` when it
+    /// can't go yet: no prices, no seller details, or no usable address.
+    async fn send_invoice(&self, row: &OrderRow) -> R<bool> {
+        let Some(seller) = &self.config.seller else {
+            return Ok(false);
+        };
+        let p = &row.order.pii;
+        let items = self.invoice_items(p)?;
+        if items.is_empty() {
+            return Ok(false);
+        }
+        let email = self.dec(&p.email_enc)?;
+        let Some(to) = crate::confirm::safe_recipient(&email) else {
+            return Ok(false);
+        };
+        let o = &row.order;
+        let signature = self.signature(p)?;
+        let now = self.now();
+        let pdf = crate::invoice::render(&crate::invoice::InvoiceInput {
+            seller,
+            order_number: &o.order_number,
+            kind: o.kind,
+            buy_ball: o.buy_ball,
+            created_at: &o.created_at,
+            needed_by: &o.needed_by,
+            delivery: o.delivery,
+            payment: o.payment,
+            customer_name: &self.dec(&p.name_enc)?,
+            customer_email: &email,
+            customer_phone: &self.dec(&p.phone_enc)?,
+            customer_address: &self.dec(&p.address_enc)?,
+            items: &items,
+            invoice_date: &now,
+            photo_permission: o.photo_permission,
+            signature: signature.as_ref(),
+        });
+        self.mailer.confirm(
+            to,
+            Confirmation::Invoice {
+                order_number: o.order_number.clone(),
+                pdf,
+            },
+        );
+        self.store
+            .set_invoice_sent(row.id, &now)
+            .await
+            .map_err(store_err)?;
+        Ok(true)
+    }
+
+    /// An order just moved to In progress (the customer approved the final proof): the invoice
+    /// goes out once, or the admin hears that it's waiting for prices.
+    async fn started(&self, order_number: &str) -> R<()> {
+        let row = self.reload(order_number).await?;
+        if row.invoice_sent_at.is_some() {
+            return Ok(());
+        }
+        if !self.send_invoice(&row).await? {
+            self.notifier.notify(Notice::InvoiceWaiting {
+                order_number: order_number.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     async fn turnstile(&self, req: &ApiRequest, token: &str) -> R<()> {
         if self.turnstile.verify(token.trim(), client_ip(req)).await {
             Ok(())
@@ -331,6 +469,10 @@ impl Ctx<'_> {
             ball_type: o.ball_type,
             print_colors: o.print_colors.clone(),
             rush: o.rush,
+            signed_at: row.signed_at.clone(),
+            delivery: Some(o.delivery),
+            photo_permission: o.photo_permission,
+            can_cancel: orders::agreement::can_cancel(o.kind, o.buy_ball),
             proofs: proofs
                 .into_iter()
                 .map(|p| {
@@ -362,6 +504,16 @@ impl Ctx<'_> {
             delivery: o.delivery,
             payment: o.payment,
             admin_notes: self.dec(&o.pii.admin_notes_enc)?,
+            photo_permission: o.photo_permission,
+            invoice_ready: self.config.seller.is_some() && !self.invoice_items(&o.pii)?.is_empty(),
+            invoice_items: self.invoice_items(&o.pii)?,
+            invoice_sent_at: row.invoice_sent_at.clone(),
+            signature: self.signature(&o.pii)?,
+            date_taken_by: if DATE_HOLDING.contains(&o.status) {
+                None
+            } else {
+                self.day_taken_by(&o.needed_by, &o.order_number).await?
+            },
         })
     }
 
@@ -397,6 +549,12 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                 max_3d_print_colors: orders::MAX_3D_PRINT_COLORS,
             },
         )),
+        ("GET", ["api", "availability"]) => Ok(json(
+            200,
+            &Availability {
+                unavailable: ctx.unavailable_days().await?,
+            },
+        )),
         ("POST", ["api", "orders"]) => submit(ctx, req).await,
         ("POST", ["api", "orders", "status"]) => status(ctx, req).await,
         ("POST", ["api", "orders", "lookup"]) => lookup(ctx, req).await,
@@ -406,6 +564,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         (
             _,
             ["api", "config"]
+            | ["api", "availability"]
             | ["api", "orders"]
             | ["api", "orders", "status" | "lookup" | "feedback"],
         )
@@ -432,6 +591,17 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let (_, hk) = ctx.keys()?;
     ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "submit", LIMIT_SUBMIT).await?;
+    if ctx
+        .unavailable_days()
+        .await?
+        .iter()
+        .any(|d| d == r.needed_by.trim())
+    {
+        return Err(one_field(
+            "needed_by",
+            "That day is already booked. Please choose another day.",
+        ));
+    }
 
     let kind = r
         .kind
@@ -453,6 +623,8 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         design_enc: ctx.enc(r.design.trim())?,
         admin_notes_enc: ctx.enc("")?,
         email_hmac: crypto::email_hmac(hk, &r.email),
+        invoice_enc: String::new(),
+        signature_enc: String::new(),
     };
     let mut order = NewOrder {
         order_number: String::new(),
@@ -493,6 +665,7 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         payment: r
             .payment
             .ok_or_else(|| one_field("payment", "Please choose how you'd like to pay."))?,
+        photo_permission: r.photo_permission,
         pii,
     };
     let mut id = None;
@@ -544,21 +717,38 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let (_, hk) = ctx.keys()?;
     ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "lookup", LIMIT_LOOKUP).await?;
-    // The answer is the same whether or not anything matched: a fresh link goes only to the
-    // email on the order, so whoever asks learns nothing and gets nothing here.
+    // The answer is the same whether or not anything matched: fresh links go only to the email
+    // on the orders, so whoever asks learns nothing and gets nothing here.
     let answer = json(200, &LookupResponse { emailed: true });
     let given = crypto::email_hmac(hk, &r.email);
-    let row = match crypto::normalize_order_number(&r.order_number) {
-        Some(n) => ctx.store.order_by_number(&n).await.map_err(store_err)?,
-        None => None,
+    let rows: Vec<OrderRow> = if r.order_number.trim().is_empty() {
+        ctx.store
+            .orders_by_email_hmac(&given)
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .filter(|row| !FeedbackWrite::CLOSED.contains(&row.order.status))
+            .take(MAX_LOOKUP_ORDERS)
+            .collect()
+    } else {
+        match crypto::normalize_order_number(&r.order_number) {
+            Some(n) => ctx.store.order_by_number(&n).await.map_err(store_err)?,
+            None => None,
+        }
+        .into_iter()
+        .collect()
     };
-    let row = match row {
-        Some(row) if crypto::ct_eq(row.order.pii.email_hmac.as_bytes(), given.as_bytes()) => row,
-        _ => return Ok(answer),
+    let rows: Vec<OrderRow> = rows
+        .into_iter()
+        .filter(|row| crypto::ct_eq(row.order.pii.email_hmac.as_bytes(), given.as_bytes()))
+        .collect();
+    let Some(first) = rows.first() else {
+        return Ok(answer);
     };
+    // Per address, so nobody can flood a customer's inbox.
     if ctx
         .rate_limit_key(
-            &format!("order:{}:lookup-mail", row.id),
+            &format!("email:{given}:lookup-mail"),
             LIMIT_LOOKUP_MAIL_PER_ORDER,
         )
         .await
@@ -566,20 +756,20 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     {
         return Ok(answer);
     }
-    let on_file = ctx.dec(&row.order.pii.email_enc)?;
+    let on_file = ctx.dec(&first.order.pii.email_enc)?;
     let Some(to) = crate::confirm::safe_recipient(&on_file) else {
         return Ok(answer);
     };
-    // A new link replaces the old ones, so a link that went astray stops working.
-    ctx.store.revoke_tokens(row.id).await.map_err(store_err)?;
-    let token = ctx.issue_token(row.id).await?;
-    ctx.mailer.confirm(
-        to,
-        Confirmation::StatusLink {
-            order_number: row.order.order_number.clone(),
-            token,
-        },
-    );
+    let mut links = Vec::new();
+    for row in &rows {
+        // A new link replaces the old ones, so a link that went astray stops working.
+        ctx.store.revoke_tokens(row.id).await.map_err(store_err)?;
+        links.push((
+            row.order.order_number.clone(),
+            ctx.issue_token(row.id).await?,
+        ));
+    }
+    ctx.mailer.confirm(to, Confirmation::StatusLinks { links });
     Ok(answer)
 }
 
@@ -601,6 +791,17 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             "Please choose the proof you're approving.",
         ));
     }
+    // Approving is signing the sales agreement.
+    let signature = if r.approve {
+        let sig = r.signature.clone().unwrap_or_default();
+        let problems = sig.validate();
+        if !problems.is_empty() {
+            return Err(field_error(problems));
+        }
+        Some(sig)
+    } else {
+        None
+    };
     ctx.keys()?;
     ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
@@ -648,17 +849,36 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         };
         (pid, state)
     });
-    // Approving moves the order on; asking for changes too, once it was waiting on feedback.
+    // Approving starts production (In progress, which sends the invoice). Asking for changes
+    // on a proof that was waiting moves the order back to Confirmed while the studio revises.
     let next = proof.and_then(|_| match status {
-        OrderStatus::AwaitingFeedback => Some(OrderStatus::InProgress),
         _ if r.approve => Some(OrderStatus::InProgress),
+        OrderStatus::AwaitingFeedback => Some(OrderStatus::Confirmed),
         _ => None,
     });
+    let signature_enc = signature
+        .map(|sig| -> R<String> {
+            let rec = SignatureRecord {
+                mode: sig.mode,
+                name: sig.name.trim().to_string(),
+                strokes: if sig.mode == SignatureMode::Drawn {
+                    sig.strokes
+                } else {
+                    vec![]
+                },
+                signed_at: now.clone(),
+                proof_id: r.proof_id,
+            };
+            ctx.enc(&serde_json::to_string(&rec).map_err(|e| internal("json", e))?)
+        })
+        .transpose()?;
+    let moved = next.filter(|s| *s != status).map(|to| (status, to));
     let write = FeedbackWrite {
         order_id: row.id,
         message: msg.as_ref(),
         proof,
-        status: next.filter(|s| *s != status).map(|to| (status, to)),
+        status: moved,
+        signature_enc: signature_enc.as_deref(),
         now: &now,
     };
     if !ctx.store.apply_feedback(&write).await.map_err(store_err)? {
@@ -675,6 +895,9 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             (None, _) => FeedbackKind::Message,
         },
     });
+    if matches!(moved, Some((_, OrderStatus::InProgress))) {
+        ctx.started(&row.order.order_number).await?;
+    }
     let row = ctx.reload(&row.order.order_number).await?;
     Ok(json(200, &ctx.status_view(&row).await?))
 }
@@ -819,6 +1042,53 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
                 .ok_or_else(|| error(404, "No such proof."))?;
             ctx.proof_image(&meta).await
         }
+        ("POST", ["orders", n, "invoice"]) => {
+            let row = ctx.reload(n).await?;
+            if ctx.config.seller.is_none() {
+                return Err(error(
+                    409,
+                    "Set the SELLER_NAME, SELLER_ADDRESS and SELLER_IBAN secrets in Cloudflare first.",
+                ));
+            }
+            if !ctx.send_invoice(&row).await? {
+                return Err(error(
+                    409,
+                    "Add the prices first (and check the customer's email address).",
+                ));
+            }
+            Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
+        }
+        ("GET", ["blocked-days"]) => Ok(json(
+            200,
+            &ctx.store
+                .blocked_days(&ctx.today())
+                .await
+                .map_err(store_err)?,
+        )),
+        ("PUT" | "DELETE", ["blocked-days", day]) => {
+            let day = day.trim();
+            if day.len() != 10 || orders::form::parse_date(day).is_none() {
+                return Err(error(400, "Use a date like 2026-12-24."));
+            }
+            if m == "PUT" {
+                if day < ctx.today().as_str() {
+                    return Err(error(400, "That day is in the past."));
+                }
+                ctx.store
+                    .block_day(day, &ctx.now())
+                    .await
+                    .map_err(store_err)?;
+            } else {
+                ctx.store.unblock_day(day).await.map_err(store_err)?;
+            }
+            Ok(json(
+                200,
+                &ctx.store
+                    .blocked_days(&ctx.today())
+                    .await
+                    .map_err(store_err)?,
+            ))
+        }
         ("POST", ["rotate-keys"]) => rotate(ctx).await,
         ("GET", ["inquiries"]) => admin_list_inquiries(ctx, req).await,
         ("GET", ["inquiries", r]) => Ok(json(
@@ -869,15 +1139,69 @@ async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse
     let u: AdminUpdate = parse_json(req)?;
     let row = ctx.reload(n).await?;
     let now = ctx.now();
-    if let Some(notes) = &u.admin_notes {
-        if notes.chars().count() > MAX_ADMIN_NOTES_CHARS {
-            return Err(one_field(
-                "admin_notes",
-                &format!("Please keep notes under {MAX_ADMIN_NOTES_CHARS} characters."),
+    if let Some(notes) = &u.admin_notes
+        && notes.chars().count() > MAX_ADMIN_NOTES_CHARS
+    {
+        return Err(one_field(
+            "admin_notes",
+            &format!("Please keep notes under {MAX_ADMIN_NOTES_CHARS} characters."),
+        ));
+    }
+    if let Some(items) = &u.invoice_items {
+        let problems = validate_invoice_items(items);
+        if !problems.is_empty() {
+            return Err(field_error(
+                problems
+                    .into_iter()
+                    .map(|m| FieldError::new("invoice_items", m))
+                    .collect(),
             ));
         }
+    }
+    // One order a day: confirming onto a day another order holds (or a blocked day) needs a
+    // deliberate second click.
+    if let Some(s) = u.status
+        && DATE_HOLDING.contains(&s)
+        && !DATE_HOLDING.contains(&row.order.status)
+        && !u.allow_double_booking
+        && let Some(other) = ctx
+            .day_taken_by(&row.order.needed_by, &row.order.order_number)
+            .await?
+    {
+        let msg = if other == "blocked" {
+            format!(
+                "{} is blocked in the calendar. Confirm anyway?",
+                orders::agreement::long_date(&row.order.needed_by)
+            )
+        } else {
+            format!(
+                "Order {other} already holds {}. Confirm anyway?",
+                orders::agreement::long_date(&row.order.needed_by)
+            )
+        };
+        return Err(error(409, &msg));
+    }
+    if let Some(notes) = &u.admin_notes {
         ctx.store
             .set_admin_notes(row.id, &ctx.enc(notes)?, &now)
+            .await
+            .map_err(store_err)?;
+    }
+    if let Some(items) = &u.invoice_items {
+        let items: Vec<InvoiceItem> = items
+            .iter()
+            .map(|it| InvoiceItem {
+                description: it.description.trim().to_string(),
+                ..it.clone()
+            })
+            .collect();
+        let enc = if items.is_empty() {
+            String::new()
+        } else {
+            ctx.enc(&serde_json::to_string(&items).map_err(|e| internal("json", e))?)?
+        };
+        ctx.store
+            .set_invoice(row.id, &enc, &now)
             .await
             .map_err(store_err)?;
     }
@@ -886,6 +1210,22 @@ async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse
             .set_order_status(row.id, s, &now)
             .await
             .map_err(store_err)?;
+    }
+    let status = u.status.unwrap_or(row.order.status);
+    let became_started = status == OrderStatus::InProgress
+        && (row.order.status != OrderStatus::InProgress || u.invoice_items.is_some());
+    if became_started {
+        // Moved to In progress, or prices added while it was: the invoice goes out once. Prices
+        // saved without a status change don't nag the admin again.
+        let fresh = ctx.reload(n).await?;
+        if fresh.invoice_sent_at.is_none()
+            && !ctx.send_invoice(&fresh).await?
+            && row.order.status != OrderStatus::InProgress
+        {
+            ctx.notifier.notify(Notice::InvoiceWaiting {
+                order_number: fresh.order.order_number.clone(),
+            });
+        }
     }
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }
@@ -1099,6 +1439,16 @@ async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
             design_enc: re(&p.design_enc)?,
             admin_notes_enc: re(&p.admin_notes_enc)?,
             email_hmac: crypto::email_hmac(hk, &email),
+            invoice_enc: if p.invoice_enc.is_empty() {
+                String::new()
+            } else {
+                re(&p.invoice_enc)?
+            },
+            signature_enc: if p.signature_enc.is_empty() {
+                String::new()
+            } else {
+                re(&p.signature_enc)?
+            },
         };
         if new != *p {
             ctx.store

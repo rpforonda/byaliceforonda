@@ -17,7 +17,11 @@ pub enum OrderKind {
 }
 
 impl OrderKind {
-    pub const ALL: [OrderKind; 3] = [OrderKind::Banner, OrderKind::PaintedBall, OrderKind::Print3d];
+    pub const ALL: [OrderKind; 3] = [
+        OrderKind::Banner,
+        OrderKind::PaintedBall,
+        OrderKind::Print3d,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             OrderKind::Banner => "Painted banner",
@@ -38,7 +42,13 @@ pub enum BannerSize {
 }
 
 impl BannerSize {
-    pub const ALL: [BannerSize; 5] = [BannerSize::XS, BannerSize::S, BannerSize::M, BannerSize::L, BannerSize::XL];
+    pub const ALL: [BannerSize; 5] = [
+        BannerSize::XS,
+        BannerSize::S,
+        BannerSize::M,
+        BannerSize::L,
+        BannerSize::XL,
+    ];
     pub fn dimensions(self) -> &'static str {
         match self {
             BannerSize::XS => "85 × 65 cm",
@@ -79,12 +89,19 @@ pub enum Occasion {
 }
 
 impl Occasion {
-    pub const ALL: [Occasion; 4] = [Occasion::Birthday, Occasion::Graduation, Occasion::Holiday, Occasion::Other];
+    pub const ALL: [Occasion; 4] = [
+        Occasion::Birthday,
+        Occasion::Graduation,
+        Occasion::Holiday,
+        Occasion::Other,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Occasion::Birthday => "Birthday",
             Occasion::Graduation => "Graduation",
-            Occasion::Holiday => "Holiday (New Year's, Valentine's Day, Christmas, Fourth of July, Halloween…)",
+            Occasion::Holiday => {
+                "Holiday (New Year's, Valentine's Day, Christmas, Fourth of July, Halloween…)"
+            }
             Occasion::Other => "Other",
         }
     }
@@ -100,7 +117,12 @@ pub enum BallType {
 }
 
 impl BallType {
-    pub const ALL: [BallType; 4] = [BallType::Volleyball, BallType::Football, BallType::Basketball, BallType::Other];
+    pub const ALL: [BallType; 4] = [
+        BallType::Volleyball,
+        BallType::Football,
+        BallType::Basketball,
+        BallType::Other,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             BallType::Volleyball => "Volleyball",
@@ -178,6 +200,8 @@ pub struct OrderRequest {
     pub rush: bool,
     pub delivery: Option<Delivery>,
     pub payment: Option<Payment>,
+    /// May Hoksi Haus photograph the finished piece or event setup and share the photos?
+    pub photo_permission: Option<bool>,
     /// Hidden field real visitors never fill in; bots do.
     pub website: String,
     /// Cloudflare Turnstile response token.
@@ -192,8 +216,11 @@ pub struct FieldError {
 }
 
 impl FieldError {
-    fn new(field: &str, message: impl Into<String>) -> Self {
-        Self { field: field.into(), message: message.into() }
+    pub fn new(field: &str, message: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
     }
 }
 
@@ -204,7 +231,9 @@ const MAX_LONG: usize = 4000;
 /// whether the studio's reply arrives.
 pub fn looks_like_email(s: &str) -> bool {
     let s = s.trim();
-    let Some((user, domain)) = s.split_once('@') else { return false };
+    let Some((user, domain)) = s.split_once('@') else {
+        return false;
+    };
     !user.is_empty()
         && domain.contains('.')
         && !domain.starts_with('.')
@@ -221,8 +250,22 @@ pub fn parse_date(s: &str) -> Option<(i32, u32, u32)> {
     let m: u32 = parts.next()?.parse().ok()?;
     let d: u32 = parts.next()?.parse().ok()?;
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    ((2000..=2100).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days[(m - 1) as usize]).then_some((y, m, d))
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    ((2000..=2100).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days[(m - 1) as usize])
+        .then_some((y, m, d))
 }
 
 impl OrderRequest {
@@ -234,7 +277,10 @@ impl OrderRequest {
             if v.trim().is_empty() {
                 e.push(FieldError::new(field, format!("Please enter {what}.")));
             } else if v.chars().count() > MAX_SHORT {
-                e.push(FieldError::new(field, format!("Please keep this under {MAX_SHORT} characters.")));
+                e.push(FieldError::new(
+                    field,
+                    format!("Please keep this under {MAX_SHORT} characters."),
+                ));
             }
         };
         req(&mut e, "name", &self.name, "your name");
@@ -247,62 +293,119 @@ impl OrderRequest {
             e.push(FieldError::new("phone", "Please check your phone number."));
         }
         match parse_date(&self.needed_by) {
-            None => e.push(FieldError::new("needed_by", "Please choose the date you need it by.")),
+            None => e.push(FieldError::new(
+                "needed_by",
+                "Please choose the date you need it by.",
+            )),
             Some(_) => {
                 if let Some(today) = today {
                     if self.needed_by.trim() < today {
-                        e.push(FieldError::new("needed_by", "Please choose a date that isn't in the past."));
+                        e.push(FieldError::new(
+                            "needed_by",
+                            "Please choose a date that isn't in the past.",
+                        ));
                     }
                 }
             }
         }
         if self.occasion.is_none() {
-            e.push(FieldError::new("occasion", "Please choose what you're celebrating."));
+            e.push(FieldError::new(
+                "occasion",
+                "Please choose what you're celebrating.",
+            ));
         }
         if self.design.trim().is_empty() {
-            e.push(FieldError::new("design", "Please describe what you'd like."));
+            e.push(FieldError::new(
+                "design",
+                "Please describe what you'd like.",
+            ));
         } else if self.design.chars().count() > MAX_LONG {
-            e.push(FieldError::new("design", format!("Please keep this under {MAX_LONG} characters.")));
+            e.push(FieldError::new(
+                "design",
+                format!("Please keep this under {MAX_LONG} characters."),
+            ));
         }
         match self.kind {
-            None => e.push(FieldError::new("kind", "Please choose what you'd like to order.")),
+            None => e.push(FieldError::new(
+                "kind",
+                "Please choose what you'd like to order.",
+            )),
             Some(OrderKind::Banner) => {
                 if self.banner_size.is_none() {
-                    e.push(FieldError::new("banner_size", "Please choose a banner size."));
+                    e.push(FieldError::new(
+                        "banner_size",
+                        "Please choose a banner size.",
+                    ));
                 }
             }
             Some(OrderKind::PaintedBall) => {
                 if self.ball_type.is_none() {
-                    e.push(FieldError::new("ball_type", "Please choose the kind of ball."));
+                    e.push(FieldError::new(
+                        "ball_type",
+                        "Please choose the kind of ball.",
+                    ));
                 }
             }
             Some(OrderKind::Print3d) => {
-                let colors: Vec<&str> = self.print_colors.iter().map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
+                let colors: Vec<&str> = self
+                    .print_colors
+                    .iter()
+                    .map(|c| c.trim())
+                    .filter(|c| !c.is_empty())
+                    .collect();
                 if colors.is_empty() {
-                    e.push(FieldError::new("print_colors", "Please name at least one colour."));
+                    e.push(FieldError::new(
+                        "print_colors",
+                        "Please name at least one colour.",
+                    ));
                 } else if colors.len() > MAX_3D_PRINT_COLORS {
                     e.push(FieldError::new(
                         "print_colors",
-                        format!("3D prints can have at most {MAX_3D_PRINT_COLORS} colours for now."),
+                        format!(
+                            "3D prints can have at most {MAX_3D_PRINT_COLORS} colours for now."
+                        ),
                     ));
                 } else if colors.iter().any(|c| c.chars().count() > 40) {
-                    e.push(FieldError::new("print_colors", "Please keep each colour name short."));
+                    e.push(FieldError::new(
+                        "print_colors",
+                        "Please keep each colour name short.",
+                    ));
                 }
                 if self.print_size.chars().count() > MAX_SHORT {
-                    e.push(FieldError::new("print_size", format!("Please keep this under {MAX_SHORT} characters.")));
+                    e.push(FieldError::new(
+                        "print_size",
+                        format!("Please keep this under {MAX_SHORT} characters."),
+                    ));
                 }
             }
         }
         match self.delivery {
-            None => e.push(FieldError::new("delivery", "Please choose pick-up or delivery.")),
-            Some(Delivery::Delivery) => req(&mut e, "address", &self.address, "the delivery address"),
+            None => e.push(FieldError::new(
+                "delivery",
+                "Please choose pick-up or delivery.",
+            )),
+            Some(Delivery::Delivery) => {
+                req(&mut e, "address", &self.address, "the delivery address")
+            }
             Some(Delivery::PickUp) => {}
         }
         if self.address.chars().count() > 500 {
-            e.push(FieldError::new("address", "Please keep the address under 500 characters."));
+            e.push(FieldError::new(
+                "address",
+                "Please keep the address under 500 characters.",
+            ));
         }
         if self.payment.is_none() {
-            e.push(FieldError::new("payment", "Please choose how you'd like to pay."));
+            e.push(FieldError::new(
+                "payment",
+                "Please choose how you'd like to pay.",
+            ));
+        }
+        if self.photo_permission.is_none() {
+            e.push(FieldError::new(
+                "photo_permission",
+                "Please answer yes or no.",
+            ));
         }
         if e.is_empty() { Ok(()) } else { Err(e) }
     }
@@ -323,12 +426,18 @@ mod tests {
             design: "Dinosaurs, green and orange".into(),
             delivery: Some(Delivery::PickUp),
             payment: Some(Payment::Cash),
+            photo_permission: Some(false),
             ..Default::default()
         }
     }
 
     fn fields(r: &OrderRequest) -> Vec<String> {
-        r.validate(Some("2026-12-02")).err().unwrap_or_default().into_iter().map(|e| e.field).collect()
+        r.validate(Some("2026-12-02"))
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.field)
+            .collect()
     }
 
     #[test]
@@ -339,7 +448,16 @@ mod tests {
     #[test]
     fn empty_form_lists_every_required_field() {
         let f = fields(&OrderRequest::default());
-        for want in ["name", "email", "needed_by", "occasion", "design", "kind", "delivery", "payment"] {
+        for want in [
+            "name",
+            "email",
+            "needed_by",
+            "occasion",
+            "design",
+            "kind",
+            "delivery",
+            "payment",
+        ] {
             assert!(f.contains(&want.to_string()), "missing {want} in {f:?}");
         }
     }

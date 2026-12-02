@@ -101,6 +101,14 @@ impl Mailer for MailRecorder {
     }
 }
 
+fn sig_for(approve: bool) -> Option<SignatureInput> {
+    approve.then(|| SignatureInput {
+        mode: SignatureMode::Drawn,
+        name: "Samira Test".into(),
+        strokes: vec![vec![[10, 10], [40, 60], [90, 20]]],
+    })
+}
+
 fn ring(id: &str, k: u8) -> Keyring {
     Keyring::new(id, &[k; 32]).unwrap()
 }
@@ -121,6 +129,7 @@ impl TestEnv {
                 turnstile_site_key: "site-key".into(),
                 access_aud: Some(AUD.into()),
                 access_team_domain: Some(TEAM.into()),
+                seller: None,
             },
             notices: Recorder::default(),
             mails: MailRecorder::default(),
@@ -198,6 +207,7 @@ fn banner() -> OrderRequest {
         design: "Dinosaurs, green and orange".into(),
         delivery: Some(Delivery::Delivery),
         payment: Some(Payment::Cash),
+        photo_permission: Some(true),
         turnstile_token: PASS.into(),
         ..Default::default()
     }
@@ -426,9 +436,11 @@ async fn lookup_answers_alike_and_emails_new_link() {
     assert_eq!(count, mails_before + 1, "only the match gets a mail");
     let (to, c) = last;
     assert_eq!(to, "Samira@Example.com", "sent to the address on the order");
-    let Confirmation::StatusLink { token, .. } = c else {
+    let Confirmation::StatusLinks { links } = c else {
         panic!("expected a status link, got {c:?}");
     };
+    assert_eq!(links.len(), 1);
+    let token = links[0].1.clone();
     assert_ne!(token, created.status_token);
     assert_eq!(env.status(&token).await.status, 200);
     assert_eq!(
@@ -714,6 +726,7 @@ async fn proofs_upload_fetch_and_feedback() {
             proof_id,
             approve,
             message: message.into(),
+            signature: sig_for(approve),
             turnstile_token: PASS.into(),
         })
     };
@@ -748,6 +761,7 @@ async fn proofs_upload_fetch_and_feedback() {
         proof_id: Some(pid),
         approve: true,
         message: "".into(),
+        signature: sig_for(true),
         turnstile_token: "x".into(),
     })
     .unwrap();
@@ -805,6 +819,7 @@ async fn proofs_upload_fetch_and_feedback() {
                 &AdminUpdate {
                     status: Some(OrderStatus::Ready),
                     admin_notes: Some("Paid in cash".into()),
+                    ..Default::default()
                 },
             ),
         )
@@ -820,6 +835,7 @@ async fn proofs_upload_fetch_and_feedback() {
             &AdminUpdate {
                 status: Some(OrderStatus::Ready),
                 admin_notes: None,
+                ..Default::default()
             },
         ),
     )
@@ -891,6 +907,7 @@ async fn key_rotation_reencrypts_everything() {
             proof_id: Some(pid),
             approve: false,
             message: "Change the font".into(),
+            signature: sig_for(false),
             turnstile_token: PASS.into(),
         }),
     )
@@ -1145,6 +1162,7 @@ async fn closed_orders_take_no_messages() {
             &AdminUpdate {
                 status: Some(OrderStatus::Completed),
                 admin_notes: None,
+                ..Default::default()
             },
         ),
     )
@@ -1156,6 +1174,7 @@ async fn closed_orders_take_no_messages() {
                 proof_id: None,
                 approve: false,
                 message: "Hello?".into(),
+                signature: sig_for(false),
                 turnstile_token: PASS.into(),
             }),
         )
@@ -1214,6 +1233,7 @@ async fn admin_deletes_and_retention() {
             &AdminUpdate {
                 status: Some(OrderStatus::Completed),
                 admin_notes: None,
+                ..Default::default()
             },
         ),
     )
@@ -1235,4 +1255,358 @@ async fn admin_deletes_and_retention() {
     assert_eq!(env.purge().await.orders, 1);
     assert_eq!(env.store.order_count(), 0);
     let _ = open;
+}
+
+fn patch(n: &str, u: &AdminUpdate) -> ApiRequest {
+    ApiRequest::new("PATCH", &format!("/api/admin/orders/{n}")).json(u)
+}
+
+fn set_status(s: OrderStatus) -> AdminUpdate {
+    AdminUpdate {
+        status: Some(s),
+        ..Default::default()
+    }
+}
+
+async fn unavailable(env: &TestEnv) -> Vec<String> {
+    let a: Availability = serde_json::from_slice(
+        &env.call(ApiRequest::new("GET", "/api/availability"))
+            .await
+            .body,
+    )
+    .unwrap();
+    a.unavailable
+}
+
+#[tokio::test]
+async fn one_order_per_day_and_blocked_days() {
+    let env = TestEnv::new();
+    assert!(unavailable(&env).await.is_empty());
+    let a = env.place().await;
+    let b = env.place().await;
+    assert!(
+        unavailable(&env).await.is_empty(),
+        "a new request reserves nothing"
+    );
+
+    let r = env
+        .admin(patch(&a.order_number, &set_status(OrderStatus::Confirmed)))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(unavailable(&env).await, vec!["2027-01-20".to_string()]);
+
+    let r = env.submit(&banner()).await;
+    assert_eq!(r.status, 400, "a held day can't be ordered");
+    assert!(String::from_utf8_lossy(&r.body).contains("already booked"));
+
+    let d: AdminOrderDetail = serde_json::from_slice(
+        &env.admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/orders/{}", b.order_number),
+        ))
+        .await
+        .body,
+    )
+    .unwrap();
+    assert_eq!(d.date_taken_by.as_deref(), Some(a.order_number.as_str()));
+
+    let r = env
+        .admin(patch(&b.order_number, &set_status(OrderStatus::Confirmed)))
+        .await;
+    assert_eq!(r.status, 409);
+    assert!(String::from_utf8_lossy(&r.body).contains(&a.order_number));
+    let r = env
+        .admin(patch(
+            &b.order_number,
+            &AdminUpdate {
+                status: Some(OrderStatus::Confirmed),
+                allow_double_booking: true,
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert_eq!(r.status, 200, "confirm anyway");
+
+    // Cancelling frees the day again only once neither order holds it.
+    env.admin(patch(&a.order_number, &set_status(OrderStatus::Cancelled)))
+        .await;
+    env.admin(patch(&b.order_number, &set_status(OrderStatus::Cancelled)))
+        .await;
+    assert!(unavailable(&env).await.is_empty());
+
+    // Blocked days.
+    let day = |m: &str, d: &str| ApiRequest::new(m, &format!("/api/admin/blocked-days/{d}"));
+    let r = env.admin(day("PUT", "2027-02-01")).await;
+    assert_eq!(r.status, 200);
+    let list: Vec<String> = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(list, vec!["2027-02-01".to_string()]);
+    assert_eq!(unavailable(&env).await, vec!["2027-02-01".to_string()]);
+    assert_eq!(
+        env.admin(day("PUT", "2026-11-30")).await.status,
+        400,
+        "past"
+    );
+    assert_eq!(env.admin(day("PUT", "2027-13-01")).await.status, 400);
+    assert_eq!(
+        env.call(day("PUT", "2027-02-02")).await.status,
+        403,
+        "admin only"
+    );
+    let r = env
+        .submit(&OrderRequest {
+            needed_by: "2027-02-01".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 400, "blocked day can't be ordered");
+
+    let c = env
+        .submit(&OrderRequest {
+            needed_by: "2027-02-03".into(),
+            ..banner()
+        })
+        .await;
+    let c: OrderCreated = serde_json::from_slice(&c.body).unwrap();
+    env.admin(day("PUT", "2027-02-03")).await;
+    let r = env
+        .admin(patch(&c.order_number, &set_status(OrderStatus::Confirmed)))
+        .await;
+    assert_eq!(r.status, 409);
+    assert!(String::from_utf8_lossy(&r.body).contains("blocked"));
+
+    let r = env.admin(day("DELETE", "2027-02-01")).await;
+    let list: Vec<String> = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(list, vec!["2027-02-03".to_string()]);
+}
+
+#[tokio::test]
+async fn lookup_by_email_alone_lists_open_orders() {
+    let env = TestEnv::new();
+    let a = env.place().await;
+    let b = env.place().await;
+    let c = env.place().await;
+    env.admin(patch(&c.order_number, &set_status(OrderStatus::Cancelled)))
+        .await;
+    let look = |e: &str| {
+        ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+            order_number: "".into(),
+            email: e.into(),
+            turnstile_token: PASS.into(),
+        })
+    };
+    let before = env.mails.0.borrow().len();
+    let none = env.call(look("nobody@example.com")).await;
+    assert_eq!(env.mails.0.borrow().len(), before);
+    let ok = env.call(look("samira@example.com")).await;
+    assert_eq!(none.body, ok.body, "same answer either way");
+    let (to, c_mail) = env.mails.0.borrow().last().cloned().unwrap();
+    assert_eq!(to, "Samira@Example.com");
+    let Confirmation::StatusLinks { links } = c_mail else {
+        panic!("expected status links");
+    };
+    let mut numbers: Vec<&str> = links.iter().map(|(n, _)| n.as_str()).collect();
+    numbers.sort();
+    let mut want = vec![a.order_number.as_str(), b.order_number.as_str()];
+    want.sort();
+    assert_eq!(numbers, want, "cancelled orders are left out");
+    for (_, t) in &links {
+        assert_eq!(env.status(t).await.status, 200);
+    }
+    assert_eq!(env.status(&a.status_token).await.status, 404);
+}
+
+#[tokio::test]
+async fn approval_needs_a_signature_and_sends_the_invoice() {
+    let mut env = TestEnv::new();
+    env.config.seller = Some(worker_api::invoice::Seller {
+        name: "Test Seller".into(),
+        address: "Teststr. 1, 12345 Teststadt".into(),
+        iban: "DE00 0000 0000 0000 0000 00".into(),
+        ..Default::default()
+    });
+    let a = env.place().await;
+    let pid = upload(&env, &a.order_number).await;
+    let fb = |signature: Option<SignatureInput>| {
+        ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+            token: a.status_token.clone(),
+            proof_id: Some(pid),
+            approve: true,
+            message: "".into(),
+            signature,
+            turnstile_token: PASS.into(),
+        })
+    };
+    assert_eq!(env.call(fb(None)).await.status, 400, "no signature");
+    let typed = |name: &str, strokes: Vec<Vec<[u16; 2]>>| SignatureInput {
+        mode: SignatureMode::Typed,
+        name: name.into(),
+        strokes,
+    };
+    assert_eq!(
+        env.call(fb(Some(typed(
+            "Samira Testperson",
+            vec![vec![[1, 1], [2, 2]]]
+        ))))
+        .await
+        .status,
+        400,
+        "typed signature carries no strokes"
+    );
+    assert_eq!(
+        env.call(fb(Some(typed("  ", vec![])))).await.status,
+        400,
+        "typed signature needs the name"
+    );
+    let r = env.call(fb(Some(typed("Samira Testperson", vec![])))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::InProgress);
+    assert!(v.signed_at.is_some());
+    assert!(!v.can_cancel, "a banner can't be cancelled");
+    assert!(
+        !env.dump().contains("Samira Testperson\""),
+        "signature stored in the clear"
+    );
+
+    // No prices yet: the studio hears about it, the customer gets nothing.
+    assert!(env.notices.0.borrow().iter().any(
+        |n| matches!(n, Notice::InvoiceWaiting { order_number } if *order_number == a.order_number)
+    ));
+    let invoices = |env: &TestEnv| {
+        env.mails
+            .0
+            .borrow()
+            .iter()
+            .filter(|(_, c)| matches!(c, Confirmation::Invoice { .. }))
+            .count()
+    };
+    assert_eq!(invoices(&env), 0);
+
+    let bad_price = env
+        .admin(patch(
+            &a.order_number,
+            &AdminUpdate {
+                invoice_items: Some(vec![InvoiceItem {
+                    description: "".into(),
+                    quantity: 1,
+                    unit_price_cents: 100,
+                }]),
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert_eq!(bad_price.status, 400);
+
+    let r = env
+        .admin(patch(
+            &a.order_number,
+            &AdminUpdate {
+                invoice_items: Some(vec![InvoiceItem {
+                    description: "Medium banner".into(),
+                    quantity: 1,
+                    unit_price_cents: 3500,
+                }]),
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert!(d.invoice_sent_at.is_some());
+    assert_eq!(d.invoice_items.len(), 1);
+    let sig = d.signature.unwrap();
+    assert_eq!(sig.mode, SignatureMode::Typed);
+    assert_eq!(sig.name, "Samira Testperson");
+    assert_eq!(sig.proof_id, Some(pid));
+    assert_eq!(invoices(&env), 1);
+    {
+        let mails = env.mails.0.borrow();
+        let (to, Confirmation::Invoice { order_number, pdf }) = mails
+            .iter()
+            .rev()
+            .find(|(_, c)| matches!(c, Confirmation::Invoice { .. }))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!(to, "Samira@Example.com");
+        assert_eq!(order_number, &a.order_number);
+        assert!(pdf.starts_with(b"%PDF"));
+    }
+    assert!(
+        !env.dump().contains("Medium banner"),
+        "prices stored in the clear"
+    );
+
+    // Saving the same prices again sends nothing new; the button resends.
+    env.admin(patch(&a.order_number, &AdminUpdate::default()))
+        .await;
+    assert_eq!(invoices(&env), 1);
+    let r = env
+        .admin(ApiRequest::new(
+            "POST",
+            &format!("/api/admin/orders/{}/invoice", a.order_number),
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(invoices(&env), 2);
+
+    // Changes requested on a waiting proof put the order back to confirmed.
+    let b = env
+        .submit(&OrderRequest {
+            needed_by: "2027-01-22".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(b.status, 201, "{}", String::from_utf8_lossy(&b.body));
+    let b: OrderCreated = serde_json::from_slice(&b.body).unwrap();
+    let pid_b = upload(&env, &b.order_number).await;
+    let r = env
+        .call(
+            ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+                token: b.status_token.clone(),
+                proof_id: Some(pid_b),
+                approve: false,
+                message: "Smaller text".into(),
+                signature: None,
+                turnstile_token: PASS.into(),
+            }),
+        )
+        .await;
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Confirmed);
+}
+
+#[tokio::test]
+async fn invoice_needs_seller_details() {
+    let env = TestEnv::new();
+    let a = env.place().await;
+    let r = env
+        .admin(ApiRequest::new(
+            "POST",
+            &format!("/api/admin/orders/{}/invoice", a.order_number),
+        ))
+        .await;
+    assert_eq!(r.status, 409);
+    assert!(String::from_utf8_lossy(&r.body).contains("SELLER_NAME"));
+}
+
+#[tokio::test]
+async fn own_ball_orders_can_be_cancelled() {
+    let env = TestEnv::new();
+    let r = env
+        .submit(&OrderRequest {
+            kind: Some(OrderKind::PaintedBall),
+            banner_size: None,
+            buy_ball: false,
+            ball_type: Some(BallType::Volleyball),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let c: OrderCreated = serde_json::from_slice(&r.body).unwrap();
+    let v: OrderStatusView =
+        serde_json::from_slice(&env.status(&c.status_token).await.body).unwrap();
+    assert!(v.can_cancel);
+    assert_eq!(v.photo_permission, Some(true));
 }

@@ -71,7 +71,8 @@ impl D1Store {
 
 const ORDER_COLS: &str = "o.id, o.order_number, o.kind, o.status, o.created_at, o.updated_at, o.needed_by, o.occasion, \
     o.banner_size, o.ball_type, o.buy_ball, o.print_colors, o.print_size, o.rush, o.delivery, o.payment, \
-    o.name_enc, o.email_enc, o.phone_enc, o.address_enc, o.design_enc, o.admin_notes_enc, o.email_hmac";
+    o.name_enc, o.email_enc, o.phone_enc, o.address_enc, o.design_enc, o.admin_notes_enc, o.email_hmac, \
+    o.photo_permission, o.invoice_enc, o.invoice_sent_at, o.signature_enc, o.signed_at";
 
 #[derive(Deserialize)]
 struct RawOrder {
@@ -98,6 +99,11 @@ struct RawOrder {
     design_enc: String,
     admin_notes_enc: String,
     email_hmac: String,
+    photo_permission: Option<i64>,
+    invoice_enc: String,
+    invoice_sent_at: Option<String>,
+    signature_enc: String,
+    signed_at: Option<String>,
 }
 
 impl RawOrder {
@@ -105,6 +111,8 @@ impl RawOrder {
         Ok(OrderRow {
             id: self.id,
             updated_at: self.updated_at,
+            signed_at: self.signed_at,
+            invoice_sent_at: self.invoice_sent_at,
             order: NewOrder {
                 order_number: self.order_number,
                 kind: parse_enum(&self.kind)?,
@@ -120,6 +128,7 @@ impl RawOrder {
                 rush: self.rush != 0,
                 delivery: parse_enum(&self.delivery)?,
                 payment: parse_enum(&self.payment)?,
+                photo_permission: self.photo_permission.map(|v| v != 0),
                 pii: OrderPii {
                     name_enc: self.name_enc,
                     email_enc: self.email_enc,
@@ -128,6 +137,8 @@ impl RawOrder {
                     design_enc: self.design_enc,
                     admin_notes_enc: self.admin_notes_enc,
                     email_hmac: self.email_hmac,
+                    invoice_enc: self.invoice_enc,
+                    signature_enc: self.signature_enc,
                 },
             },
         })
@@ -235,8 +246,8 @@ impl Store for D1Store {
         self.insert_returning_id(
             "INSERT INTO orders (order_number, kind, status, created_at, updated_at, needed_by, occasion, banner_size, \
              ball_type, buy_ball, print_colors, print_size, rush, delivery, payment, name_enc, email_enc, phone_enc, \
-             address_enc, design_enc, admin_notes_enc, email_hmac) \
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) \
+             address_enc, design_enc, admin_notes_enc, email_hmac, photo_permission, invoice_enc, signature_enc) \
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
              RETURNING id",
             &[
                 s(&o.order_number),
@@ -260,6 +271,9 @@ impl Store for D1Store {
                 s(&p.design_enc),
                 s(&p.admin_notes_enc),
                 s(&p.email_hmac),
+                o.photo_permission.map_or(JsValue::NULL, b),
+                s(&p.invoice_enc),
+                s(&p.signature_enc),
             ],
         )
         .await
@@ -312,7 +326,7 @@ impl Store for D1Store {
     async fn set_order_pii(&self, id: i64, p: &OrderPii) -> StoreResult<()> {
         self.run(
             "UPDATE orders SET name_enc = ?1, email_enc = ?2, phone_enc = ?3, address_enc = ?4, design_enc = ?5, \
-             admin_notes_enc = ?6, email_hmac = ?7 WHERE id = ?8",
+             admin_notes_enc = ?6, email_hmac = ?7, invoice_enc = ?8, signature_enc = ?9 WHERE id = ?10",
             &[
                 s(&p.name_enc),
                 s(&p.email_enc),
@@ -321,10 +335,87 @@ impl Store for D1Store {
                 s(&p.design_enc),
                 s(&p.admin_notes_enc),
                 s(&p.email_hmac),
+                s(&p.invoice_enc),
+                s(&p.signature_enc),
                 n(id),
             ],
         )
         .await
+    }
+    async fn orders_by_email_hmac(&self, h: &str) -> StoreResult<Vec<OrderRow>> {
+        let rows: Vec<RawOrder> = self
+            .all(
+                &format!(
+                    "SELECT {ORDER_COLS} FROM orders o WHERE o.email_hmac = ?1 \
+                     ORDER BY o.created_at DESC, o.id DESC LIMIT 50"
+                ),
+                &[s(h)],
+            )
+            .await?;
+        rows.into_iter().map(RawOrder::into_row).collect()
+    }
+    async fn set_invoice(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE orders SET invoice_enc = ?1, updated_at = ?2 WHERE id = ?3",
+            &[s(enc), s(now), n(id)],
+        )
+        .await
+    }
+    async fn set_invoice_sent(&self, id: i64, at: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE orders SET invoice_sent_at = ?1 WHERE id = ?2",
+            &[s(at), n(id)],
+        )
+        .await
+    }
+    async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
+        #[derive(Deserialize)]
+        struct Held {
+            needed_by: String,
+            order_number: String,
+        }
+        let holding = DATE_HOLDING
+            .iter()
+            .map(|st| format!("'{}'", st.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows: Vec<Held> = self
+            .all(
+                &format!(
+                    "SELECT needed_by, order_number FROM orders \
+                     WHERE status IN ({holding}) AND needed_by >= ?1 ORDER BY needed_by, order_number"
+                ),
+                &[s(from)],
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|h| (h.needed_by, h.order_number))
+            .collect())
+    }
+    async fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Day {
+            day: String,
+        }
+        let rows: Vec<Day> = self
+            .all(
+                "SELECT day FROM blocked_days WHERE day >= ?1 ORDER BY day",
+                &[s(from)],
+            )
+            .await?;
+        Ok(rows.into_iter().map(|d| d.day).collect())
+    }
+    async fn block_day(&self, day: &str, now: &str) -> StoreResult<()> {
+        self.run(
+            "INSERT INTO blocked_days (day, created_at) VALUES (?1, ?2) ON CONFLICT (day) DO NOTHING",
+            &[s(day), s(now)],
+        )
+        .await
+    }
+    async fn unblock_day(&self, day: &str) -> StoreResult<()> {
+        self.run("DELETE FROM blocked_days WHERE day = ?1", &[s(day)])
+            .await
     }
     async fn insert_token(
         &self,
@@ -440,6 +531,14 @@ impl Store for D1Store {
                     s(&enum_str(&m.author)),
                     s(&m.body_enc),
                 ],
+            )?);
+        }
+        if let Some(sig) = w.signature_enc {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4 WHERE id = ?1 AND {guard}"
+                ),
+                &[n(w.order_id), pid.clone(), s(sig), s(w.now)],
             )?);
         }
         if let Some((from, to)) = w.status {
@@ -620,6 +719,11 @@ impl Store for D1Store {
             )?,
             self.stmt(
                 "DELETE FROM order_tokens WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+                &[s(&b.now)],
+            )?,
+            // Days blocked by hand that have passed.
+            self.stmt(
+                "DELETE FROM blocked_days WHERE day < substr(?1, 1, 10)",
                 &[s(&b.now)],
             )?,
         ];

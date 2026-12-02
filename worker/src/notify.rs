@@ -20,6 +20,11 @@ pub enum Notice {
         order_number: String,
         what: FeedbackKind,
     },
+    /// The order is in progress but its invoice couldn't go out: no prices yet, or the seller
+    /// details aren't set.
+    InvoiceWaiting {
+        order_number: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +48,9 @@ impl Notice {
                 }
                 FeedbackKind::Message => format!("New message on order {order_number}"),
             },
+            Notice::InvoiceWaiting { order_number } => {
+                format!("Invoice waiting for prices on order {order_number}")
+            }
         }
     }
 
@@ -59,6 +67,11 @@ impl Notice {
             Notice::Feedback { .. } => {
                 ("A customer replied on an order.", format!("{origin}/admin"))
             }
+            Notice::InvoiceWaiting { .. } => (
+                "The order is in progress, but its invoice hasn't gone out: add the prices on \
+                 the admin page (or set the SELLER_ details) and it goes out when you save.",
+                format!("{origin}/admin"),
+            ),
         };
         format!(
             "{line}\n\n{}\n\nOpen the admin page for the details:\n{link}\n\n\

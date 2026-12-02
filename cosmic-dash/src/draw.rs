@@ -5,7 +5,10 @@ use std::f64::consts::PI;
 use wasm_bindgen::JsValue;
 use web_sys::CanvasRenderingContext2d as Ctx;
 
-use crate::{C, CHARACTERS, Character, GROUND, Game, H, Mode, ObKind, Obstacle, PLAYER_X, Particle, Planet, PlanetKind, Rect, SPAWN_AHEAD, SpecialKind, ZONES, rgba};
+use crate::{
+    C, CHARACTERS, Character, GROUND, Game, H, Mode, ObKind, Obstacle, PLAYER_X, Particle, Planet,
+    PlanetKind, Rect, SPAWN_AHEAD, SpecialKind, ZONES, rgba,
+};
 
 type Res = Result<(), JsValue>;
 
@@ -26,7 +29,11 @@ fn star_path(ctx: &Ctx, cx: f64, cy: f64, r: f64, rot: f64) {
         let a = rot - PI / 2.0 + (i as f64 * PI) / 5.0;
         let rr = if i % 2 == 1 { r * INNER } else { r };
         let (px, py) = (cx + a.cos() * rr, cy + a.sin() * rr);
-        if i == 0 { ctx.move_to(px, py) } else { ctx.line_to(px, py) }
+        if i == 0 {
+            ctx.move_to(px, py)
+        } else {
+            ctx.line_to(px, py)
+        }
     }
     ctx.close_path();
 }
@@ -65,7 +72,9 @@ fn circle(ctx: &Ctx, x: f64, y: f64, r: f64) -> Res {
 
 impl Game {
     pub(crate) fn render(&mut self) -> Res {
-        let Some(ctx) = self.ctx.clone() else { return Ok(()) };
+        let Some(ctx) = self.ctx.clone() else {
+            return Ok(());
+        };
         let ctx = &ctx;
         self.draw_background(ctx)?;
         self.draw_ground(ctx)?;
@@ -314,7 +323,10 @@ impl Game {
                     ctx.set_line_width(2.0);
                 }
             }
-            ObKind::Crystal { shards, hue: (light, dark) } => {
+            ObKind::Crystal {
+                shards,
+                hue: (light, dark),
+            } => {
                 ctx.set_shadow_color(light);
                 ctx.set_shadow_blur(12.0);
                 for s in shards {
@@ -448,7 +460,15 @@ impl Game {
         let shadow_scale = (1.0 - lift / 170.0).max(0.3);
         ctx.set_fill_style_str("rgba(36, 29, 74, 0.35)");
         ctx.begin_path();
-        ctx.ellipse(cx + 4.0, GROUND + 2.0, base_w * 0.36 * shadow_scale * sx, 4.0 * shadow_scale, 0.0, 0.0, TAU)?;
+        ctx.ellipse(
+            cx + 4.0,
+            GROUND + 2.0,
+            base_w * 0.36 * shadow_scale * sx,
+            4.0 * shadow_scale,
+            0.0,
+            0.0,
+            TAU,
+        )?;
         ctx.fill();
 
         let mid_y = py - h / 2.0;
@@ -532,12 +552,26 @@ impl Game {
         ctx.scale(sx * if c.flip { -1.0 } else { 1.0 }, sy)?;
         match &self.sprites[self.sel] {
             Some(img) if img.complete() && img.natural_width() > 0 => {
-                ctx.draw_image_with_html_image_element_and_dw_and_dh(img, -base_w / 2.0, -full_h, base_w, full_h)?;
+                ctx.draw_image_with_html_image_element_and_dw_and_dh(
+                    img,
+                    -base_w / 2.0,
+                    -full_h,
+                    base_w,
+                    full_h,
+                )?;
             }
             _ => {
                 ctx.set_fill_style_str(c.accent);
                 ctx.begin_path();
-                ctx.ellipse(0.0, -full_h / 2.0, base_w / 2.4, full_h / 2.2, 0.0, 0.0, TAU)?;
+                ctx.ellipse(
+                    0.0,
+                    -full_h / 2.0,
+                    base_w / 2.4,
+                    full_h / 2.2,
+                    0.0,
+                    0.0,
+                    TAU,
+                )?;
                 ctx.fill();
             }
         }
@@ -548,7 +582,13 @@ impl Game {
             // dizzy stars
             for i in 0..3 {
                 let a = clock * 4.0 + (i as f64 * TAU) / 3.0;
-                star_path(ctx, cx + a.cos() * 18.0, py - h - 6.0 + a.sin() * 5.0, 5.0, 0.0);
+                star_path(
+                    ctx,
+                    cx + a.cos() * 18.0,
+                    py - h - 6.0 + a.sin() * 5.0,
+                    5.0,
+                    0.0,
+                );
                 ctx.set_fill_style_str(C::TITLE);
                 ctx.fill();
                 ctx.set_stroke_style_str(C::TITLE_SHADOW);
@@ -611,7 +651,10 @@ impl Game {
         let label = if active {
             format!("{name}!")
         } else if ready {
-            format!("{name} ready — {}", if self.touch { "tap ★" } else { "press X" })
+            format!(
+                "{name} ready — {}",
+                if self.touch { "tap ★" } else { "press X" }
+            )
         } else {
             name.to_string()
         };
@@ -642,7 +685,11 @@ impl Game {
             ctx.set_text_align("center");
             ctx.set_font(&font(16.0));
             ctx.set_fill_style_str(C::TEXT);
-            ctx.fill_text(&format!("✦ entering the {} ✦", ZONES[self.zone_index].name), w / 2.0, 92.0)?;
+            ctx.fill_text(
+                &format!("✦ entering the {} ✦", ZONES[self.zone_index].name),
+                w / 2.0,
+                92.0,
+            )?;
             ctx.set_global_alpha(1.0);
         }
         Ok(())
@@ -685,7 +732,11 @@ impl Game {
         let cx = w / 2.0 + 30.0;
         let pw = (w - 150.0).min(440.0);
         ctx.set_fill_style_str("rgba(18,15,51,0.6)");
-        let ph = if self.mode == Mode::Paused { 88.0 } else { 156.0 };
+        let ph = if self.mode == Mode::Paused {
+            88.0
+        } else {
+            156.0
+        };
         round_rect(ctx, cx - pw / 2.0, 52.0, pw, ph, 18.0)?;
         ctx.fill();
 
@@ -693,9 +744,29 @@ impl Game {
             Mode::Over => {
                 Self::title_text(ctx, "OH NO!", cx, 90.0, 34.0)?;
                 let msg = format!("{} bumped into {}", self.chr().name, self.bumped_into);
-                Self::body_text(ctx, &msg, cx, 120.0, self.text_size(15.0, 18.0), 1.0, pw - 24.0)?;
-                let again = if self.touch { "tap to try again" } else { "space or click to try again" };
-                Self::body_text(ctx, again, cx, 146.0, self.text_size(13.0, 18.0), 0.75, pw - 24.0)?;
+                Self::body_text(
+                    ctx,
+                    &msg,
+                    cx,
+                    120.0,
+                    self.text_size(15.0, 18.0),
+                    1.0,
+                    pw - 24.0,
+                )?;
+                let again = if self.touch {
+                    "tap to try again"
+                } else {
+                    "space or click to try again"
+                };
+                Self::body_text(
+                    ctx,
+                    again,
+                    cx,
+                    146.0,
+                    self.text_size(13.0, 18.0),
+                    0.75,
+                    pw - 24.0,
+                )?;
                 let b = self.friends_button();
                 ctx.set_fill_style_str("rgba(255,246,227,0.14)");
                 round_rect(ctx, b.x, b.y, b.w, b.h, b.h / 2.0)?;
@@ -703,13 +774,33 @@ impl Game {
                 ctx.set_stroke_style_str("rgba(255,246,227,0.5)");
                 ctx.set_line_width(1.0);
                 ctx.stroke();
-                let label = if self.touch { "◀ choose a friend" } else { "◀ choose a friend (← →)" };
+                let label = if self.touch {
+                    "◀ choose a friend"
+                } else {
+                    "◀ choose a friend (← →)"
+                };
                 let size = self.text_size(13.0, 18.0);
-                Self::body_text(ctx, label, b.x + b.w / 2.0, b.y + b.h / 2.0 + size * 0.35, size, 1.0, b.w - 16.0)?;
+                Self::body_text(
+                    ctx,
+                    label,
+                    b.x + b.w / 2.0,
+                    b.y + b.h / 2.0 + size * 0.35,
+                    size,
+                    1.0,
+                    b.w - 16.0,
+                )?;
             }
             Mode::Paused => {
                 Self::title_text(ctx, "PAUSED", cx, 94.0, 30.0)?;
-                Self::body_text(ctx, "tap or press space to keep going", cx, 124.0, self.text_size(14.0, 18.0), 1.0, pw - 24.0)?;
+                Self::body_text(
+                    ctx,
+                    "tap or press space to keep going",
+                    cx,
+                    124.0,
+                    self.text_size(14.0, 18.0),
+                    1.0,
+                    pw - 24.0,
+                )?;
             }
             Mode::Ready | Mode::Running => {}
         }
@@ -731,20 +822,38 @@ impl Game {
             (true, true) => 200.0,
             (false, true) => 250.0,
         };
-        Rect { x: self.overlay_center() - w / 2.0, y: 164.0, w, h: if narrow { 32.0 } else { 28.0 } }
+        Rect {
+            x: self.overlay_center() - w / 2.0,
+            y: 164.0,
+            w,
+            h: if narrow { 32.0 } else { 28.0 },
+        }
     }
 
     /// Where friend `i`'s card sits on the intro screen (also used to hit-test taps).
     pub(crate) fn chip_rect(&self, i: usize) -> Rect {
         let narrow = self.w < 600.0;
-        let (gap, cw) = if narrow { (124.0, 112.0) } else { (150.0, 128.0) };
+        let (gap, cw) = if narrow {
+            (124.0, 112.0)
+        } else {
+            (150.0, 128.0)
+        };
         let cx = self.w / 2.0 + (i as f64 - 1.0) * gap;
-        Rect { x: cx - cw / 2.0, y: 50.0, w: cw, h: 96.0 }
+        Rect {
+            x: cx - cw / 2.0,
+            y: 50.0,
+            w: cw,
+            h: 96.0,
+        }
     }
 
     /// How to pick a friend and start, as two short phrases, worded for touch or keys.
     fn choose_hint(&self) -> [&'static str; 2] {
-        if self.touch { ["tap a friend to choose", "tap again to start"] } else { ["← → choose a friend", "space to start"] }
+        if self.touch {
+            ["tap a friend to choose", "tap again to start"]
+        } else {
+            ["← → choose a friend", "space to start"]
+        }
     }
 
     /// The controls during a run, worded for touch or keys.
@@ -764,7 +873,13 @@ impl Game {
         ctx.fill();
         ctx.set_text_baseline("alphabetic");
 
-        Self::title_text(ctx, "CROSBY'S COSMIC DASH", w / 2.0, 38.0, if narrow { 22.0 } else { 28.0 })?;
+        Self::title_text(
+            ctx,
+            "CROSBY'S COSMIC DASH",
+            w / 2.0,
+            38.0,
+            if narrow { 22.0 } else { 28.0 },
+        )?;
         // (no room beside the title on phones; the in-run HUD shows it)
         if self.hi_score > 0.0 && !narrow {
             ctx.set_font(&font(11.0));
@@ -788,7 +903,15 @@ impl Game {
             let [choose, start] = self.choose_hint();
             ctx.fill_text(choose, w / 2.0, 180.0)?;
             ctx.fill_text(start, w / 2.0, 205.0)?;
-            return Self::body_text(ctx, "moves and controls are below the game ↓", w / 2.0, 240.0, 18.0, 0.75, w - 48.0);
+            return Self::body_text(
+                ctx,
+                "moves and controls are below the game ↓",
+                w / 2.0,
+                240.0,
+                18.0,
+                0.75,
+                w - 48.0,
+            );
         }
 
         // the chosen friend's story and moves
@@ -797,7 +920,16 @@ impl Game {
         let left = (w - block_w) / 2.0;
         let mut y = 164.0;
         let hero = if c.hero { " · main hero" } else { "" };
-        Self::segments_centered(ctx, &[(c.name, C::TITLE), (&format!(" · {}{hero}", c.role.to_lowercase()), C::TEXT)], w / 2.0, y, 13.0)?;
+        Self::segments_centered(
+            ctx,
+            &[
+                (c.name, C::TITLE),
+                (&format!(" · {}{hero}", c.role.to_lowercase()), C::TEXT),
+            ],
+            w / 2.0,
+            y,
+            13.0,
+        )?;
         y += 17.0;
         let size = if narrow { 11.0 } else { 12.0 };
         let passive = format!("Passive · {}:", c.passive_name);
@@ -842,7 +974,11 @@ impl Game {
         let foot = r.y + 60.0;
         let h = 50.0;
         let pw = h * c.aspect;
-        ctx.set_fill_style_str(if chosen { "rgba(255,226,140,0.35)" } else { "rgba(36,29,74,0.45)" });
+        ctx.set_fill_style_str(if chosen {
+            "rgba(255,226,140,0.35)"
+        } else {
+            "rgba(36,29,74,0.45)"
+        });
         ctx.begin_path();
         ctx.ellipse(cx, foot, pw * 0.4, 3.5, 0.0, 0.0, TAU)?;
         ctx.fill();
@@ -892,7 +1028,10 @@ impl Game {
     fn segments_centered(ctx: &Ctx, parts: &[(&str, &str)], cx: f64, y: f64, size: f64) -> Res {
         ctx.set_font(&font(size));
         ctx.set_text_align("left");
-        let widths = parts.iter().map(|(t, _)| ctx.measure_text(t).map(|m| m.width())).collect::<Result<Vec<_>, _>>()?;
+        let widths = parts
+            .iter()
+            .map(|(t, _)| ctx.measure_text(t).map(|m| m.width()))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut x = cx - widths.iter().sum::<f64>() / 2.0;
         for ((text, color), width) in parts.iter().zip(widths) {
             ctx.set_fill_style_str(color);
@@ -903,7 +1042,15 @@ impl Game {
     }
 
     /// A gold label followed by wrapped body text; returns the y for whatever comes next.
-    fn labeled_paragraph(ctx: &Ctx, label: &str, body: &str, left: f64, y: f64, width: f64, size: f64) -> Result<f64, JsValue> {
+    fn labeled_paragraph(
+        ctx: &Ctx,
+        label: &str,
+        body: &str,
+        left: f64,
+        y: f64,
+        width: f64,
+        size: f64,
+    ) -> Result<f64, JsValue> {
         let line_h = size + 3.0;
         ctx.set_font(&font(size));
         ctx.set_text_align("left");
@@ -928,7 +1075,11 @@ fn wrap(ctx: &Ctx, text: &str, first_width: f64, width: f64) -> Result<Vec<Strin
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split(' ') {
-        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        let candidate = if line.is_empty() {
+            word.to_string()
+        } else {
+            format!("{line} {word}")
+        };
         let limit = if lines.is_empty() { first_width } else { width };
         if !line.is_empty() && ctx.measure_text(&candidate)?.width() > limit {
             lines.push(std::mem::replace(&mut line, word.to_string()));

@@ -9,6 +9,7 @@
 //! - `POST /api/orders/feedback` [`FeedbackRequest`] → 200 [`OrderStatusView`]
 //! - `GET  /api/orders/proofs/{proof_id}` with header `x-order-token` → image bytes
 //! - `GET  /api/config` → [`PublicConfig`]
+//! - `GET  /api/availability` → [`Availability`] (days from today on that take no new orders)
 //!
 //! Admin (behind Cloudflare Access; the Worker checks the Access JWT on every call):
 //! - `GET   /api/admin/orders?status=` → `Vec<`[`AdminOrderSummary`]`>`
@@ -20,6 +21,9 @@
 //! - `POST  /api/admin/orders/{number}/revoke-links` → [`AdminOrderDetail`] (every status link stops working)
 //! - `DELETE /api/admin/orders/{number}` → 204 (the order, its proofs, messages and links)
 //! - `GET   /api/admin/proofs/{proof_id}` → image bytes
+//! - `POST  /api/admin/orders/{number}/invoice` → [`AdminOrderDetail`] (emails the invoice PDF now)
+//! - `GET   /api/admin/blocked-days` → `Vec<String>` (YYYY-MM-DD, from today on)
+//! - `PUT   /api/admin/blocked-days/{day}` / `DELETE /api/admin/blocked-days/{day}` → `Vec<String>`
 //! - `POST  /api/admin/rotate-keys` → [`RotateReport`] (re-encrypts at most a batch of rows per
 //!   call; the JSON also has an `inquiries` count. Call again until every count is 0.)
 //!
@@ -137,13 +141,14 @@ pub struct StatusRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookupRequest {
+    /// Optional: empty means every open order under this email.
     pub order_number: String,
     pub email: String,
     pub turnstile_token: String,
 }
 
-/// Always the same answer: if the order number and email matched, a fresh status link went to
-/// the email on the order (and older links stopped working).
+/// Always the same answer: if the email (and the order number, when given) matched, fresh status
+/// links went to the email on the order (and older links to those orders stopped working).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookupResponse {
     pub emailed: bool,
@@ -157,7 +162,210 @@ pub struct FeedbackRequest {
     /// true: approve the proof; false: ask for changes / leave a comment.
     pub approve: bool,
     pub message: String,
+    /// Required to approve a proof: the customer signs the sales agreement.
+    #[serde(default)]
+    pub signature: Option<SignatureInput>,
     pub turnstile_token: String,
+}
+
+/// Signature pad size: points are in this coordinate space, origin top left.
+pub const SIGNATURE_WIDTH: u16 = 600;
+pub const SIGNATURE_HEIGHT: u16 = 200;
+/// Most points in one signature, all strokes together.
+pub const MAX_SIGNATURE_POINTS: usize = 4000;
+pub const MAX_SIGNATURE_STROKES: usize = 200;
+pub const MAX_SIGNATURE_NAME_CHARS: usize = 100;
+
+/// How the customer signed: drew on the pad, or typed their name (shown in a script font).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureMode {
+    #[default]
+    Drawn,
+    Typed,
+}
+
+/// A signature plus the signer's printed name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignatureInput {
+    pub mode: SignatureMode,
+    pub name: String,
+    /// Drawn only: each stroke is a list of [x, y] points inside the signature pad.
+    pub strokes: Vec<Vec<[u16; 2]>>,
+}
+
+impl SignatureInput {
+    /// Field errors keyed "signature_name" and "signature".
+    pub fn validate(&self) -> Vec<FieldError> {
+        let mut e = Vec::new();
+        let name = self.name.trim();
+        if name.is_empty() {
+            e.push(FieldError::new(
+                "signature_name",
+                "Please type your full name.",
+            ));
+        } else if name.chars().count() > MAX_SIGNATURE_NAME_CHARS {
+            e.push(FieldError::new(
+                "signature_name",
+                "Please keep your name under 100 characters.",
+            ));
+        }
+        if self.mode == SignatureMode::Typed {
+            if !self.strokes.is_empty() {
+                e.push(FieldError::new("signature", "Please choose draw or type."));
+            }
+            return e;
+        }
+        let points: usize = self.strokes.iter().map(Vec::len).sum();
+        let in_pad = self
+            .strokes
+            .iter()
+            .flatten()
+            .all(|[x, y]| *x <= SIGNATURE_WIDTH && *y <= SIGNATURE_HEIGHT);
+        if points < 2 {
+            e.push(FieldError::new("signature", "Please sign in the box."));
+        } else if points > MAX_SIGNATURE_POINTS
+            || self.strokes.len() > MAX_SIGNATURE_STROKES
+            || !in_pad
+        {
+            e.push(FieldError::new(
+                "signature",
+                "That signature is too detailed. Please clear it and sign again.",
+            ));
+        }
+        e
+    }
+}
+
+/// A signature as stored with the order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignatureRecord {
+    pub mode: SignatureMode,
+    pub name: String,
+    pub strokes: Vec<Vec<[u16; 2]>>,
+    /// RFC 3339 UTC.
+    pub signed_at: String,
+    /// The proof that was approved with it.
+    pub proof_id: Option<i64>,
+}
+
+/// One line on the invoice. Prices in euro cents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InvoiceItem {
+    pub description: String,
+    pub quantity: u32,
+    pub unit_price_cents: i64,
+}
+
+pub const MAX_INVOICE_ITEMS: usize = 20;
+pub const MAX_INVOICE_DESCRIPTION_CHARS: usize = 120;
+
+impl InvoiceItem {
+    pub fn total_cents(&self) -> i64 {
+        self.unit_price_cents.saturating_mul(self.quantity as i64)
+    }
+}
+
+/// "20,00 €"
+pub fn fmt_euro(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let c = cents.unsigned_abs();
+    let euros = (c / 100).to_string();
+    let mut grouped = String::new();
+    for (i, ch) in euros.chars().enumerate() {
+        if i > 0 && (euros.len() - i) % 3 == 0 {
+            grouped.push('.');
+        }
+        grouped.push(ch);
+    }
+    format!("{sign}{grouped},{:02} €", c % 100)
+}
+
+/// Parses "20", "20,5", "20.50", "1.234,50" or "20 €" into cents.
+pub fn parse_euro(s: &str) -> Option<i64> {
+    let t: String = s
+        .trim()
+        .trim_end_matches('€')
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if t.is_empty() || t.starts_with('-') {
+        return None;
+    }
+    // The last separator followed by 1-2 digits is the decimal point; others group thousands.
+    let (whole, frac) = match t.rfind([',', '.']) {
+        Some(i) if t.len() - i - 1 <= 2 && t.len() - i - 1 >= 1 => (&t[..i], &t[i + 1..]),
+        Some(i) if t.len() - i - 1 == 3 => (t.as_str(), ""),
+        Some(_) => return None,
+        None => (t.as_str(), ""),
+    };
+    // The decimal mark can't also group thousands ("2,345,6").
+    if !frac.is_empty() && whole.contains(&t[whole.len()..whole.len() + 1]) {
+        return None;
+    }
+    // Thousands groups after the first must be exactly three digits.
+    let groups: Vec<&str> = whole.split([',', '.']).collect();
+    if groups.len() > 1
+        && (groups[0].is_empty() || groups[0].len() > 3 || groups[1..].iter().any(|g| g.len() != 3))
+    {
+        return None;
+    }
+    let whole: String = groups.concat();
+    if whole.is_empty() && frac.is_empty() {
+        return None;
+    }
+    if !whole.chars().all(|c| c.is_ascii_digit()) || !frac.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let w: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let f: i64 = match frac.len() {
+        0 => 0,
+        1 => frac.parse::<i64>().ok()? * 10,
+        _ => frac.parse().ok()?,
+    };
+    w.checked_mul(100)?
+        .checked_add(f)
+        .filter(|v| *v <= 100_000_000)
+}
+
+/// Problems with an admin's invoice lines, as one message each.
+pub fn validate_invoice_items(items: &[InvoiceItem]) -> Vec<String> {
+    let mut e = Vec::new();
+    if items.len() > MAX_INVOICE_ITEMS {
+        e.push(format!("At most {MAX_INVOICE_ITEMS} lines."));
+    }
+    for (i, it) in items.iter().enumerate() {
+        let n = i + 1;
+        let d = it.description.trim();
+        if d.is_empty() {
+            e.push(format!("Line {n}: please describe the item."));
+        } else if d.chars().count() > MAX_INVOICE_DESCRIPTION_CHARS {
+            e.push(format!(
+                "Line {n}: keep the description under {MAX_INVOICE_DESCRIPTION_CHARS} characters."
+            ));
+        }
+        if it.quantity == 0 || it.quantity > 999 {
+            e.push(format!("Line {n}: quantity must be 1 to 999."));
+        }
+        if it.unit_price_cents < 0 || it.unit_price_cents > 10_000_000 {
+            e.push(format!("Line {n}: check the price."));
+        }
+    }
+    e
+}
+
+/// Days that take no new orders (YYYY-MM-DD, sorted).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Availability {
+    pub unavailable: Vec<String>,
 }
 
 /// Longest feedback or studio message, in characters.
@@ -178,6 +386,18 @@ pub struct OrderStatusView {
     pub rush: bool,
     pub proofs: Vec<ProofView>,
     pub messages: Vec<MessageView>,
+    /// When the customer signed the sales agreement (approving a proof), if they have.
+    #[serde(default)]
+    pub signed_at: Option<String>,
+    /// For the sales agreement shown before signing: pick-up or delivery, and the photo
+    /// permission answer.
+    #[serde(default)]
+    pub delivery: Option<Delivery>,
+    #[serde(default)]
+    pub photo_permission: Option<bool>,
+    /// The customer supplies the ball to paint, so the order keeps a 14-day cancellation right.
+    #[serde(default)]
+    pub can_cancel: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,12 +443,34 @@ pub struct AdminOrderDetail {
     pub delivery: Delivery,
     pub payment: Payment,
     pub admin_notes: String,
+    /// None for orders placed before the question was on the form.
+    #[serde(default)]
+    pub photo_permission: Option<bool>,
+    #[serde(default)]
+    pub invoice_items: Vec<InvoiceItem>,
+    /// When the invoice PDF was last emailed, if ever.
+    #[serde(default)]
+    pub invoice_sent_at: Option<String>,
+    #[serde(default)]
+    pub signature: Option<SignatureRecord>,
+    /// Another order already holds this order's date (only while this one isn't confirmed).
+    #[serde(default)]
+    pub date_taken_by: Option<String>,
+    /// Whether the invoice can be emailed: prices set and the seller details configured.
+    #[serde(default)]
+    pub invoice_ready: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminUpdate {
     pub status: Option<OrderStatus>,
     pub admin_notes: Option<String>,
+    #[serde(default)]
+    pub invoice_items: Option<Vec<InvoiceItem>>,
+    /// Confirm the order even though another order already holds its date (or the day is
+    /// blocked). Without it, that answers 409.
+    #[serde(default)]
+    pub allow_double_booking: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +637,83 @@ pub struct AdminInquiryDetail {
 pub struct AdminInquiryUpdate {
     pub status: Option<InquiryStatus>,
     pub admin_notes: Option<String>,
+}
+
+#[cfg(test)]
+mod money_tests {
+    use super::*;
+
+    #[test]
+    fn euro_round_trip() {
+        assert_eq!(fmt_euro(2000), "20,00 €");
+        assert_eq!(fmt_euro(123456), "1.234,56 €");
+        assert_eq!(fmt_euro(5), "0,05 €");
+        for (s, want) in [
+            ("20", Some(2000)),
+            ("20,5", Some(2050)),
+            ("20.50", Some(2050)),
+            ("1.234,50", Some(123450)),
+            ("1,234.50", Some(123450)),
+            ("1.234", Some(123400)),
+            ("20 €", Some(2000)),
+            ("", None),
+            ("-5", None),
+            ("abc", None),
+            ("2,345,6", None),
+        ] {
+            assert_eq!(parse_euro(s), want, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn signature_rules() {
+        let ok = SignatureInput {
+            mode: SignatureMode::Drawn,
+            name: "Sam Lee".into(),
+            strokes: vec![vec![[1, 1], [20, 30]]],
+        };
+        let typed = SignatureInput {
+            mode: SignatureMode::Typed,
+            name: "Sam Lee".into(),
+            strokes: vec![],
+        };
+        assert!(typed.validate().is_empty());
+        assert_eq!(
+            SignatureInput {
+                name: String::new(),
+                ..typed
+            }
+            .validate()
+            .len(),
+            1
+        );
+        assert!(ok.validate().is_empty());
+        let fields = |s: &SignatureInput| -> Vec<String> {
+            s.validate().into_iter().map(|f| f.field).collect()
+        };
+        assert_eq!(
+            fields(&SignatureInput::default()),
+            ["signature_name", "signature"]
+        );
+        let off_pad = SignatureInput {
+            strokes: vec![vec![[1, 1], [SIGNATURE_WIDTH + 1, 3]]],
+            ..ok.clone()
+        };
+        assert_eq!(fields(&off_pad), ["signature"]);
+    }
+
+    #[test]
+    fn invoice_rules() {
+        let ok = InvoiceItem {
+            description: "Small banner".into(),
+            quantity: 1,
+            unit_price_cents: 2000,
+        };
+        assert!(validate_invoice_items(std::slice::from_ref(&ok)).is_empty());
+        assert_eq!(ok.total_cents(), 2000);
+        let bad = InvoiceItem { quantity: 0, ..ok };
+        assert_eq!(validate_invoice_items(&[bad]).len(), 1);
+    }
 }
 
 #[cfg(test)]

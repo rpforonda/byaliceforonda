@@ -22,10 +22,15 @@ pub enum Confirmation {
     Inquiry {
         reference: String,
     },
-    /// A fresh status link, asked for on the status page; goes only to the email on the order.
-    StatusLink {
+    /// Fresh status links (order number, token), asked for on the status page; goes only to the
+    /// email on the orders.
+    StatusLinks {
+        links: Vec<(String, String)>,
+    },
+    /// The invoice and signed sales agreement, as a PDF attachment.
+    Invoice {
         order_number: String,
-        token: String,
+        pdf: Vec<u8>,
     },
 }
 
@@ -56,7 +61,9 @@ impl Confirmation {
     /// Display name shown as the sender.
     pub fn sender_name(&self) -> &'static str {
         match self {
-            Confirmation::Order { .. } | Confirmation::StatusLink { .. } => "Hoksi Haus",
+            Confirmation::Order { .. }
+            | Confirmation::StatusLinks { .. }
+            | Confirmation::Invoice { .. } => "Hoksi Haus",
             Confirmation::Inquiry { .. } => "Catch up with Alice",
         }
     }
@@ -69,8 +76,12 @@ impl Confirmation {
             Confirmation::Inquiry { reference } => {
                 format!("We received your inquiry {reference}")
             }
-            Confirmation::StatusLink { order_number, .. } => {
-                format!("Your link for Hoksi Haus order {order_number}")
+            Confirmation::StatusLinks { links } => match links.as_slice() {
+                [(n, _)] => format!("Your link for Hoksi Haus order {n}"),
+                _ => "Your Hoksi Haus orders".to_string(),
+            },
+            Confirmation::Invoice { order_number, .. } => {
+                format!("Invoice for your Hoksi Haus order {order_number}")
             }
         }
     }
@@ -100,17 +111,39 @@ impl Confirmation {
                 kind = kind.label(),
                 days = crate::handlers::TOKEN_TTL_DAYS,
             ),
-            Confirmation::StatusLink {
-                order_number,
-                token,
-            } => format!(
-                "Here's a new link to your order {order_number}:\n\
-                 {origin}/hoksi-haus/order-status#t={token}\n\n\
-                 It works for {days} days. Any earlier link to this order no longer works.\n\n\
-                 If you didn't ask for this, you can ignore this email; nobody else received \
-                 the link.\n\n\
-                 Hoksi Haus\n",
-                days = crate::handlers::TOKEN_TTL_DAYS,
+            Confirmation::StatusLinks { links } => {
+                let lead = if links.len() == 1 {
+                    format!("Here's a new link to your order {}:\n", links[0].0)
+                } else {
+                    "Here are new links to your open orders:\n".to_string()
+                };
+                let list: String = links
+                    .iter()
+                    .map(|(n, t)| {
+                        if links.len() == 1 {
+                            format!("{origin}/hoksi-haus/order-status#t={t}\n")
+                        } else {
+                            format!("\n{n}:\n{origin}/hoksi-haus/order-status#t={t}\n")
+                        }
+                    })
+                    .collect();
+                format!(
+                    "{lead}{list}\n\
+                     Each link works for {days} days. Earlier links to these orders no longer \
+                     work.\n\n\
+                     If you didn't ask for this, you can ignore this email; nobody else received \
+                     the links.\n\n\
+                     Hoksi Haus\n",
+                    days = crate::handlers::TOKEN_TTL_DAYS,
+                )
+            }
+            Confirmation::Invoice { order_number, .. } => format!(
+                "Thank you for approving your design. Production of order {order_number} is \
+                 starting.\n\n\
+                 Attached is your invoice with the signed sales agreement. The invoice says how \
+                 to pay; please use {order_number} as the payment reference for a bank \
+                 transfer.\n\n\
+                 Hoksi Haus\n"
             ),
             Confirmation::Inquiry { reference } => format!(
                 "Thank you for getting in touch.\n\n\
@@ -132,6 +165,15 @@ struct ResendEmail<'a> {
     text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Attachment>,
+}
+
+#[derive(Serialize)]
+pub struct Attachment {
+    pub filename: String,
+    /// Base64.
+    pub content: String,
 }
 
 /// JSON body for Resend's `POST /emails`. `from_address` is a bare address on the domain
@@ -144,12 +186,33 @@ pub fn resend_body(
     text: String,
     sender_name: &str,
 ) -> String {
+    resend_body_with(
+        from_address,
+        to,
+        reply_to,
+        subject,
+        text,
+        sender_name,
+        vec![],
+    )
+}
+
+pub fn resend_body_with(
+    from_address: &str,
+    to: &str,
+    reply_to: Option<&str>,
+    subject: String,
+    text: String,
+    sender_name: &str,
+    attachments: Vec<Attachment>,
+) -> String {
     let body = ResendEmail {
         from: format!("{sender_name} <{}>", from_address.trim()),
         to: [to],
         subject,
         text,
         reply_to,
+        attachments,
     };
     serde_json::to_string(&body).unwrap_or_default()
 }
@@ -162,13 +225,22 @@ pub fn confirmation_body(
     c: &Confirmation,
     origin: &str,
 ) -> String {
-    resend_body(
+    use base64::Engine as _;
+    let attachments = match c {
+        Confirmation::Invoice { order_number, pdf } => vec![Attachment {
+            filename: format!("Invoice-{order_number}.pdf"),
+            content: base64::engine::general_purpose::STANDARD.encode(pdf),
+        }],
+        _ => vec![],
+    };
+    resend_body_with(
         from_address,
         to,
         reply_to,
         c.subject(),
         c.text(origin),
         c.sender_name(),
+        attachments,
     )
 }
 
@@ -200,6 +272,37 @@ mod tests {
             c.text("https://e")
                 .contains("Your reference is IQ-ABCD2345.")
         );
+    }
+
+    #[test]
+    fn status_links_and_invoice() {
+        let one = Confirmation::StatusLinks {
+            links: vec![("HH-1".into(), "t1".into())],
+        };
+        assert_eq!(one.subject(), "Your link for Hoksi Haus order HH-1");
+        assert!(
+            one.text("https://e")
+                .contains("https://e/hoksi-haus/order-status#t=t1\n")
+        );
+        let two = Confirmation::StatusLinks {
+            links: vec![("HH-1".into(), "t1".into()), ("HH-2".into(), "t2".into())],
+        };
+        let t = two.text("https://e");
+        assert!(t.contains("HH-2:\nhttps://e/hoksi-haus/order-status#t=t2"));
+        let inv = Confirmation::Invoice {
+            order_number: "HH-1".into(),
+            pdf: b"%PDF".to_vec(),
+        };
+        let v: serde_json::Value = serde_json::from_str(&confirmation_body(
+            "a@b.co",
+            "s@e.co",
+            None,
+            &inv,
+            "https://e",
+        ))
+        .unwrap();
+        assert_eq!(v["attachments"][0]["filename"], "Invoice-HH-1.pdf");
+        assert_eq!(v["attachments"][0]["content"], "JVBERg==");
     }
 
     #[test]

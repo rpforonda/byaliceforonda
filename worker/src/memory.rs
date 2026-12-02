@@ -16,6 +16,7 @@ pub struct MemoryState {
     pub messages: Vec<MessageRow>,
     pub inquiries: Vec<InquiryRow>,
     pub rate_limits: HashMap<(String, i64), u32>,
+    pub blocked_days: Vec<String>,
     next_id: i64,
 }
 
@@ -78,6 +79,8 @@ impl Store for MemoryStore {
             id,
             updated_at: order.created_at.clone(),
             order: order.clone(),
+            signed_at: None,
+            invoice_sent_at: None,
         });
         Ok(id)
     }
@@ -129,6 +132,57 @@ impl Store for MemoryStore {
     }
     async fn set_order_pii(&self, id: i64, pii: &OrderPii) -> StoreResult<()> {
         self.with_order(id, |o| o.order.pii = pii.clone())
+    }
+    async fn orders_by_email_hmac(&self, h: &str) -> StoreResult<Vec<OrderRow>> {
+        let mut v = self.list_orders(None).await?;
+        v.retain(|o| o.order.pii.email_hmac == h);
+        Ok(v)
+    }
+    async fn set_invoice(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.with_order(id, |o| {
+            o.order.pii.invoice_enc = enc.into();
+            o.updated_at = now.into();
+        })
+    }
+    async fn set_invoice_sent(&self, id: i64, at: &str) -> StoreResult<()> {
+        self.with_order(id, |o| o.invoice_sent_at = Some(at.into()))
+    }
+    async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
+        let mut v: Vec<(String, String)> = self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .filter(|o| {
+                DATE_HOLDING.contains(&o.order.status) && o.order.needed_by.as_str() >= from
+            })
+            .map(|o| (o.order.needed_by.clone(), o.order.order_number.clone()))
+            .collect();
+        v.sort();
+        Ok(v)
+    }
+    async fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>> {
+        let mut v: Vec<String> = self
+            .state
+            .borrow()
+            .blocked_days
+            .iter()
+            .filter(|d| d.as_str() >= from)
+            .cloned()
+            .collect();
+        v.sort();
+        Ok(v)
+    }
+    async fn block_day(&self, day: &str, _now: &str) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        if !s.blocked_days.iter().any(|d| d == day) {
+            s.blocked_days.push(day.into());
+        }
+        Ok(())
+    }
+    async fn unblock_day(&self, day: &str) -> StoreResult<()> {
+        self.state.borrow_mut().blocked_days.retain(|d| d != day);
+        Ok(())
     }
     async fn insert_token(
         &self,
@@ -226,6 +280,12 @@ impl Store for MemoryStore {
         }
         if let Some(m) = w.message {
             self.insert_message(m).await?;
+        }
+        if let Some(sig) = w.signature_enc {
+            self.with_order(w.order_id, |o| {
+                o.order.pii.signature_enc = sig.into();
+                o.signed_at = Some(w.now.into());
+            })?;
         }
         if let Some((from, to)) = w.status {
             let mut s = self.state.borrow_mut();

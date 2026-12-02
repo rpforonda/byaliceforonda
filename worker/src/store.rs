@@ -34,6 +34,10 @@ pub struct OrderPii {
     pub design_enc: String,
     pub admin_notes_enc: String,
     pub email_hmac: String,
+    /// JSON `Vec<InvoiceItem>`, encrypted; "" when none yet.
+    pub invoice_enc: String,
+    /// JSON `SignatureRecord`, encrypted; "" when not signed.
+    pub signature_enc: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +56,7 @@ pub struct NewOrder {
     pub rush: bool,
     pub delivery: Delivery,
     pub payment: Payment,
+    pub photo_permission: Option<bool>,
     pub pii: OrderPii,
 }
 
@@ -60,7 +65,17 @@ pub struct OrderRow {
     pub id: i64,
     pub updated_at: String,
     pub order: NewOrder,
+    pub signed_at: Option<String>,
+    pub invoice_sent_at: Option<String>,
 }
+
+/// Statuses whose order holds its date: the studio makes at most one order a day.
+pub const DATE_HOLDING: [OrderStatus; 4] = [
+    OrderStatus::Confirmed,
+    OrderStatus::InProgress,
+    OrderStatus::AwaitingFeedback,
+    OrderStatus::Ready,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofMeta {
@@ -121,6 +136,8 @@ pub struct FeedbackWrite<'a> {
     pub proof: Option<(i64, ProofState)>,
     /// (status the order had when read, status to move it to).
     pub status: Option<(OrderStatus, OrderStatus)>,
+    /// The signed agreement (encrypted JSON) that comes with an approval.
+    pub signature_enc: Option<&'a str>,
     pub now: &'a str,
 }
 
@@ -187,6 +204,16 @@ pub trait Store {
         now: &str,
     ) -> StoreResult<()>;
     async fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
+    /// Every order whose email has this keyed hash, newest first.
+    async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
+    async fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
+    async fn set_invoice_sent(&self, order_id: i64, at: &str) -> StoreResult<()>;
+    /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
+    async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
+    /// Days blocked by hand, on or after `from`, sorted.
+    async fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>>;
+    async fn block_day(&self, day: &str, now: &str) -> StoreResult<()>;
+    async fn unblock_day(&self, day: &str) -> StoreResult<()>;
 
     async fn insert_token(
         &self,

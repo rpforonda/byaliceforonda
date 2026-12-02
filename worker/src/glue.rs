@@ -6,6 +6,9 @@
 //! Secrets: TURNSTILE_SECRET_KEY, PII_ENC_KEY, PII_ENC_KEY_ID (optional, default "1"),
 //! PII_ENC_KEY_PREV + PII_ENC_KEY_PREV_ID (only during a rotation), PII_HMAC_KEY,
 //! RESEND_API_KEY, EMAIL_REPLY_TO, NOTIFY_TO (the last three optional).
+//! Invoice seller details (secrets, never in the repo): SELLER_NAME, SELLER_ADDRESS (lines
+//! separated by commas), SELLER_IBAN, and optionally SELLER_PHONE, SELLER_EMAIL, SELLER_BIC,
+//! SELLER_TAX_NOTE.
 
 use crate::access::{JwksCache, JwksSource};
 use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
@@ -134,7 +137,22 @@ fn config(env: &Env) -> Config {
         turnstile_site_key: env_str(env, "TURNSTILE_SITE_KEY").unwrap_or_default(),
         access_aud: env_str(env, "ACCESS_AUD"),
         access_team_domain: env_str(env, "ACCESS_TEAM_DOMAIN"),
+        seller: seller(env),
     }
+}
+
+fn seller(env: &Env) -> Option<crate::invoice::Seller> {
+    let get = |n: &str| env_str(env, n).unwrap_or_default();
+    let s = crate::invoice::Seller {
+        name: get("SELLER_NAME"),
+        address: get("SELLER_ADDRESS"),
+        phone: get("SELLER_PHONE"),
+        email: get("SELLER_EMAIL"),
+        iban: get("SELLER_IBAN"),
+        bic: get("SELLER_BIC"),
+        tax_note: get("SELLER_TAX_NOTE"),
+    };
+    (!s.name.is_empty() && !s.address.is_empty() && !s.iban.is_empty()).then_some(s)
 }
 
 /// Bodies bigger than this aren't read at all (the handlers apply the exact per-route limits).
@@ -396,7 +414,8 @@ impl Mailer for Resend<'_> {
         let what = match &c {
             Confirmation::Order { order_number, .. } => format!("confirmation {order_number}"),
             Confirmation::Inquiry { reference } => format!("confirmation {reference}"),
-            Confirmation::StatusLink { order_number, .. } => format!("status link {order_number}"),
+            Confirmation::StatusLinks { links } => format!("status links ({})", links.len()),
+            Confirmation::Invoice { order_number, .. } => format!("invoice {order_number}"),
         };
         self.send(body, what);
     }
