@@ -23,6 +23,10 @@
 name = "catchupwithalice"
 main = "worker/build/index.js"
 compatibility_date = "2026-11-01"
+# Keep variables set in the dashboard (NOTIFY_TO, NOTIFY_FROM) across deploys. Without this,
+# every deploy replaces the Worker's variables with exactly the [vars] below. Secrets are kept
+# either way. A name in [vars] still overwrites the dashboard value on each deploy.
+keep_vars = true
 
 [build]
 command = "bash scripts/ensure-tools.sh && PATH=\"$HOME/.cargo/bin:$PATH\" bash -c 'bash scripts/build.sh && cd worker && worker-build --release'"
@@ -53,19 +57,19 @@ ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
 # The Access application's "Application Audience (AUD) Tag"
 ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD_TAG"
 # One short email to you per new order, new inquiry or customer feedback: the reference, what
-# happened and a link to /admin. No customer details. "on" to send, anything else to stop.
-# Needs Email Routing on the domain, NOTIFY_TO verified as a destination address there, and
-# NOTIFY_FROM an address on that domain.
+# happened and a link to /admin. No customer details. "on" sends it through Email Routing,
+# which needs Email Routing on the domain, NOTIFY_TO verified as a destination address there,
+# and NOTIFY_FROM (set in the dashboard) an address on that domain. Anything else sends it
+# through Resend instead, when RESEND_API_KEY and NOTIFY_TO are set.
 NOTIFY_EMAIL = "off"
-NOTIFY_FROM = "REPLACE_WITH_orders@catchupwithalice.com"
-NOTIFY_TO = "REPLACE_WITH_YOUR_VERIFIED_ADDRESS"
 
 # Customer confirmation emails (order number and status link; inquiry reference) through
 # Resend, plus the notices above when NOTIFY_EMAIL is "off" and NOTIFY_TO is set. Needs:
 #   - the domain below verified in Resend (its DNS records added in Cloudflare DNS),
 #   - secret RESEND_API_KEY (a Resend API key with "Sending access"),
 #   - secret EMAIL_REPLY_TO: where customers' replies go (kept out of this public file),
-#   - secret NOTIFY_TO: where the short notices go (optional).
+#   - NOTIFY_TO: where the short notices go (optional; set in the dashboard, as a secret
+#     preferably, never here).
 # Without RESEND_API_KEY no confirmation emails are sent; the confirmation screen still shows
 # the same details.
 EMAIL_FROM = "hello@mail.catchupwithalice.com"

@@ -149,8 +149,9 @@ Nothing here touches the live site or DNS until step 8.
 7. **Email Routing** (optional notices; the domain's DNS is already on Cloudflare, so this can
    be done before the cutover). Email → Email Routing on `catchupwithalice.com`. Enabling it changes the domain's
    MX records, so check first whether the domain already receives mail somewhere else. Add and
-   verify your address as a destination, uncomment the `[[send_email]]` binding in `wrangler.toml`, then set `NOTIFY_FROM` (an address on the domain),
-   `NOTIFY_TO` (the verified address) and `NOTIFY_EMAIL = "on"`. Redeploy.
+   verify your address as a destination, uncomment the `[[send_email]]` binding in `wrangler.toml`, set `NOTIFY_FROM` (an address on the domain)
+   and `NOTIFY_TO` (the verified address) in the Worker's dashboard settings, and set
+   `NOTIFY_EMAIL = "on"` in `wrangler.toml`. Redeploy.
 7a. **Resend** (customer confirmations; free plan: 3,000 emails a month, 100 a day). Create a
    Resend account, add the domain `mail.catchupwithalice.com` (the `EMAIL_FROM` domain in
    `wrangler.toml`), and add the DNS records Resend lists in Cloudflare DNS for
@@ -185,7 +186,8 @@ Don't rotate `PII_HMAC_KEY`: email lookups for existing orders would stop matchi
 | `PII_ENC_KEY_PREV`, `PII_ENC_KEY_PREV_ID` | secret | Only during a key rotation |
 | `PII_HMAC_KEY` | secret | Email lookup and IP hashing |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | vars | Access JWT verification |
-| `NOTIFY_EMAIL`, `NOTIFY_FROM`, `NOTIFY_TO` | vars | Owner notices (`on` / `off`) |
+| `NOTIFY_EMAIL` | `wrangler.toml` vars | Owner notices through Email Routing (`on`) or Resend (anything else) |
+| `NOTIFY_FROM`, `NOTIFY_TO` | dashboard (secret preferred) | Owner notices: sender (Email Routing only) and recipient; kept across deploys by `keep_vars` |
 | `EMAIL_FROM` | vars | Sender for Resend emails, on the domain verified there |
 | `RESEND_API_KEY`, `EMAIL_REPLY_TO` | secret | Customer confirmation emails; reply address |
 | `MAX_3D_PRINT_COLORS`, `MAX_PROOF_BYTES`, `RUSH_DAYS`, ... | `orders/src/lib.rs` | Shared limits |
