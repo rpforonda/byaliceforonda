@@ -1016,12 +1016,13 @@ async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
             }
         }
     }
-    let mut v = serde_json::to_value(RotateReport {
-        orders: orders_n,
-        messages: messages_n,
-    })
-    .unwrap_or_default();
-    v["inquiries"] = inquiries_n.into();
-    v["done"] = (budget > 0).into();
-    Ok(json(200, &v))
+    Ok(json(
+        200,
+        &RotateReport {
+            orders: orders_n,
+            messages: messages_n,
+            inquiries: inquiries_n,
+            done: budget > 0,
+        },
+    ))
 }

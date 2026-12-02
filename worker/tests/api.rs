@@ -841,10 +841,11 @@ async fn key_rotation_reencrypts_everything() {
         rep,
         RotateReport {
             orders: 1,
-            messages: 1
+            messages: 1,
+            inquiries: 1,
+            done: true,
         }
     );
-    assert_eq!(r.json_value()["inquiries"], 1);
     let again: RotateReport = serde_json::from_slice(
         &env.admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
             .await
@@ -855,7 +856,9 @@ async fn key_rotation_reencrypts_everything() {
         again,
         RotateReport {
             orders: 0,
-            messages: 0
+            messages: 0,
+            inquiries: 0,
+            done: true,
         }
     );
 

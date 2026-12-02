@@ -229,10 +229,14 @@ pub struct AdminMessage {
     pub body: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RotateReport {
     pub orders: u32,
     pub messages: u32,
+    pub inquiries: u32,
+    /// False while rows under the previous key remain: call again.
+    pub done: bool,
 }
 
 // ---- Collaboration inquiries -------------------------------------------------------------

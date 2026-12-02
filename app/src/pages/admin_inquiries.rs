@@ -327,17 +327,9 @@ fn InquiryStatusForm(d: DetailCtx) -> impl IntoView {
 
 // ---------- key rotation ----------
 
-/// What one `POST /api/admin/rotate-keys` call rewrote. The Worker adds `inquiries` and `done`
-/// to [`orders::api::RotateReport`]'s fields.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
-#[serde(default)]
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
-struct RotateBatch {
-    orders: u32,
-    messages: u32,
-    inquiries: u32,
-    done: bool,
-}
+/// What one `POST /api/admin/rotate-keys` call rewrote.
+#[cfg_attr(not(feature = "hydrate"), allow(unused_imports))]
+use orders::api::RotateReport as RotateBatch;
 
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
