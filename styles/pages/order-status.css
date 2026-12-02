@@ -199,4 +199,269 @@
     padding-top: 0;
     white-space: nowrap;
   }
+
+  .order-button-outline.compact {
+    padding: 0.125rem 0.75rem;
+  }
+
+  /* ---- sales agreement and signature ---- */
+  .agreement-scroll {
+    max-height: 22rem;
+    overflow-y: auto;
+    border: 2px solid rgba(60, 31, 8, 0.35);
+    border-radius: 0.75rem;
+    background-color: #fff;
+    padding: 0.75rem 1rem;
+  }
+
+  .agreement-scroll:focus-visible {
+    outline: 2px solid #d2234c;
+    outline-offset: 2px;
+  }
+
+  .agreement-text {
+    font-size: 0.875rem;
+  }
+
+  .agreement-text h3 {
+    font-size: 1.125rem;
+    font-weight: 900;
+  }
+
+  .agreement-text h4 {
+    margin-top: 0.75rem;
+    font-weight: 800;
+  }
+
+  .agreement-text p {
+    margin-top: 0.25rem;
+  }
+
+  .agreement-list {
+    margin-top: 0.25rem;
+    list-style: disc;
+    padding-left: 1.25rem;
+  }
+
+  .agreement-checks {
+    margin-top: 0.25rem;
+  }
+
+  .signature-box {
+    border: 2px solid rgba(60, 31, 8, 0.35);
+    border-radius: 0.75rem;
+    background-color: #fff;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .signature-pad {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 3 / 1;
+    touch-action: none;
+    cursor: crosshair;
+    color: #1d1d6b;
+  }
+
+  .signature-baseline {
+    stroke: rgba(60, 31, 8, 0.35);
+    stroke-width: 2;
+    stroke-dasharray: 6 6;
+  }
+
+  .signature-line-label {
+    font-size: 0.75rem;
+  }
+
+  .signature-typed {
+    min-height: 4.5rem;
+    font-size: 2rem;
+    color: #1d1d6b;
+    overflow-wrap: anywhere;
+  }
+
+  .signature-shown {
+    display: block;
+    width: 100%;
+    max-width: 24rem;
+    height: auto;
+    color: #1d1d6b;
+  }
+
+  /* ---- the order form's day picker ---- */
+  .day-picker {
+    margin-top: 0.375rem;
+    max-width: 22rem;
+    border: 2px solid rgba(60, 31, 8, 0.55);
+    border-radius: 0.75rem;
+    background-color: #fff;
+    padding: 0.5rem;
+  }
+
+  .day-picker[aria-invalid="true"] {
+    border-color: #b42318;
+  }
+
+  .day-picker-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .day-picker-nav {
+    width: 2.25rem;
+    height: 2.25rem;
+    border-radius: 9999px;
+    font-size: 1.25rem;
+    font-weight: 800;
+  }
+
+  .day-picker-nav:hover:not(:disabled) {
+    background-color: #f3e3c3;
+  }
+
+  .day-picker-nav:disabled {
+    opacity: 0.3;
+  }
+
+  .day-picker-grid {
+    width: 100%;
+    table-layout: fixed;
+    text-align: center;
+  }
+
+  .day-picker-grid th {
+    padding: 0.25rem 0;
+    font-size: 0.75rem;
+  }
+
+  .day-picker-day {
+    width: 100%;
+    min-height: 2.5rem;
+    border-radius: 0.5rem;
+    font-weight: 700;
+  }
+
+  .day-picker-day:hover:not(:disabled) {
+    background-color: #f3e3c3;
+  }
+
+  .day-picker-day:focus-visible {
+    outline: 2px solid #d2234c;
+    outline-offset: 1px;
+  }
+
+  .day-picker-day:disabled {
+    cursor: not-allowed;
+    font-weight: 400;
+    color: rgba(60, 31, 8, 0.4);
+  }
+
+  .day-picker-day.booked:disabled {
+    background-color: #eee6d8;
+    text-decoration: line-through;
+  }
+
+  .day-picker-day.selected {
+    background-color: #3c1f08;
+    color: #fff6e3;
+  }
+
+  .hoksi-notice {
+    border: 2px solid rgba(60, 31, 8, 0.35);
+    border-radius: 0.75rem;
+    background-color: #fff6e3;
+    padding: 0.625rem 0.875rem;
+  }
+
+  /* ---- admin calendar ---- */
+  .admin-calendar {
+    width: 100%;
+    min-width: 36rem;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 0.75rem;
+  }
+
+  .admin-calendar th {
+    padding: 0.25rem;
+    text-align: left;
+  }
+
+  .admin-calendar td {
+    height: 5rem;
+    vertical-align: top;
+    border: 1px solid rgba(60, 31, 8, 0.2);
+    padding: 0.25rem;
+    background-color: #fff;
+  }
+
+  .admin-calendar td.empty {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  .admin-calendar td.past {
+    background-color: #f5efe4;
+    color: rgba(60, 31, 8, 0.6);
+  }
+
+  .admin-calendar td.held {
+    background-color: #f6e2bb;
+  }
+
+  .admin-calendar td.blocked {
+    background-color: #eee6d8;
+    background-image: repeating-linear-gradient(
+      45deg,
+      transparent 0 6px,
+      rgba(60, 31, 8, 0.08) 6px 8px
+    );
+  }
+
+  .admin-calendar-day {
+    display: block;
+    font-weight: 800;
+  }
+
+  .admin-calendar-order {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .admin-calendar-note {
+    display: block;
+    font-style: italic;
+  }
+
+  .admin-calendar-toggle {
+    margin-top: 0.125rem;
+    font-size: 0.6875rem;
+    text-decoration: underline;
+    opacity: 0.75;
+  }
+
+  .admin-calendar-toggle:hover {
+    opacity: 1;
+  }
+
+  .admin-invoice th {
+    padding: 0 0.25rem 0.25rem;
+    text-align: left;
+    font-size: 0.75rem;
+  }
+
+  .admin-invoice td {
+    padding: 0.125rem 0.25rem;
+  }
+
+  .admin-invoice .order-input {
+    padding: 0.25rem 0.5rem;
+  }
 }

@@ -115,7 +115,8 @@ pub fn Page() -> impl IntoView {
                          you need it, the occasion, your design ideas, whether you need it within a week, and \
                          how you'd like to receive it and pay. Depending on what you order, also the banner \
                          size, the kind of ball and whether Hoksi Haus should buy it, or the 3D print's colours \
-                         and size."
+                         and size. You also say whether Hoksi Haus may photograph your order and share the \
+                         photos on social media."
                     </li>
                     <li>
                         <strong>"Why:"</strong>
@@ -128,9 +129,16 @@ pub fn Page() -> impl IntoView {
                          stored encrypted, like the rest of your order."
                     </li>
                     <li>
+                        <strong>"Signing and invoice:"</strong>
+                        " when you approve a proof, you sign the sales agreement by drawing or typing your \
+                         signature. Your signature, the name you type and the time are stored encrypted with \
+                         the order. They're printed on the signed agreement that comes with your invoice, a PDF \
+                         emailed to you through Resend with the prices Hoksi Haus set."
+                    </li>
+                    <li>
                         <strong>"Your status link:"</strong>
-                        " it works for " {orders::TOKEN_TTL_DAYS} " days. If you ask for a new one, it's \
-                         emailed to the address on the order and the old one stops working."
+                        " it works for " {orders::TOKEN_TTL_DAYS} " days. If you ask for new links, they're \
+                         emailed to the address on the order and the old ones stop working."
                     </li>
                     <li>
                         <strong>"How long it's kept:"</strong>

@@ -6,14 +6,20 @@
 //! nothing else. Never linked from the nav; `noindex`, so the sitemap leaves it out.
 //! The prerendered page shows "Loading orders…"; everything else happens after hydration.
 
+use crate::components::calendar::{
+    WEEKDAYS, day_label, month_of, month_title, month_weeks, shift_month,
+};
 use crate::components::proof_image::ProofImage;
+use crate::components::signature::SignatureShown;
 use crate::pages::admin_inquiries::{InquiriesPanel, KeyRotation};
 use crate::pages::order_status::{
     MessageList, fmt_date, fmt_date_time, order_rows, proof_state_class,
 };
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
-use orders::api::{AdminOrderDetail, AdminOrderSummary, OrderStatus, ProofState};
+use orders::api::{
+    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, ProofState, fmt_euro, parse_euro,
+};
 use orders::form::OrderKind;
 
 pub fn meta() -> PageMeta {
@@ -213,7 +219,8 @@ fn TabSwitch(ctx: Ctx) -> impl IntoView {
 #[component]
 fn OrderList(ctx: Ctx) -> impl IntoView {
     view! {
-        <div class="flex flex-wrap items-end justify-between gap-3">
+        <AdminCalendar ctx=ctx />
+        <div class="mt-6 flex flex-wrap items-end justify-between gap-3">
             <div>
                 <label for="status-filter" class="block text-sm font-bold">"Show"</label>
                 <select
@@ -376,7 +383,9 @@ fn Detail(ctx: Ctx, number: String) -> impl IntoView {
                 <div class="mt-4">
                     <Info d=d />
                 </div>
+                <Agreement d=d />
                 <Proofs d=d />
+                <Invoice d=d />
                 <Messages d=d />
                 <div class="mt-4">
                     <StatusForm d=d status_sel=status_sel notes=notes />
@@ -396,7 +405,7 @@ fn Manage(d: DetailCtx) -> impl IntoView {
         #[cfg(feature = "hydrate")]
         if confirm(
             "Stop every status link for this order? The customer can still get a new one by \
-             entering their order number and email on the order status page.",
+             entering their email on the order status page.",
         ) {
             net::revoke(d, message);
         }
@@ -468,6 +477,16 @@ fn Info(d: DetailCtx) -> impl IntoView {
             }
             rows.push(("Delivery", o.delivery.label().to_string()));
             rows.push(("Payment", o.payment.label().to_string()));
+            rows.push((
+                "Photos for social media",
+                match o.photo_permission {
+                    Some(true) => "Yes",
+                    Some(false) => "No",
+                    None => "Not asked",
+                }
+                .to_string(),
+            ));
+            let taken = o.date_taken_by.clone();
             let email = o.email.clone();
             let contact = [
                 format!("Order {} ({})", v.order_number, kind_short(v.kind)),
@@ -482,6 +501,14 @@ fn Info(d: DetailCtx) -> impl IntoView {
             .join("\n");
             view! {
                 <div class="hoksi-card p-4 md:p-5">
+                    {taken.map(|t| {
+                        let msg = if t == "blocked" {
+                            "This date is blocked in the calendar.".to_string()
+                        } else {
+                            format!("Order {t} already holds this date.")
+                        };
+                        view! { <p class="order-error mb-3" role="note">{msg}</p> }
+                    })}
                     <h3 class="text-lg font-black lowercase">"details"</h3>
                     <dl class="mt-2 text-sm">
                         {rows
@@ -528,6 +555,7 @@ fn StatusForm(
         let update = orders::api::AdminUpdate {
             status: Some(status),
             admin_notes: Some(notes.get_untracked()),
+            ..Default::default()
         };
         #[cfg(feature = "hydrate")]
         net::patch(d, update, status_sel, notes, message);
@@ -775,6 +803,426 @@ fn Messages(d: DetailCtx) -> impl IntoView {
     }
 }
 
+// ---------- calendar ----------
+
+/// Statuses that reserve the order's date (as the Worker counts them).
+fn holds_date(s: OrderStatus) -> bool {
+    matches!(
+        s,
+        OrderStatus::Confirmed
+            | OrderStatus::InProgress
+            | OrderStatus::AwaitingFeedback
+            | OrderStatus::Ready
+    )
+}
+
+/// A month of orders by needed-by date, with days blocked by hand.
+#[component]
+fn AdminCalendar(ctx: Ctx) -> impl IntoView {
+    let orders = RwSignal::new(Vec::<AdminOrderSummary>::new());
+    let blocked = RwSignal::new(Vec::<String>::new());
+    let today = RwSignal::new(String::new());
+    let month = RwSignal::new(None::<(i32, u32)>);
+    let message = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        ctx.reload.track();
+        today.set(crate::components::calendar::local_today());
+        net::load_calendar(ctx, orders, blocked, message);
+    });
+
+    let shown = move || month.get().or_else(|| month_of(&today.get()));
+    let toggle = move |day: String, block: bool| {
+        #[cfg(feature = "hydrate")]
+        net::block_day(ctx, day, block, blocked, busy, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (day, block, busy);
+    };
+
+    view! {
+        <section class="hoksi-card p-3 md:p-4" aria-labelledby="admin-calendar-heading">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 id="admin-calendar-heading" class="text-lg font-black lowercase">"calendar"</h2>
+                <div class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        class="order-button-outline compact"
+                        aria-label="Previous month"
+                        on:click=move |_| { if let Some(m) = shown() { month.set(Some(shift_month(m, -1))) } }
+                    >
+                        "‹"
+                    </button>
+                    <p class="min-w-36 text-center font-bold" aria-live="polite">
+                        {move || shown().map(month_title).unwrap_or_default()}
+                    </p>
+                    <button
+                        type="button"
+                        class="order-button-outline compact"
+                        aria-label="Next month"
+                        on:click=move |_| { if let Some(m) = shown() { month.set(Some(shift_month(m, 1))) } }
+                    >
+                        "›"
+                    </button>
+                </div>
+            </div>
+            <p class="mt-1 text-xs">
+                "One order per day. Bold orders hold their day (confirmed or later); others are requests. Block a day when Alice is busy."
+            </p>
+            {move || shown().map(|(y, m)| {
+                let t = today.get();
+                let all = orders.get();
+                let off = blocked.get();
+                view! {
+                    <div class="mt-3 overflow-x-auto">
+                        <table class="admin-calendar">
+                            <caption class="sr-only">{format!("Orders in {}", month_title((y, m)))}</caption>
+                            <thead>
+                                <tr>{WEEKDAYS.iter().map(|d| view! { <th scope="col">{*d}</th> }).collect_view()}</tr>
+                            </thead>
+                            <tbody>
+                                {month_weeks(y, m)
+                                    .into_iter()
+                                    .map(|week| view! {
+                                        <tr>
+                                            {week
+                                                .into_iter()
+                                                .map(|cell| match cell {
+                                                    None => view! { <td class="empty"></td> }.into_any(),
+                                                    Some(day) => {
+                                                        let on_day: Vec<AdminOrderSummary> = all
+                                                            .iter()
+                                                            .filter(|o| o.needed_by == day && o.status != OrderStatus::Cancelled)
+                                                            .cloned()
+                                                            .collect();
+                                                        let is_blocked = off.contains(&day);
+                                                        let past = day.as_str() < t.as_str();
+                                                        let held = on_day.iter().any(|o| holds_date(o.status));
+                                                        let n = day[8..].trim_start_matches('0').to_string();
+                                                        let label = day_label(&day);
+                                                        let d2 = day.clone();
+                                                        view! {
+                                                            <td
+                                                                class:past=past
+                                                                class:blocked=is_blocked
+                                                                class:held=held
+                                                                aria-label=label
+                                                            >
+                                                                <span class="admin-calendar-day">{n}</span>
+                                                                {on_day
+                                                                    .into_iter()
+                                                                    .map(|o| {
+                                                                        let number = o.order_number.clone();
+                                                                        let strong = holds_date(o.status);
+                                                                        view! {
+                                                                            <button
+                                                                                type="button"
+                                                                                class="admin-calendar-order"
+                                                                                class:font-black=strong
+                                                                                title=format!("{} · {} · {}", o.order_number, o.name, status_name(o.status))
+                                                                                on:click=move |_| ctx.selected.set(Some(number.clone()))
+                                                                            >
+                                                                                {o.name.split_whitespace().next().unwrap_or("").to_string()}
+                                                                                <span class="sr-only">{format!(" {} ({})", o.order_number, status_name(o.status))}</span>
+                                                                            </button>
+                                                                        }
+                                                                    })
+                                                                    .collect_view()}
+                                                                {is_blocked.then(|| view! { <span class="admin-calendar-note">"blocked"</span> })}
+                                                                {(!past).then(|| view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        class="admin-calendar-toggle"
+                                                                        prop:disabled=move || busy.get()
+                                                                        aria-label=format!("{} {}", if is_blocked { "Unblock" } else { "Block" }, day_label(&d2))
+                                                                        on:click={
+                                                                            let d3 = d2.clone();
+                                                                            move |_| toggle(d3.clone(), !is_blocked)
+                                                                        }
+                                                                    >
+                                                                        {if is_blocked { "unblock" } else { "block" }}
+                                                                    </button>
+                                                                })}
+                                                            </td>
+                                                        }
+                                                        .into_any()
+                                                    }
+                                                })
+                                                .collect_view()}
+                                        </tr>
+                                    })
+                                    .collect_view()}
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            })}
+            <p class="mt-2 text-sm font-semibold" role="status" aria-live="polite">{move || message.get()}</p>
+        </section>
+    }
+}
+
+// ---------- agreement and invoice ----------
+
+/// The signed sales agreement: who signed, when, and how.
+#[component]
+fn Agreement(d: DetailCtx) -> impl IntoView {
+    move || {
+        d.detail.get().map(|o| {
+            let body = match o.signature.clone() {
+                Some(sig) => view! {
+                    <p class="mt-1 text-sm">
+                        {format!(
+                            "Signed by {} on {} ({}), approving {}.",
+                            sig.name,
+                            fmt_date_time(&sig.signed_at),
+                            match sig.mode {
+                                orders::api::SignatureMode::Drawn => "drawn",
+                                orders::api::SignatureMode::Typed => "typed",
+                            },
+                            sig.proof_id
+                                .map(|id| crate::pages::order_status::proof_name(&o.view.proofs, id))
+                                .unwrap_or_else(|| "a proof".into()),
+                        )}
+                    </p>
+                    <div class="signature-box mt-2">
+                        <SignatureShown sig=sig />
+                    </div>
+                }
+                .into_any(),
+                None => view! {
+                    <p class="mt-1 text-sm">
+                        "Not signed yet. The customer signs when they approve a proof."
+                    </p>
+                }
+                .into_any(),
+            };
+            view! {
+                <section class="hoksi-card mt-4 p-4 md:p-5">
+                    <h3 class="text-lg font-black lowercase">"sales agreement"</h3>
+                    {body}
+                    <p class="mt-2 text-sm">
+                        {if o.view.can_cancel {
+                            "Customer's own ball: they may cancel within 14 days of signing."
+                        } else {
+                            "No right of withdrawal (made to order)."
+                        }}
+                    </p>
+                </section>
+            }
+        })
+    }
+}
+
+/// One editable invoice line: description, quantity, unit price (as typed).
+#[derive(Clone, Default)]
+struct Line {
+    description: RwSignal<String>,
+    quantity: RwSignal<String>,
+    price: RwSignal<String>,
+}
+
+impl Line {
+    fn from(item: &InvoiceItem) -> Self {
+        Line {
+            description: RwSignal::new(item.description.clone()),
+            quantity: RwSignal::new(item.quantity.to_string()),
+            price: RwSignal::new(
+                fmt_euro(item.unit_price_cents)
+                    .trim_end_matches(" €")
+                    .to_string(),
+            ),
+        }
+    }
+    fn blank() -> Self {
+        Line {
+            description: RwSignal::new(String::new()),
+            quantity: RwSignal::new("1".into()),
+            price: RwSignal::new(String::new()),
+        }
+    }
+    /// Blank lines are skipped; anything else must parse.
+    fn item(&self) -> Result<Option<InvoiceItem>, String> {
+        let description = self.description.get_untracked().trim().to_string();
+        let price = self.price.get_untracked();
+        if description.is_empty() && price.trim().is_empty() {
+            return Ok(None);
+        }
+        let quantity = self
+            .quantity
+            .get_untracked()
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| format!("Check the quantity of \"{description}\"."))?;
+        let unit_price_cents =
+            parse_euro(&price).ok_or_else(|| format!("Check the price of \"{description}\"."))?;
+        Ok(Some(InvoiceItem {
+            description,
+            quantity,
+            unit_price_cents,
+        }))
+    }
+}
+
+#[component]
+fn Invoice(d: DetailCtx) -> impl IntoView {
+    let start = d
+        .detail
+        .with_untracked(|o| o.as_ref().map(|o| o.invoice_items.clone()))
+        .unwrap_or_default();
+    let lines = RwSignal::new(if start.is_empty() {
+        vec![Line::blank()]
+    } else {
+        start.iter().map(Line::from).collect()
+    });
+    let message = RwSignal::new(String::new());
+
+    let collect = move || -> Result<Vec<InvoiceItem>, String> {
+        let mut items = Vec::new();
+        for l in lines.get_untracked() {
+            if let Some(i) = l.item()? {
+                items.push(i);
+            }
+        }
+        let problems = orders::api::validate_invoice_items(&items);
+        if !problems.is_empty() {
+            return Err(problems.join(" "));
+        }
+        Ok(items)
+    };
+    let total = move || {
+        let cents: i64 = lines
+            .get()
+            .iter()
+            .filter_map(|l| {
+                let q = l.quantity.get().trim().parse::<i64>().ok()?;
+                Some(q * parse_euro(&l.price.get())?)
+            })
+            .sum();
+        fmt_euro(cents)
+    };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        match collect() {
+            Err(e) => message.set(e),
+            Ok(items) => {
+                #[cfg(feature = "hydrate")]
+                net::save_prices(d, items, message);
+                #[cfg(not(feature = "hydrate"))]
+                let _ = items;
+            }
+        }
+    };
+    let send = move |_| {
+        #[cfg(feature = "hydrate")]
+        if confirm("Email the invoice PDF to the customer now?") {
+            net::send_invoice(d, message);
+        }
+    };
+
+    view! {
+        <form class="hoksi-card mt-4 p-4 md:p-5" on:submit=save>
+            <h3 class="text-lg font-black lowercase">"invoice"</h3>
+            <p class="mt-1 text-xs">
+                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically once they approve a proof and prices are saved. Prices like 35 or 12,50."
+            </p>
+            <table class="admin-invoice mt-3 w-full text-sm">
+                <thead>
+                    <tr>
+                        <th scope="col">"Item"</th>
+                        <th scope="col" class="w-16">"Qty"</th>
+                        <th scope="col" class="w-28">"Unit price €"</th>
+                        <th scope="col" class="w-10"><span class="sr-only">"Remove"</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {move || lines
+                        .get()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, l)| view! {
+                            <tr>
+                                <td>
+                                    <input
+                                        type="text"
+                                        class="order-input"
+                                        aria-label=format!("Item {}", i + 1)
+                                        maxlength=orders::api::MAX_INVOICE_DESCRIPTION_CHARS.to_string()
+                                        prop:value=move || l.description.get()
+                                        on:input=move |ev| l.description.set(event_target_value(&ev))
+                                    />
+                                </td>
+                                <td>
+                                    <input
+                                        type="text"
+                                        inputmode="numeric"
+                                        class="order-input"
+                                        aria-label=format!("Quantity, item {}", i + 1)
+                                        prop:value=move || l.quantity.get()
+                                        on:input=move |ev| l.quantity.set(event_target_value(&ev))
+                                    />
+                                </td>
+                                <td>
+                                    <input
+                                        type="text"
+                                        inputmode="decimal"
+                                        class="order-input"
+                                        aria-label=format!("Unit price, item {}", i + 1)
+                                        prop:value=move || l.price.get()
+                                        on:input=move |ev| l.price.set(event_target_value(&ev))
+                                    />
+                                </td>
+                                <td>
+                                    <button
+                                        type="button"
+                                        class="order-button-outline compact"
+                                        aria-label=format!("Remove item {}", i + 1)
+                                        on:click=move |_| lines.update(|v| { v.remove(i); })
+                                    >
+                                        "×"
+                                    </button>
+                                </td>
+                            </tr>
+                        })
+                        .collect_view()}
+                </tbody>
+            </table>
+            <div class="mt-2 flex flex-wrap items-center justify-between gap-3">
+                <button
+                    type="button"
+                    class="order-button-outline compact"
+                    prop:disabled=move || lines.with(|v| v.len() >= orders::api::MAX_INVOICE_ITEMS)
+                    on:click=move |_| lines.update(|v| v.push(Line::blank()))
+                >
+                    "+ add line"
+                </button>
+                <p class="font-bold">"Total " {total}</p>
+            </div>
+            <div class="mt-3 flex flex-wrap gap-3">
+                <button type="submit" class="hoksi-button compact" prop:disabled=move || d.busy.get()>
+                    "save prices"
+                </button>
+                <button
+                    type="button"
+                    class="order-button-outline"
+                    prop:disabled=move || d.busy.get()
+                    on:click=send
+                >
+                    "send invoice now"
+                </button>
+            </div>
+            <p class="mt-2 text-sm">
+                {move || d.detail.with(|o| match o.as_ref().and_then(|o| o.invoice_sent_at.clone()) {
+                    Some(at) => format!("Last emailed {}.", fmt_date_time(&at)),
+                    None => "Not emailed yet.".to_string(),
+                })}
+            </p>
+            <p class="mt-1 text-sm font-semibold" role="status" aria-live="polite">{move || message.get()}</p>
+        </form>
+    }
+}
+
 // ---------- browser only ----------
 
 /// Shrinks a photo in the browser: longest side ≤ [`orders::PROOF_MAX_DIMENSION`], JPEG, quality
@@ -893,7 +1341,9 @@ pub(crate) mod net {
     use gloo_net::http::{Request, Response};
     use leptos::prelude::*;
     use leptos::task::spawn_local;
-    use orders::api::{AdminMessage, AdminOrderDetail, AdminOrderSummary, AdminUpdate, ApiError};
+    use orders::api::{
+        AdminMessage, AdminOrderDetail, AdminOrderSummary, AdminUpdate, ApiError, InvoiceItem,
+    };
 
     const GENERIC: &str = "Something went wrong. Please try again.";
     const NETWORK: &str = "Couldn't reach the server. Check the connection and try again.";
@@ -901,6 +1351,8 @@ pub(crate) mod net {
     pub(crate) enum Fail {
         Denied,
         Message(String),
+        /// 409: the Worker's message (e.g. the day is taken: confirm anyway?).
+        Conflict(String),
     }
 
     pub(crate) fn encode(s: &str) -> String {
@@ -926,6 +1378,7 @@ pub(crate) mod net {
             .map_err(|_| Fail::Message(NETWORK.into()))?;
         match r.status() {
             401 | 403 => Err(Fail::Denied),
+            409 => Err(Fail::Conflict(error_text(&r).await)),
             413 => Err(Fail::Message(format!(
                 "That image is still too big (the limit is {}). Try a smaller or cropped photo.",
                 super::fmt_bytes(orders::MAX_PROOF_BYTES)
@@ -950,7 +1403,7 @@ pub(crate) mod net {
                 ctx.notice.set(DENIED.into());
                 None
             }
-            Fail::Message(m) => Some(m),
+            Fail::Message(m) | Fail::Conflict(m) => Some(m),
         }
     }
 
@@ -1037,6 +1490,8 @@ pub(crate) mod net {
         });
     }
 
+    /// Saves the status and notes. When the day is taken or blocked, asks whether to confirm
+    /// anyway and, on yes, saves again with `allow_double_booking`.
     pub(super) fn patch(
         d: DetailCtx,
         body: AdminUpdate,
@@ -1044,15 +1499,130 @@ pub(crate) mod net {
         notes: RwSignal<String>,
         message: RwSignal<String>,
     ) {
-        let request = Request::patch(&order_url(d, "")).json(&body);
+        if d.busy.get_untracked() {
+            return;
+        }
+        d.busy.set(true);
+        message.set("Saving…".into());
+        spawn_local(async move {
+            let mut body = body;
+            loop {
+                let result =
+                    run::<AdminOrderDetail>(Request::patch(&order_url(d, "")).json(&body)).await;
+                match result {
+                    Ok(detail) => {
+                        set_form(&detail, status_sel, notes);
+                        d.detail.try_set(Some(detail));
+                        message.try_set("Saved.".into());
+                    }
+                    Err(Fail::Conflict(m)) if !body.allow_double_booking && super::confirm(&m) => {
+                        body.allow_double_booking = true;
+                        continue;
+                    }
+                    Err(Fail::Conflict(_)) => {
+                        message.try_set("Not saved.".into());
+                    }
+                    Err(f) => {
+                        let m = handle(d.page, f);
+                        message.try_set(m.unwrap_or_default());
+                    }
+                }
+                break;
+            }
+            d.busy.try_set(false);
+        });
+    }
+
+    pub(super) fn save_prices(d: DetailCtx, items: Vec<InvoiceItem>, message: RwSignal<String>) {
+        let request = Request::patch(&order_url(d, "")).json(&AdminUpdate {
+            invoice_items: Some(items),
+            ..Default::default()
+        });
         update(
             d,
             request,
             message,
             "Saving…",
-            "Saved.".into(),
-            move |detail| set_form(detail, status_sel, notes),
+            "Prices saved.".into(),
+            |_| {},
         );
+    }
+
+    pub(super) fn send_invoice(d: DetailCtx, message: RwSignal<String>) {
+        let request = Request::post(&order_url(d, "/invoice")).build();
+        update(
+            d,
+            request,
+            message,
+            "Sending…",
+            "Invoice emailed.".into(),
+            |_| {},
+        );
+    }
+
+    pub(super) fn load_calendar(
+        ctx: Ctx,
+        orders: RwSignal<Vec<AdminOrderSummary>>,
+        blocked: RwSignal<Vec<String>>,
+        message: RwSignal<String>,
+    ) {
+        spawn_local(async move {
+            match run::<Vec<AdminOrderSummary>>(get("/api/admin/orders")).await {
+                Ok(list) => {
+                    orders.try_set(list);
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                    return;
+                }
+            }
+            match run::<Vec<String>>(get("/api/admin/blocked-days")).await {
+                Ok(days) => {
+                    blocked.try_set(days);
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                }
+            }
+        });
+    }
+
+    pub(super) fn block_day(
+        ctx: Ctx,
+        day: String,
+        block: bool,
+        blocked: RwSignal<Vec<String>>,
+        busy: RwSignal<bool>,
+        message: RwSignal<String>,
+    ) {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            let url = format!("/api/admin/blocked-days/{}", encode(&day));
+            let request = if block {
+                Request::put(&url).build()
+            } else {
+                Request::delete(&url).build()
+            };
+            match run::<Vec<String>>(request).await {
+                Ok(days) => {
+                    blocked.try_set(days);
+                    let msg = format!(
+                        "{} {}.",
+                        crate::components::calendar::day_label(&day),
+                        if block { "blocked" } else { "unblocked" }
+                    );
+                    ctx.notice.set(msg.clone());
+                    message.try_set(msg);
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                }
+            }
+            busy.try_set(false);
+        });
     }
 
     pub(super) fn reply(

@@ -7,10 +7,13 @@
 //! state; the page switches state only after hydration.
 
 use crate::components::proof_image::ProofImage;
+use crate::components::signature::{AgreementText, SignatureInputBox, Strokes};
 use crate::components::turnstile::{Turnstile, TurnstileControl};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
-use orders::api::{MessageView, OrderStatus, OrderStatusView, ProofState, ProofView};
+use orders::api::{
+    MessageView, OrderStatus, OrderStatusView, ProofState, ProofView, SignatureInput, SignatureMode,
+};
 use orders::form::BallType;
 
 pub fn meta() -> PageMeta {
@@ -97,6 +100,9 @@ pub(crate) fn order_rows(o: &OrderStatusView) -> Vec<(&'static str, String)> {
     rows.push(("Needed by", fmt_date(&o.needed_by)));
     rows.push(("Rush order", if o.rush { "Yes" } else { "No" }.to_string()));
     rows.push(("Requested on", fmt_date(&o.created_at)));
+    if let Some(at) = &o.signed_at {
+        rows.push(("Sales agreement signed", fmt_date(at)));
+    }
     rows
 }
 
@@ -343,8 +349,8 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
         }
         let n = number.get_untracked().trim().to_uppercase();
         let e = email.get_untracked().trim().to_string();
-        if n.is_empty() || !orders::form::looks_like_email(&e) {
-            error.set("Enter your order number and the email address you ordered with.".into());
+        if !orders::form::looks_like_email(&e) {
+            error.set("Enter the email address you ordered with.".into());
             return;
         }
         let Some(ts) = ctx.turnstile.get_untracked() else {
@@ -365,16 +371,17 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
                 <p class="mt-2 font-semibold">{move || ctx.lookup_note.get()}</p>
             </Show>
             <p class="mt-2">
-                "Lost your link? Enter your order number (it starts with HH-) and the email address you used for the order, and we'll email you a new link."
+                "Enter the email address you ordered with and we'll email you links to your open orders. Add the order number (it starts with HH-) if you only want that one."
             </p>
             <form class="mt-4 space-y-4" on:submit=submit novalidate>
                 <div>
-                    <label for="lookup-number" class="block font-bold">"Order number"</label>
+                    <label for="lookup-number" class="block font-bold">
+                        "Order number " <span class="font-normal">"(optional)"</span>
+                    </label>
                     <input
                         id="lookup-number"
                         name="order_number"
                         type="text"
-                        required
                         autocomplete="off"
                         autocapitalize="characters"
                         spellcheck="false"
@@ -557,6 +564,10 @@ fn Summary(order: OrderStatusView) -> impl IntoView {
 #[component]
 fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     let changes_open = RwSignal::new(false);
+    let sign_open = RwSignal::new(false);
+    let signer = RwSignal::new(String::new());
+    let sign_mode = RwSignal::new(SignatureMode::Drawn);
+    let strokes = RwSignal::new(Strokes::new());
     let changes = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     let pending = proof.state == ProofState::Pending;
@@ -565,11 +576,40 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     let token = ctx.token.get_untracked().unwrap_or_default();
     let note = proof.note.clone();
 
-    let approve = move |_| {
-        send(ctx, Some(id), true, String::new(), error, move || {
-            ctx.notice
-                .set(format!("Thanks! Proof {number} is approved."));
-        });
+    let approve = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let sig = SignatureInput {
+            mode: sign_mode.get_untracked(),
+            name: signer.get_untracked().trim().to_string(),
+            strokes: match sign_mode.get_untracked() {
+                SignatureMode::Drawn => strokes.get_untracked(),
+                SignatureMode::Typed => Vec::new(),
+            },
+        };
+        let problems = sig.validate();
+        if !problems.is_empty() {
+            error.set(
+                problems
+                    .iter()
+                    .map(|f| f.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            return;
+        }
+        send(
+            ctx,
+            Some(id),
+            true,
+            String::new(),
+            Some(sig),
+            error,
+            move || {
+                ctx.notice.set(format!(
+                    "Thanks! Proof {number} is approved and the agreement is signed."
+                ));
+            },
+        );
     };
     let ask = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -578,7 +618,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
             error.set("Tell us what you'd like changed.".into());
             return;
         }
-        send(ctx, Some(id), false, text, error, move || {
+        send(ctx, Some(id), false, text, None, error, move || {
             ctx.notice.set(format!(
                 "Thanks! We got your change request for proof {number}."
             ));
@@ -612,8 +652,12 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             <button
                                 type="button"
                                 class="hoksi-button compact"
-                                on:click=approve
-                                prop:disabled=move || ctx.busy.get()
+                                aria-expanded=move || sign_open.get().to_string()
+                                aria-controls=format!("sign-form-{id}")
+                                on:click=move |_| {
+                                    sign_open.update(|o| *o = !*o);
+                                    changes_open.set(false);
+                                }
                             >
                                 "Approve this proof"
                             </button>
@@ -622,11 +666,49 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                                 class="order-button-outline"
                                 aria-expanded=move || changes_open.get().to_string()
                                 aria-controls=format!("changes-form-{id}")
-                                on:click=move |_| changes_open.update(|o| *o = !*o)
+                                on:click=move |_| {
+                                    changes_open.update(|o| *o = !*o);
+                                    sign_open.set(false);
+                                }
                             >
                                 "Ask for changes"
                             </button>
                         </div>
+                        <form
+                            id=format!("sign-form-{id}")
+                            class="mt-4"
+                            class:hidden=move || !sign_open.get()
+                            on:submit=approve
+                            novalidate
+                        >
+                            <p class="font-semibold">
+                                "Approving the proof means signing this sales agreement. Please read it first."
+                            </p>
+                            <div class="agreement-scroll mt-3" tabindex="0" aria-label="Sales agreement">
+                                {move || ctx.order.get().map(|o| view! { <AgreementText order=o /> })}
+                            </div>
+                            <label for=format!("signer-{id}") class="mt-4 block font-bold">
+                                "Your full name"
+                            </label>
+                            <input
+                                id=format!("signer-{id}")
+                                type="text"
+                                required
+                                autocomplete="name"
+                                maxlength=orders::api::MAX_SIGNATURE_NAME_CHARS.to_string()
+                                class="order-input mt-1"
+                                prop:value=move || signer.get()
+                                on:input=move |ev| signer.set(event_target_value(&ev))
+                            />
+                            <SignatureInputBox id="sign" name=signer mode=sign_mode strokes=strokes />
+                            <button
+                                type="submit"
+                                class="hoksi-button compact mt-4"
+                                prop:disabled=move || ctx.busy.get()
+                            >
+                                {move || if ctx.busy.get() { "sending…" } else { "approve and sign" }}
+                            </button>
+                        </form>
                         <form
                             id=format!("changes-form-{id}")
                             class="mt-4"
@@ -672,7 +754,7 @@ fn CommentBox(ctx: Ctx, show_check: Signal<bool>) -> impl IntoView {
             error.set("Write a message first.".into());
             return;
         }
-        send(ctx, None, false, body, error, move || {
+        send(ctx, None, false, body, None, error, move || {
             text.set(String::new());
             ctx.notice.set("Thanks! Your message was sent.".into());
         });
@@ -714,6 +796,7 @@ fn send(
     proof_id: Option<i64>,
     approve: bool,
     message: String,
+    signature: Option<SignatureInput>,
     error: RwSignal<String>,
     on_success: impl FnOnce() + 'static,
 ) {
@@ -743,13 +826,14 @@ fn send(
             proof_id,
             approve,
             message,
+            signature,
             turnstile_token: ts,
         },
         error,
         on_success,
     );
     #[cfg(not(feature = "hydrate"))]
-    let _ = (ts, token, proof_id, approve, on_success);
+    let _ = (ts, token, proof_id, approve, signature, on_success);
 }
 
 // ---------- network (browser only) ----------
@@ -877,9 +961,9 @@ mod net {
             match response {
                 Some(r) if r.ok() => match r.json::<LookupResponse>().await {
                     Ok(_) => {
-                        let msg = "If that matches an order, we've emailed a new link to the \
-                                   email address on the order. It can take a few minutes; check \
-                                   your spam folder too.";
+                        let msg = "If that matches an open order, we've emailed new links to \
+                                   the email address on the order. It can take a few minutes; \
+                                   check your spam folder too.";
                         ctx.lookup_note.set(msg.into());
                         ctx.notice.set(msg.into());
                     }

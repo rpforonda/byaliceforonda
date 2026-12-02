@@ -3,6 +3,7 @@
 //! running the same [`OrderRequest::validate`] the Worker runs, and shows the order number and
 //! the status link it gets back.
 
+use crate::components::calendar::DayPicker;
 use crate::components::mail_link::MailLink;
 use crate::components::turnstile::{Turnstile, TurnstileControl, TurnstileState};
 use crate::hoksi::ADD_ONS;
@@ -15,7 +16,7 @@ use orders::{MAX_3D_PRINT_COLORS, RUSH_DAYS};
 use serde::Serialize;
 
 /// Fields in the order they appear, for the error summary and for focusing the first problem.
-const FIELD_ORDER: [&str; 15] = [
+const FIELD_ORDER: [&str; 16] = [
     "kind",
     "name",
     "email",
@@ -30,6 +31,7 @@ const FIELD_ORDER: [&str; 15] = [
     "delivery",
     "address",
     "payment",
+    "photo_permission",
     "turnstile_token",
 ];
 
@@ -50,6 +52,7 @@ fn target_id(field: &str) -> Option<String> {
         "delivery" => format!("{}-{}", field_id("delivery"), slug(Delivery::ALL[0])),
         "payment" => format!("{}-{}", field_id("payment"), slug(Payment::ALL[0])),
         "print_colors" => "order-print-color-0".into(),
+        "photo_permission" => "order-photo-permission-yes".into(),
         "turnstile_token" => "order-turnstile".into(),
         f if FIELD_ORDER.contains(&f) => field_id(f),
         _ => return None,
@@ -100,17 +103,8 @@ fn days_between(from: &str, to: &str) -> Option<i64> {
     Some(days(parse_date(to)?) - days(parse_date(from)?))
 }
 
-/// The visitor's own date, YYYY-MM-DD (only known in the browser).
 #[cfg(feature = "hydrate")]
-fn local_today() -> String {
-    let now = js_sys::Date::new_0();
-    format!(
-        "{:04}-{:02}-{:02}",
-        now.get_full_year(),
-        now.get_month() + 1,
-        now.get_date()
-    )
-}
+use crate::components::calendar::local_today;
 
 #[cfg(feature = "hydrate")]
 fn focus_id(id: String) {
@@ -271,6 +265,8 @@ pub fn OrderForm() -> impl IntoView {
     let delivery = RwSignal::new(None::<Delivery>);
     let address = RwSignal::new(String::new());
     let payment = RwSignal::new(None::<Payment>);
+    let photo_permission = RwSignal::new(None::<bool>);
+    let unavailable = RwSignal::new(Vec::<String>::new());
     let website = RwSignal::new(String::new());
     let token = RwSignal::new(String::new());
 
@@ -281,6 +277,16 @@ pub fn OrderForm() -> impl IntoView {
     Effect::new(move |_| {
         today.set(local_today());
         live.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(r) = gloo_net::http::Request::get("/api/availability")
+                .send()
+                .await
+            {
+                if let Ok(a) = r.json::<orders::api::Availability>().await {
+                    unavailable.try_set(a.unavailable);
+                }
+            }
+        });
     });
 
     let sending = RwSignal::new(false);
@@ -334,6 +340,7 @@ pub fn OrderForm() -> impl IntoView {
             rush: rush.get_untracked(),
             delivery: delivery_now,
             payment: payment.get_untracked(),
+            photo_permission: photo_permission.get_untracked(),
             website: website.get_untracked(),
             turnstile_token: token.get_untracked(),
         }
@@ -741,26 +748,23 @@ pub fn OrderForm() -> impl IntoView {
                 )}
 
                 <div class="hoksi-field">
-                    <label for="order-needed-by" class="hoksi-label">
+                    <p id="order-needed-by-label" class="hoksi-label">
                         "Date you need it by"
-                    </label>
-                    <input
+                    </p>
+                    <p id="order-needed-by-hint" class="hoksi-hint">
+                        "Hoksi Haus takes one order per day, so booked days can't be picked."
+                    </p>
+                    <DayPicker
                         id="order-needed-by"
-                        name="needed_by"
-                        type="date"
-                        required=true
-                        class="hoksi-input"
-                        min=move || {
-                            let t = today.get();
-                            (!t.is_empty()).then_some(t)
-                        }
-                        prop:value=move || needed_by.get()
-                        on:input=move |ev| {
-                            needed_by.set(event_target_value(&ev));
+                        value=needed_by
+                        today=today
+                        unavailable=unavailable
+                        on_pick=move |d: String| {
+                            needed_by.set(d);
                             errors.clear("needed_by");
                         }
-                        aria-invalid=errors.invalid("needed_by")
-                        aria-describedby=errors.described_by("needed_by", None)
+                        invalid=Signal::derive(move || errors.has("needed_by"))
+                        described_by=Signal::derive(errors.described_by("needed_by", Some("order-needed-by-hint")))
                     />
                     {errors.view("needed_by")}
                 </div>
@@ -897,6 +901,58 @@ pub fn OrderForm() -> impl IntoView {
                     "grid gap-2 mt-1.5",
                 )}
 
+                <fieldset class="hoksi-field">
+                    <legend class="hoksi-label">"Photos for social media"</legend>
+                    <div class="grid gap-2 mt-1.5">
+                        {[(true, "yes", orders::agreement::PHOTO_YES), (false, "no", orders::agreement::PHOTO_NO)]
+                            .into_iter()
+                            .map(|(v, slug, text)| {
+                                let id = format!("order-photo-permission-{slug}");
+                                let for_id = id.clone();
+                                view! {
+                                    <label for=for_id class="hoksi-choice">
+                                        <input
+                                            type="radio"
+                                            id=id
+                                            name="photo_permission"
+                                            value=slug
+                                            required=true
+                                            prop:checked=move || photo_permission.get() == Some(v)
+                                            on:change=move |_| {
+                                                photo_permission.set(Some(v));
+                                                errors.clear("photo_permission");
+                                            }
+                                            aria-invalid=errors.invalid("photo_permission")
+                                            aria-describedby=errors.described_by("photo_permission", None)
+                                        />
+                                        <span>{text}</span>
+                                    </label>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                    {errors.view("photo_permission")}
+                </fieldset>
+
+                <div class="hoksi-field hoksi-notice">
+                    {move || {
+                        let own_ball = kind.get() == Some(OrderKind::PaintedBall) && !buy_ball.get();
+                        if own_ball {
+                            view! {
+                                <p class="font-bold">{orders::agreement::CANCELLATION_TITLE}</p>
+                                <p class="text-sm">{orders::agreement::CANCELLATION}</p>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <p class="font-bold">{orders::agreement::NO_WITHDRAWAL_TITLE}</p>
+                                <p class="text-sm">{orders::agreement::NO_WITHDRAWAL}</p>
+                            }
+                            .into_any()
+                        }
+                    }}
+                </div>
+
                 // real visitors never see or fill this in; bots do
                 <div class="hoksi-hp" aria-hidden="true">
                     <label for="order-website">"Website (leave this empty)"</label>
@@ -978,7 +1034,7 @@ pub fn OrderForm() -> impl IntoView {
                     "Lost it? You can also look up your order on the "
                     <a href="/hoksi-haus/order-status" class="font-semibold underline underline-offset-2">
                         "order status page"
-                    </a> " with your order number and email."
+                    </a>  " with your email address."
                 </p>
             </div>
         }
