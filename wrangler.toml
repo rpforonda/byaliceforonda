@@ -36,7 +36,7 @@ run_worker_first = ["/api/*"]
 binding = "DB"
 database_name = "catchupwithalice-orders"
 # `npx wrangler d1 create catchupwithalice-orders` prints the id.
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "facbf0fd-b1c0-4132-a867-e396a10053d3"
 migrations_dir = "migrations"
 
 [vars]
@@ -57,9 +57,11 @@ NOTIFY_EMAIL = "off"
 NOTIFY_FROM = "REPLACE_WITH_orders@catchupwithalice.com"
 NOTIFY_TO = "REPLACE_WITH_YOUR_VERIFIED_ADDRESS"
 
-[[send_email]]
-name = "NOTIFY"
-# Uncomment and set to the same verified address to lock the binding to it:
+# Uncomment once Email Routing is on for the domain (setup step 7); a send_email binding
+# can't be deployed before that. Without it the Worker simply sends no notices.
+# [[send_email]]
+# name = "NOTIFY"
+# Set to the same verified address to lock the binding to it:
 # destination_address = "you@example.com"
 
 [observability]

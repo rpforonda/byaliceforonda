@@ -129,7 +129,7 @@ Nothing here touches the live site or DNS until step 8.
 7. **Email Routing** (optional notices; the domain's DNS is already on Cloudflare, so this can
    be done before the cutover). Email → Email Routing on `catchupwithalice.com`. Enabling it changes the domain's
    MX records, so check first whether the domain already receives mail somewhere else. Add and
-   verify your address as a destination, then set `NOTIFY_FROM` (an address on the domain),
+   verify your address as a destination, uncomment the `[[send_email]]` binding in `wrangler.toml`, then set `NOTIFY_FROM` (an address on the domain),
    `NOTIFY_TO` (the verified address) and `NOTIFY_EMAIL = "on"`. Redeploy.
 8. **Cutover** (last, once the workers.dev site is approved): add `catchupwithalice.com` as a
    custom domain on the Worker, add it to the Turnstile widget and the Access application, and
