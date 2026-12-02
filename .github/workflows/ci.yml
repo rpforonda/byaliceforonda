@@ -1,0 +1,29 @@
+# Build and test on every push and pull request. Deploys are done by Cloudflare Workers Builds,
+# not here.
+name: CI
+
+on:
+  push:
+    branches: [main, claude/leptos-cloudflare]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests (orders, worker)
+        run: cargo test --workspace --exclude app
+      - name: Site compiles for the browser
+        run: cargo check -p app --lib --features hydrate --target wasm32-unknown-unknown
+      - name: Prerender compiles
+        run: cargo check -p app --features ssr --bin prerender
+      - name: Worker compiles for Cloudflare
+        run: cargo check -p worker-api --target wasm32-unknown-unknown
