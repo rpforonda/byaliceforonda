@@ -1,0 +1,228 @@
+//! JSON shapes for the Worker's endpoints. The site's pages and the Worker share these, so a
+//! field can't be renamed on one side only.
+//!
+//! Public (Turnstile-protected, rate-limited):
+//! - `POST /api/orders` [`crate::form::OrderRequest`] → 201 [`OrderCreated`] | 400 [`ApiError`] with `fields`
+//! - `POST /api/orders/status` [`StatusRequest`] → 200 [`OrderStatusView`] | 404
+//! - `POST /api/orders/lookup` [`LookupRequest`] → 200 [`LookupResponse`] | 404 (same answer
+//!   whether the order number or the email is wrong)
+//! - `POST /api/orders/feedback` [`FeedbackRequest`] → 200 [`OrderStatusView`]
+//! - `GET  /api/orders/proofs/{proof_id}` with header `x-order-token` → image bytes
+//! - `GET  /api/config` → [`PublicConfig`]
+//!
+//! Admin (behind Cloudflare Access; the Worker checks the Access JWT on every call):
+//! - `GET   /api/admin/orders?status=` → `Vec<`[`AdminOrderSummary`]`>`
+//! - `GET   /api/admin/orders/{number}` → [`AdminOrderDetail`]
+//! - `PATCH /api/admin/orders/{number}` [`AdminUpdate`] → [`AdminOrderDetail`]
+//! - `POST  /api/admin/orders/{number}/messages` [`AdminMessage`] → [`AdminOrderDetail`]
+//! - `POST  /api/admin/orders/{number}/proofs?note=` raw image body (`image/jpeg|png|webp`,
+//!   at most [`crate::MAX_PROOF_BYTES`]) → [`AdminOrderDetail`]
+//! - `GET   /api/admin/proofs/{proof_id}` → image bytes
+//! - `POST  /api/admin/rotate-keys` → [`RotateReport`]
+
+use serde::{Deserialize, Serialize};
+
+use crate::form::{BallType, BannerSize, Delivery, FieldError, Occasion, OrderKind, Payment};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStatus {
+    /// Request received; nothing is reserved yet.
+    Received,
+    /// Accepted; the date is reserved.
+    Confirmed,
+    InProgress,
+    /// A proof is waiting for the customer's feedback.
+    AwaitingFeedback,
+    /// Ready for pick-up or delivery.
+    Ready,
+    Completed,
+    /// Declined or cancelled.
+    Cancelled,
+}
+
+impl OrderStatus {
+    pub const ALL: [OrderStatus; 7] = [
+        OrderStatus::Received,
+        OrderStatus::Confirmed,
+        OrderStatus::InProgress,
+        OrderStatus::AwaitingFeedback,
+        OrderStatus::Ready,
+        OrderStatus::Completed,
+        OrderStatus::Cancelled,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OrderStatus::Received => "received",
+            OrderStatus::Confirmed => "confirmed",
+            OrderStatus::InProgress => "in_progress",
+            OrderStatus::AwaitingFeedback => "awaiting_feedback",
+            OrderStatus::Ready => "ready",
+            OrderStatus::Completed => "completed",
+            OrderStatus::Cancelled => "cancelled",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+    /// What the customer reads on the status page.
+    pub fn label(self) -> &'static str {
+        match self {
+            OrderStatus::Received => "Request received. We'll confirm your date soon.",
+            OrderStatus::Confirmed => "Confirmed. Your date is reserved.",
+            OrderStatus::InProgress => "In progress",
+            OrderStatus::AwaitingFeedback => "A proof is ready for your feedback",
+            OrderStatus::Ready => "Ready for pick-up or delivery",
+            OrderStatus::Completed => "Completed",
+            OrderStatus::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofState {
+    Pending,
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    Customer,
+    Studio,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiError {
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicConfig {
+    pub turnstile_site_key: String,
+    pub max_3d_print_colors: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderCreated {
+    /// e.g. "HH-7K3M9Q2D"
+    pub order_number: String,
+    /// Secret for the status page, shown once: `/hoksi-haus/order-status#t={status_token}`.
+    /// Only its hash is stored.
+    pub status_token: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusRequest {
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookupRequest {
+    pub order_number: String,
+    pub email: String,
+    pub turnstile_token: String,
+}
+
+/// A fresh status token for the order (the page then shows it like a status link).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookupResponse {
+    pub status_token: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackRequest {
+    pub token: String,
+    /// The proof this is about, if any.
+    pub proof_id: Option<i64>,
+    /// true: approve the proof; false: ask for changes / leave a comment.
+    pub approve: bool,
+    pub message: String,
+    pub turnstile_token: String,
+}
+
+/// Longest feedback or studio message, in characters.
+pub const MAX_MESSAGE_CHARS: usize = 2000;
+
+/// What the customer sees: no name, email, phone or address.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OrderStatusView {
+    pub order_number: String,
+    pub kind: OrderKind,
+    pub status: OrderStatus,
+    pub status_label: String,
+    pub created_at: String,
+    pub needed_by: String,
+    pub banner_size: Option<BannerSize>,
+    pub ball_type: Option<BallType>,
+    pub print_colors: Vec<String>,
+    pub rush: bool,
+    pub proofs: Vec<ProofView>,
+    pub messages: Vec<MessageView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofView {
+    pub id: i64,
+    pub created_at: String,
+    pub note: String,
+    pub state: ProofState,
+    pub content_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageView {
+    pub id: i64,
+    pub created_at: String,
+    pub author: Author,
+    pub proof_id: Option<i64>,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminOrderSummary {
+    pub order_number: String,
+    pub kind: OrderKind,
+    pub status: OrderStatus,
+    pub created_at: String,
+    pub needed_by: String,
+    pub name: String,
+    pub rush: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminOrderDetail {
+    pub view: OrderStatusView,
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub address: String,
+    pub design: String,
+    pub occasion: Occasion,
+    pub buy_ball: bool,
+    pub print_size: String,
+    pub delivery: Delivery,
+    pub payment: Payment,
+    pub admin_notes: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdate {
+    pub status: Option<OrderStatus>,
+    pub admin_notes: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminMessage {
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateReport {
+    pub orders: u32,
+    pub messages: u32,
+}
