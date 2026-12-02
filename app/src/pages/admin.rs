@@ -373,12 +373,14 @@ fn Detail(ctx: Ctx, number: String) -> impl IntoView {
             }
             .into_any(),
             DetailState::Loaded => view! {
-                <div class="mt-4 grid gap-4 md:grid-cols-2">
+                <div class="mt-4">
                     <Info d=d />
-                    <StatusForm d=d status_sel=status_sel notes=notes />
                 </div>
                 <Proofs d=d />
                 <Messages d=d />
+                <div class="mt-4">
+                    <StatusForm d=d status_sel=status_sel notes=notes />
+                </div>
                 <Manage d=d />
             }
             .into_any(),
