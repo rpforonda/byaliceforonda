@@ -5,6 +5,7 @@ use crate::http::{ApiRequest, ApiResponse};
 use crate::store::*;
 use crate::time::{Clock, rfc3339, utc_date};
 use crate::turnstile::Turnstile;
+use crate::notify::{FeedbackKind, Notice, Notifier};
 use orders::api::*;
 use orders::crypto::{self, Keyring};
 use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
@@ -44,6 +45,7 @@ pub struct Ctx<'a> {
     pub jwks_cache: &'a JwksCache,
     pub clock: &'a dyn Clock,
     pub config: &'a Config,
+    pub notifier: &'a dyn Notifier,
 }
 
 type R<T> = Result<T, ApiResponse>;
@@ -442,6 +444,10 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         .insert_token(id, &crypto::token_hash(&token), &now)
         .await
         .map_err(store_err)?;
+    ctx.notifier.notify(Notice::NewOrder {
+        order_number: order.order_number.clone(),
+        kind,
+    });
     Ok(json(
         201,
         &OrderCreated {
@@ -550,6 +556,14 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                 .map_err(store_err)?;
         }
     }
+    ctx.notifier.notify(Notice::Feedback {
+        order_number: row.order.order_number.clone(),
+        what: match (r.proof_id, r.approve) {
+            (Some(_), true) => FeedbackKind::Approved,
+            (Some(_), false) => FeedbackKind::ChangesRequested,
+            (None, _) => FeedbackKind::Message,
+        },
+    });
     let row = ctx.reload(&row.order.order_number).await?;
     Ok(json(200, &ctx.status_view(&row).await?))
 }
@@ -609,6 +623,9 @@ async fn submit_inquiry(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         q.reference = crypto::new_inquiry_reference().map_err(|e| internal("random", e))?;
         match ctx.store.insert_inquiry(&q).await {
             Ok(_) => {
+                ctx.notifier.notify(Notice::NewInquiry {
+                    reference: q.reference.clone(),
+                });
                 return Ok(json(
                     201,
                     &InquiryCreated {

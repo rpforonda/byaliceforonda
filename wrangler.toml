@@ -49,6 +49,18 @@ TURNSTILE_SITE_KEY = "REPLACE_WITH_TURNSTILE_SITE_KEY"
 ACCESS_TEAM_DOMAIN = "REPLACE_WITH_TEAM.cloudflareaccess.com"
 # The Access application's "Application Audience (AUD) Tag"
 ACCESS_AUD = "REPLACE_WITH_ACCESS_AUD_TAG"
+# One short email to you per new order, new inquiry or customer feedback: the reference, what
+# happened and a link to /admin. No customer details. "on" to send, anything else to stop.
+# Needs Email Routing on the domain, NOTIFY_TO verified as a destination address there, and
+# NOTIFY_FROM an address on that domain.
+NOTIFY_EMAIL = "off"
+NOTIFY_FROM = "REPLACE_WITH_orders@catchupwithalice.com"
+NOTIFY_TO = "REPLACE_WITH_YOUR_VERIFIED_ADDRESS"
+
+[[send_email]]
+name = "NOTIFY"
+# Uncomment and set to the same verified address to lock the binding to it:
+# destination_address = "you@example.com"
 
 [observability]
 enabled = true

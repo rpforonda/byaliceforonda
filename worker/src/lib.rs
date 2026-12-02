@@ -8,6 +8,7 @@ pub mod access;
 pub mod handlers;
 pub mod http;
 pub mod memory;
+pub mod notify;
 pub mod store;
 pub mod time;
 pub mod turnstile;

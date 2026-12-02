@@ -17,6 +17,7 @@ use worker_api::access::{JwksCache, JwksSource};
 use worker_api::handlers::{self, Config, Ctx};
 use worker_api::http::{ApiRequest, ApiResponse};
 use worker_api::memory::MemoryStore;
+use worker_api::notify::{Notice, Notifier};
 use worker_api::time::FixedClock;
 use worker_api::turnstile::FakeTurnstile;
 
@@ -79,6 +80,15 @@ struct TestEnv {
     cache: JwksCache,
     clock: FixedClock,
     config: Config,
+    notices: Recorder,
+}
+
+#[derive(Default)]
+struct Recorder(std::cell::RefCell<Vec<Notice>>);
+impl Notifier for Recorder {
+    fn notify(&self, n: Notice) {
+        self.0.borrow_mut().push(n);
+    }
 }
 
 fn ring(id: &str, k: u8) -> Keyring {
@@ -102,6 +112,7 @@ impl TestEnv {
                 access_aud: Some(AUD.into()),
                 access_team_domain: Some(TEAM.into()),
             },
+            notices: Recorder::default(),
         }
     }
     async fn call(&self, req: ApiRequest) -> ApiResponse {
@@ -112,6 +123,7 @@ impl TestEnv {
             jwks_cache: &self.cache,
             clock: &self.clock,
             config: &self.config,
+            notifier: &self.notices,
         };
         let res = handlers::handle(&ctx, &req.header("cf-connecting-ip", "203.0.113.7")).await;
         assert_eq!(res.get_header("x-content-type-options"), Some("nosniff"));
@@ -248,6 +260,26 @@ async fn honeypot_pretends_and_stores_nothing() {
     assert_eq!(env.store.order_count(), 0);
     assert_eq!(env.turnstile.calls.get(), 0);
     assert_eq!(env.status(&c.status_token).await.status, 404);
+    assert!(env.notices.0.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn new_order_sends_one_notice_without_pii() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let notices = env.notices.0.borrow();
+    assert_eq!(
+        *notices,
+        vec![Notice::NewOrder {
+            order_number: created.order_number.clone(),
+            kind: OrderKind::Banner,
+        }]
+    );
+    let body = notices[0].body("https://example.workers.dev");
+    let b = banner();
+    for pii in [b.name.as_str(), b.email.as_str()] {
+        assert!(!body.contains(pii), "notice leaks {pii}");
+    }
 }
 
 #[tokio::test]

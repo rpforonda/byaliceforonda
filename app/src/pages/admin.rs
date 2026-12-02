@@ -87,6 +87,33 @@ struct Ctx {
     reload: RwSignal<u32>,
 }
 
+/// Copies the customer's contact details (order number, name, email, phone, address) for a reply
+/// written in your own mail app. Nothing is sent from the site.
+#[component]
+fn CopyContact(text: String) -> impl IntoView {
+    let copied = RwSignal::new(false);
+    let _text = text.clone();
+    let on_click = move |_| {
+        #[cfg(feature = "hydrate")]
+        {
+            let text = _text.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let Some(w) = web_sys::window() else { return };
+                let p = w.navigator().clipboard().write_text(&text);
+                if wasm_bindgen_futures::JsFuture::from(p).await.is_ok() {
+                    copied.set(true);
+                    gloo_timers::callback::Timeout::new(2000, move || copied.set(false)).forget();
+                }
+            });
+        }
+    };
+    view! {
+        <button type="button" class="hoksi-button compact mt-3" on:click=on_click>
+            {move || if copied.get() { "copied" } else { "copy contact details" }}
+        </button>
+    }
+}
+
 #[component]
 pub fn Page() -> impl IntoView {
     use_title(&meta());
@@ -338,6 +365,17 @@ fn Info(d: DetailCtx) -> impl IntoView {
             rows.push(("Delivery", o.delivery.label().to_string()));
             rows.push(("Payment", o.payment.label().to_string()));
             let email = o.email.clone();
+            let contact = [
+                format!("Order {} ({})", v.order_number, kind_short(v.kind)),
+                o.name.clone(),
+                o.email.clone(),
+                o.phone.clone(),
+                o.address.clone(),
+            ]
+            .into_iter()
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
             view! {
                 <div class="hoksi-card p-4 md:p-5">
                     <h3 class="text-lg font-black lowercase">"details"</h3>
@@ -361,6 +399,7 @@ fn Info(d: DetailCtx) -> impl IntoView {
                             })
                             .collect_view()}
                     </dl>
+                    <CopyContact text=contact />
                     <h4 class="mt-4 font-black lowercase">"design"</h4>
                     <p class="mt-1 whitespace-pre-line break-words text-sm">{o.design.clone()}</p>
                 </div>

@@ -16,3 +16,6 @@ PII_HMAC_KEY=IBtuSwJh/Dh5VsnnAqzQ0wj42bIl/tWeY4giQ+tfw8Y=
 # carries a valid Cloudflare Access JWT, so the admin API can't be used in plain local dev.
 # ACCESS_TEAM_DOMAIN=yourteam.cloudflareaccess.com
 # ACCESS_AUD=your-access-aud-tag
+
+# Order notification emails stay off in local dev.
+NOTIFY_EMAIL=off

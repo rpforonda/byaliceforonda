@@ -9,6 +9,8 @@
 use crate::access::{JwksCache, JwksSource};
 use crate::d1::D1Store;
 use crate::handlers::{self, Config, Ctx};
+use crate::notify::{Notice, NoopNotifier, Notifier, raw_message};
+use worker::email::{EmailMessage, SendEmail};
 use crate::http::{ApiRequest, ApiResponse};
 use crate::time::Clock;
 use crate::turnstile::{self, Turnstile};
@@ -124,7 +126,7 @@ fn config(env: &Env) -> Config {
 const MAX_READ_BYTES: usize = orders::MAX_PROOF_BYTES + 64 * 1024;
 
 #[event(fetch)]
-async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
+async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
     let url = req.url()?;
     let path = url.path().to_string();
     if path != "/api" && !path.starts_with("/api/") {
@@ -163,6 +165,12 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         secret: env_str(&env, "TURNSTILE_SECRET_KEY"),
     };
     let cache = JWKS.with(Rc::clone);
+    let email = EmailNotifier::from_env(&env, &wctx, &url.origin().ascii_serialization());
+    let noop = NoopNotifier;
+    let notifier: &dyn Notifier = match &email {
+        Some(e) => e,
+        None => &noop,
+    };
     let ctx = Ctx {
         store: &store,
         turnstile: &ts,
@@ -170,6 +178,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         jwks_cache: &cache,
         clock: &JsClock,
         config: &cfg,
+        notifier,
     };
     to_response(handlers::handle(&ctx, &api_req).await)
 }
@@ -181,4 +190,58 @@ fn to_response(api: ApiResponse) -> Result<Response> {
         h.set(k, v)?;
     }
     Ok(resp)
+}
+
+/// Sends [`Notice`]s through the `NOTIFY` send_email binding (Cloudflare Email Routing).
+/// Switched on with NOTIFY_EMAIL = "on" plus NOTIFY_FROM (an address on a domain with Email
+/// Routing) and NOTIFY_TO (a verified destination address). Anything missing means no email.
+struct EmailNotifier<'a> {
+    binding: SendEmail,
+    from: String,
+    to: String,
+    origin: String,
+    wctx: &'a Context,
+}
+
+impl<'a> EmailNotifier<'a> {
+    fn from_env(env: &Env, wctx: &'a Context, origin: &str) -> Option<Self> {
+        if !env_str(env, "NOTIFY_EMAIL").is_some_and(|v| v.trim().eq_ignore_ascii_case("on")) {
+            return None;
+        }
+        let from = env_str(env, "NOTIFY_FROM").filter(|v| v.contains('@'))?;
+        let to = env_str(env, "NOTIFY_TO").filter(|v| v.contains('@'))?;
+        let binding = env
+            .get_binding::<SendEmail>("NOTIFY")
+            .map_err(|e| console_error!("NOTIFY binding: {e}"))
+            .ok()?;
+        Some(EmailNotifier {
+            binding,
+            from,
+            to,
+            origin: origin.to_string(),
+            wctx,
+        })
+    }
+}
+
+impl Notifier for EmailNotifier<'_> {
+    fn notify(&self, notice: Notice) {
+        let date = js_sys::Date::new_0().to_utc_string().as_string().unwrap_or_default();
+        let id = format!(
+            "{}.{}",
+            js_sys::Date::now() as u64,
+            (js_sys::Math::random() * 1e9) as u64
+        );
+        let raw = raw_message(&self.from, &self.to, &notice, &self.origin, &date, &id);
+        let (binding, from, to) = (self.binding.clone(), self.from.clone(), self.to.clone());
+        self.wctx.wait_until(async move {
+            let sent = match EmailMessage::new(&from, &to, &raw) {
+                Ok(msg) => binding.send(&msg).await.map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = sent {
+                console_error!("notification email failed: {e:?}");
+            }
+        });
+    }
 }
