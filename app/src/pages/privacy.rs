@@ -1,7 +1,6 @@
 //! The privacy page. Ported from `src/routes/privacy/+page.svelte` and updated for the
 //! Cloudflare setup (hosting, the order Worker + D1, encryption, Turnstile); its styles are in
-//! `styles/pages/privacy.css`. Lines marked `TODO(privacy)` state something not yet confirmed
-//! for the new setup.
+//! `styles/pages/privacy.css`.
 use crate::components::mail_link::MailLink;
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
@@ -26,8 +25,8 @@ pub fn Page() -> impl IntoView {
                 <h1 class="fluid-text-4xl-5xl text-center text-4xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-5xl">
                     "privacy"
                 </h1>
-                // TODO(privacy): set to the date this version goes live.
-                <p class="mt-2 text-center text-sm">"Last updated October 26, 2026"</p>
+                // Update to the switch-over date when catchupwithalice.com moves to this site.
+                <p class="mt-2 text-center text-sm">"Last updated December 2, 2026"</p>
 
                 <p class="mt-8">
                     "This page explains what happens to your information when you visit catchupwithalice.com, \
@@ -45,13 +44,18 @@ pub fn Page() -> impl IntoView {
                     <li>
                         "Its fonts and images are served from the site itself, not from Google or other services."
                     </li>
-                    // TODO(privacy): confirm what Cloudflare logs about visitors and for how long.
                     <li>
-                        "The site is hosted on Cloudflare. Cloudflare logs every visitor's IP address for \
-                         security purposes (see "
+                        "The site is hosted on Cloudflare, which processes every visitor's IP address to \
+                         deliver the pages and protect the site from attacks (see "
                         <a href=CLOUDFLARE_PRIVACY_URL target="_blank" rel="noopener noreferrer">
                             "Cloudflare's privacy policy"
                         </a> ")."
+                    </li>
+                    <li>
+                        "When you send a form or open an order's status page, the site's server keeps a \
+                         short technical log of the request for up to 7 days, to find and fix faults. The log \
+                         may name your order number or inquiry reference, but not your name, contact details \
+                         or answers."
                     </li>
                 </ul>
 
@@ -78,12 +82,12 @@ pub fn Page() -> impl IntoView {
                     "."
                 </p>
 
-                // TODO(privacy): the order form now also takes painted balls and 3D prints, not only banners.
-                <h2>"hoksi haus banner requests"</h2>
+                <h2>"hoksi haus requests"</h2>
                 <p>
                     "The " <a href="/hoksi-haus">"Hoksi Haus"</a>
                     " order form sends your answers to the site's own server (a Cloudflare Worker), which \
-                     stores them in a Cloudflare D1 database. Your name, email address, phone number, address \
+                     stores them in a Cloudflare D1 database. This covers painted banners, painted balls \
+                     and custom 3D prints. Your name, email address, phone number, address \
                      and design notes are encrypted when they're stored."
                 </p>
                 <p>
@@ -106,14 +110,17 @@ pub fn Page() -> impl IntoView {
                 <ul>
                     <li>
                         <strong>"What's collected:"</strong>
-                        " your name, email address, phone number (optional), your address if you'd like it \
-                         delivered, the date you need it, the occasion, the size, your design ideas, whether you \
-                         need it within a week, and how you'd like to receive it and pay."
+                        " what you'd like made (a banner, a painted ball or a 3D print), your name, email \
+                         address, phone number (optional), your address if you'd like it delivered, the date \
+                         you need it, the occasion, your design ideas, whether you need it within a week, and \
+                         how you'd like to receive it and pay. Depending on what you order, also the banner \
+                         size, the kind of ball and whether Hoksi Haus should buy it, or the 3D print's colours \
+                         and size."
                     </li>
                     <li>
                         <strong>"Why:"</strong>
                         " only to reply to your request, agree the design, price and date, and \
-                         make your banner. It's never sold or used for marketing."
+                         make what you ordered. It's never sold or used for marketing."
                     </li>
                     <li>
                         <strong>"Messages and proofs:"</strong>
@@ -167,11 +174,10 @@ pub fn Page() -> impl IntoView {
                 </ul>
 
                 <h2>"your choices"</h2>
-                // TODO(privacy): give an address for inquiry data requests from someone who hasn't
-                // had a reply yet (the only address on the site is Hoksi Haus's).
                 <p>
-                    "You can ask to see, correct or delete the details you sent with a banner request by emailing \
-                     Hoksi Haus at " <MailLink /> ". For a collaboration inquiry, reply to Alice's email about it. To leave the newsletter, use the unsubscribe link in any email. \
+                    "You can ask to see, correct or delete the details you sent with a Hoksi Haus request by \
+                     emailing Hoksi Haus at " <MailLink /> ". For a collaboration inquiry, reply to the \
+                     confirmation email you received after sending it. To leave the newsletter, use the unsubscribe link in any email. \
                      If you live in the EU or UK, you can also complain to your local data protection authority."
                 </p>
 
