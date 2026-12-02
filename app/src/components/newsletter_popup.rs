@@ -1,6 +1,6 @@
-//! The Crosby's Crew newsletter sign-up (MailerLite), on the book page: a popup that opens after
-//! 5 s or at 75% scroll, once per visit. Moved from the home page when the home page became
-//! Alice's own page; its styles are in `styles/pages/home.css` (`.mailerlite-modal-*`).
+//! The Crosby's Crew newsletter sign-up (MailerLite), on the book page: a "join" button that opens
+//! the sign-up in a popup. Nothing loads from MailerLite until the button is pressed. Its styles
+//! are in `styles/pages/home.css` (`.mailerlite-modal-*`).
 use leptos::prelude::*;
 
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
@@ -50,13 +50,11 @@ pub fn NewsletterPopup() -> impl IntoView {
         });
     });
 
-    // Newsletter popup: sizes its frame, and opens it after 5 s or at 75% scroll
+    // Sizes the frame for the window, and keeps Escape closing it. The frame (and so MailerLite)
+    // is only added to the page once the popup is opened.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         use leptos::ev;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::Duration;
 
         let update_mailer_lite_frame_src = move || {
             let inner_width = window()
@@ -71,62 +69,39 @@ pub fn NewsletterPopup() -> impl IntoView {
                 frame_width.round() as i64
             ));
         };
-
-        let auto_opened = Arc::new(AtomicBool::new(false));
-        let maybe_auto_open_mailer_lite = move || {
-            if auto_opened.load(Ordering::Relaxed) || is_mailer_lite_open.get_untracked() {
-                return;
-            }
-            auto_opened.store(true, Ordering::Relaxed);
-            set_mailer_lite_open.set(true);
-        };
-
         update_mailer_lite_frame_src();
-
-        let auto_popup_timeout = {
-            let maybe_auto_open = maybe_auto_open_mailer_lite.clone();
-            set_timeout_with_handle(move || maybe_auto_open(), Duration::from_millis(5000)).ok()
-        };
-
         let resize = window_event_listener(ev::resize, move |_| update_mailer_lite_frame_src());
-
-        let scroll = window_event_listener(ev::scroll, move |_| {
-            let window = window();
-            let scroll_height = document()
-                .document_element()
-                .map(|el| el.scroll_height() as f64)
-                .unwrap_or(0.0);
-            let inner_height = window
-                .inner_height()
-                .ok()
-                .and_then(|h| h.as_f64())
-                .unwrap_or(0.0);
-            let scrollable_height = scroll_height - inner_height;
-            if scrollable_height <= 0.0 {
-                return;
-            }
-            if window.scroll_y().unwrap_or(0.0) / scrollable_height >= 0.75 {
-                maybe_auto_open_mailer_lite();
-            }
-        });
-
         let keydown = window_event_listener(ev::keydown, move |event| {
             if event.key() == "Escape" && is_mailer_lite_open.get_untracked() {
                 set_mailer_lite_open.set(false);
             }
         });
-
         on_cleanup(move || {
-            if let Some(timeout) = auto_popup_timeout {
-                timeout.clear();
-            }
             resize.remove();
-            scroll.remove();
             keydown.remove();
         });
     });
 
     view! {
+        <div class="w-full bg-[#d7e6ff]">
+            <div class="page-shell flex flex-col items-center gap-4 pb-12 text-center md:pb-16">
+                <h2 class="fluid-text-2xl-3xl text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
+                    "crosby's crew"
+                </h2>
+                <p class="max-w-xl text-[#4c465f]">
+                    "News about Crosby and new books, by email. The sign-up form is MailerLite's, and it \
+                     only loads when you open it."
+                </p>
+                <button
+                    type="button"
+                    class="creator-button"
+                    aria-haspopup="dialog"
+                    on:click=move |_| set_mailer_lite_open.set(true)
+                >
+                    "Join Crosby's Crew"
+                </button>
+            </div>
+        </div>
         <Show when=move || is_mailer_lite_open.get()>
             <div
                 class="mailerlite-modal-backdrop"

@@ -4,8 +4,8 @@
 //! Public (Turnstile-protected, rate-limited):
 //! - `POST /api/orders` [`crate::form::OrderRequest`] → 201 [`OrderCreated`] | 400 [`ApiError`] with `fields`
 //! - `POST /api/orders/status` [`StatusRequest`] → 200 [`OrderStatusView`] | 404
-//! - `POST /api/orders/lookup` [`LookupRequest`] → 200 [`LookupResponse`] | 404 (same answer
-//!   whether the order number or the email is wrong)
+//! - `POST /api/orders/lookup` [`LookupRequest`] → 200 [`LookupResponse`] (the same answer
+//!   whether or not anything matched; a match gets a fresh link by email)
 //! - `POST /api/orders/feedback` [`FeedbackRequest`] → 200 [`OrderStatusView`]
 //! - `GET  /api/orders/proofs/{proof_id}` with header `x-order-token` → image bytes
 //! - `GET  /api/config` → [`PublicConfig`]
@@ -15,8 +15,10 @@
 //! - `GET   /api/admin/orders/{number}` → [`AdminOrderDetail`]
 //! - `PATCH /api/admin/orders/{number}` [`AdminUpdate`] → [`AdminOrderDetail`]
 //! - `POST  /api/admin/orders/{number}/messages` [`AdminMessage`] → [`AdminOrderDetail`]
-//! - `POST  /api/admin/orders/{number}/proofs?note=` raw image body (`image/jpeg|png|webp`,
-//!   at most [`crate::MAX_PROOF_BYTES`]) → [`AdminOrderDetail`]
+//! - `POST  /api/admin/orders/{number}/proofs` [`AdminProofUpload`] (the image base64 in JSON,
+//!   at most [`crate::MAX_PROOF_BYTES`] decoded; note and image are stored encrypted) → [`AdminOrderDetail`]
+//! - `POST  /api/admin/orders/{number}/revoke-links` → [`AdminOrderDetail`] (every status link stops working)
+//! - `DELETE /api/admin/orders/{number}` → 204 (the order, its proofs, messages and links)
 //! - `GET   /api/admin/proofs/{proof_id}` → image bytes
 //! - `POST  /api/admin/rotate-keys` → [`RotateReport`] (re-encrypts at most a batch of rows per
 //!   call; the JSON also has an `inquiries` count. Call again until every count is 0.)
@@ -27,6 +29,10 @@
 //! - `GET   /api/admin/inquiries?status=` → `Vec<`[`AdminInquirySummary`]`>`
 //! - `GET   /api/admin/inquiries/{reference}` → [`AdminInquiryDetail`]
 //! - `PATCH /api/admin/inquiries/{reference}` [`AdminInquiryUpdate`] → [`AdminInquiryDetail`]
+//! - `DELETE /api/admin/inquiries/{reference}` → 204
+//!
+//! A daily cron deletes closed orders, stale orders, old inquiries and expired links (see the
+//! retention constants in the Worker's handlers).
 
 use serde::{Deserialize, Serialize};
 
@@ -136,10 +142,11 @@ pub struct LookupRequest {
     pub turnstile_token: String,
 }
 
-/// A fresh status token for the order (the page then shows it like a status link).
+/// Always the same answer: if the order number and email matched, a fresh status link went to
+/// the email on the order (and older links stopped working).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookupResponse {
-    pub status_token: String,
+    pub emailed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,11 +236,21 @@ pub struct AdminMessage {
     pub body: String,
 }
 
+/// A proof image from the admin page. `data` is standard base64.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdminProofUpload {
+    pub note: String,
+    pub content_type: String,
+    pub data: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RotateReport {
     pub orders: u32,
     pub messages: u32,
+    pub proofs: u32,
     pub inquiries: u32,
     /// False while rows under the previous key remain: call again.
     pub done: bool,
@@ -270,14 +287,23 @@ impl InquiryRequest {
     /// Every problem at once, keyed by field (empty when the inquiry is fine).
     pub fn validate(&self) -> Vec<FieldError> {
         let mut e = Vec::new();
-        let mut push = |field: &str, message: String| e.push(FieldError { field: field.into(), message });
-        for (field, value, what) in
-            [("name", &self.name, "your name"), ("company", &self.company, "your company or brand")]
-        {
+        let mut push = |field: &str, message: String| {
+            e.push(FieldError {
+                field: field.into(),
+                message,
+            })
+        };
+        for (field, value, what) in [
+            ("name", &self.name, "your name"),
+            ("company", &self.company, "your company or brand"),
+        ] {
             if value.trim().is_empty() {
                 push(field, format!("Please enter {what}."));
             } else if value.chars().count() > MAX_INQUIRY_SHORT {
-                push(field, format!("Please keep this under {MAX_INQUIRY_SHORT} characters."));
+                push(
+                    field,
+                    format!("Please keep this under {MAX_INQUIRY_SHORT} characters."),
+                );
             }
         }
         if self.email.trim().is_empty() {
@@ -285,15 +311,25 @@ impl InquiryRequest {
         } else if !crate::form::looks_like_email(&self.email) {
             push("email", "Please check your email address.".into());
         }
-        for (field, value) in [("website", &self.website), ("budget", &self.budget), ("timeline", &self.timeline)] {
+        for (field, value) in [
+            ("website", &self.website),
+            ("budget", &self.budget),
+            ("timeline", &self.timeline),
+        ] {
             if value.chars().count() > MAX_INQUIRY_SHORT {
-                push(field, format!("Please keep this under {MAX_INQUIRY_SHORT} characters."));
+                push(
+                    field,
+                    format!("Please keep this under {MAX_INQUIRY_SHORT} characters."),
+                );
             }
         }
         if self.message.trim().is_empty() {
             push("message", "Please tell us about the collaboration.".into());
         } else if self.message.chars().count() > MAX_INQUIRY_MESSAGE_CHARS {
-            push("message", format!("Please keep this under {MAX_INQUIRY_MESSAGE_CHARS} characters."));
+            push(
+                "message",
+                format!("Please keep this under {MAX_INQUIRY_MESSAGE_CHARS} characters."),
+            );
         }
         e
     }
@@ -314,7 +350,11 @@ pub enum InquiryStatus {
 }
 
 impl InquiryStatus {
-    pub const ALL: [InquiryStatus; 3] = [InquiryStatus::New, InquiryStatus::Replied, InquiryStatus::Archived];
+    pub const ALL: [InquiryStatus; 3] = [
+        InquiryStatus::New,
+        InquiryStatus::Replied,
+        InquiryStatus::Archived,
+    ];
     pub fn as_str(self) -> &'static str {
         match self {
             InquiryStatus::New => "new",
@@ -371,12 +411,26 @@ mod inquiry_tests {
             ..Default::default()
         };
         assert!(ok.validate().is_empty());
-        let fields: Vec<String> = InquiryRequest::default().validate().into_iter().map(|f| f.field).collect();
+        let fields: Vec<String> = InquiryRequest::default()
+            .validate()
+            .into_iter()
+            .map(|f| f.field)
+            .collect();
         assert_eq!(fields, ["name", "company", "email", "message"]);
-        let long = InquiryRequest { budget: "x".repeat(201), ..ok.clone() };
+        let long = InquiryRequest {
+            budget: "x".repeat(201),
+            ..ok.clone()
+        };
         assert_eq!(long.validate()[0].field, "budget");
-        let json = serde_json::to_value(InquiryRequest { honeypot: "bot".into(), ..ok }).unwrap();
+        let json = serde_json::to_value(InquiryRequest {
+            honeypot: "bot".into(),
+            ..ok
+        })
+        .unwrap();
         assert_eq!(json["hp"], "bot");
-        assert_eq!(InquiryStatus::parse("replied"), Some(InquiryStatus::Replied));
+        assert_eq!(
+            InquiryStatus::parse("replied"),
+            Some(InquiryStatus::Replied)
+        );
     }
 }

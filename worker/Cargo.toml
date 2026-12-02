@@ -21,6 +21,7 @@ rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 orders = { path = "../orders", features = ["server", "wasm"] }
 worker = { version = "0.9", features = ["d1"] }
+futures-util = { version = "0.3", default-features = false }
 wasm-bindgen.workspace = true
 
 [dev-dependencies]

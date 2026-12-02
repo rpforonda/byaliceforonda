@@ -10,8 +10,8 @@ use std::collections::HashMap;
 #[derive(Default, Debug)]
 pub struct MemoryState {
     pub orders: Vec<OrderRow>,
-    /// token hash → order id
-    pub tokens: HashMap<String, i64>,
+    /// token hash → (order id, expires at)
+    pub tokens: HashMap<String, (i64, String)>,
     pub proofs: Vec<(ProofMeta, Vec<u8>)>,
     pub messages: Vec<MessageRow>,
     pub inquiries: Vec<InquiryRow>,
@@ -90,11 +90,12 @@ impl Store for MemoryStore {
             .find(|o| o.order.order_number == n)
             .cloned())
     }
-    async fn order_by_token_hash(&self, h: &str) -> StoreResult<Option<OrderRow>> {
+    async fn order_by_token_hash(&self, h: &str, now: &str) -> StoreResult<Option<OrderRow>> {
         let s = self.state.borrow();
         Ok(s.tokens
             .get(h)
-            .and_then(|id| s.orders.iter().find(|o| o.id == *id))
+            .filter(|(_, exp)| exp.as_str() > now)
+            .and_then(|(id, _)| s.orders.iter().find(|o| o.id == *id))
             .cloned())
     }
     async fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>> {
@@ -129,11 +130,24 @@ impl Store for MemoryStore {
     async fn set_order_pii(&self, id: i64, pii: &OrderPii) -> StoreResult<()> {
         self.with_order(id, |o| o.order.pii = pii.clone())
     }
-    async fn insert_token(&self, order_id: i64, h: &str, _now: &str) -> StoreResult<()> {
+    async fn insert_token(
+        &self,
+        order_id: i64,
+        h: &str,
+        _now: &str,
+        expires_at: &str,
+    ) -> StoreResult<()> {
         self.state
             .borrow_mut()
             .tokens
-            .insert(h.to_string(), order_id);
+            .insert(h.to_string(), (order_id, expires_at.to_string()));
+        Ok(())
+    }
+    async fn revoke_tokens(&self, order_id: i64) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .tokens
+            .retain(|_, (id, _)| *id != order_id);
         Ok(())
     }
     async fn insert_proof(&self, meta: &ProofMeta, data: &[u8]) -> StoreResult<i64> {
@@ -171,17 +185,70 @@ impl Store for MemoryStore {
             .find(|(m, _)| m.id == id)
             .map(|(_, d)| d.clone()))
     }
-    async fn set_proof_state(&self, id: i64, state: ProofState) -> StoreResult<()> {
-        if let Some((m, _)) = self
+    async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>> {
+        Ok(self
+            .state
+            .borrow()
+            .proofs
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect())
+    }
+    async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
+        if let Some((m, d)) = self
             .state
             .borrow_mut()
             .proofs
             .iter_mut()
             .find(|(m, _)| m.id == id)
         {
-            m.state = state;
+            m.note = note_enc.into();
+            *d = data_enc.to_vec();
         }
         Ok(())
+    }
+    async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
+        let open = {
+            let s = self.state.borrow();
+            let order_ok = s
+                .orders
+                .iter()
+                .any(|o| o.id == w.order_id && !w.blocking().contains(&o.order.status));
+            let proof_ok = w.proof.is_none_or(|(pid, _)| {
+                s.proofs.iter().any(|(m, _)| {
+                    m.id == pid && m.order_id == w.order_id && m.state == ProofState::Pending
+                })
+            });
+            order_ok && proof_ok
+        };
+        if !open {
+            return Ok(false);
+        }
+        if let Some(m) = w.message {
+            self.insert_message(m).await?;
+        }
+        if let Some((from, to)) = w.status {
+            let mut s = self.state.borrow_mut();
+            if let Some(o) = s
+                .orders
+                .iter_mut()
+                .find(|o| o.id == w.order_id && o.order.status == from)
+            {
+                o.order.status = to;
+                o.updated_at = w.now.into();
+            }
+        }
+        if let Some((pid, state)) = w.proof
+            && let Some((m, _)) = self
+                .state
+                .borrow_mut()
+                .proofs
+                .iter_mut()
+                .find(|(m, _)| m.id == pid)
+        {
+            m.state = state;
+        }
+        Ok(true)
     }
     async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64> {
         let id = self.next_id();
@@ -278,6 +345,47 @@ impl Store for MemoryStore {
     }
     async fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()> {
         self.with_inquiry(id, |q| q.inquiry.pii = pii.clone())
+    }
+    async fn delete_order(&self, order_id: i64) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        s.orders.retain(|o| o.id != order_id);
+        s.proofs.retain(|(m, _)| m.order_id != order_id);
+        s.messages.retain(|m| m.order_id != order_id);
+        s.tokens.retain(|_, (id, _)| *id != order_id);
+        Ok(())
+    }
+    async fn delete_inquiry(&self, id: i64) -> StoreResult<()> {
+        self.state.borrow_mut().inquiries.retain(|q| q.id != id);
+        Ok(())
+    }
+    async fn purge(&self, b: &PurgeBefore) -> StoreResult<PurgeReport> {
+        let doomed: Vec<i64> = self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .filter(|o| {
+                let closed = matches!(
+                    o.order.status,
+                    OrderStatus::Completed | OrderStatus::Cancelled
+                );
+                (closed && o.updated_at < b.closed_orders) || o.updated_at < b.any_order
+            })
+            .map(|o| o.id)
+            .collect();
+        for id in &doomed {
+            self.delete_order(*id).await?;
+        }
+        let mut s = self.state.borrow_mut();
+        let q_before = s.inquiries.len();
+        s.inquiries.retain(|q| q.updated_at >= b.inquiries);
+        let t_before = s.tokens.len();
+        s.tokens.retain(|_, (_, exp)| exp.as_str() > b.now.as_str());
+        Ok(PurgeReport {
+            orders: doomed.len() as u32,
+            inquiries: (q_before - s.inquiries.len()) as u32,
+            tokens: (t_before - s.tokens.len()) as u32,
+        })
     }
     async fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32> {
         let mut s = self.state.borrow_mut();

@@ -22,6 +22,11 @@ pub enum Confirmation {
     Inquiry {
         reference: String,
     },
+    /// A fresh status link, asked for on the status page; goes only to the email on the order.
+    StatusLink {
+        order_number: String,
+        token: String,
+    },
 }
 
 pub trait Mailer {
@@ -51,7 +56,7 @@ impl Confirmation {
     /// Display name shown as the sender.
     pub fn sender_name(&self) -> &'static str {
         match self {
-            Confirmation::Order { .. } => "Hoksi Haus",
+            Confirmation::Order { .. } | Confirmation::StatusLink { .. } => "Hoksi Haus",
             Confirmation::Inquiry { .. } => "Catch up with Alice",
         }
     }
@@ -63,6 +68,9 @@ impl Confirmation {
             }
             Confirmation::Inquiry { reference } => {
                 format!("We received your inquiry {reference}")
+            }
+            Confirmation::StatusLink { order_number, .. } => {
+                format!("Your link for Hoksi Haus order {order_number}")
             }
         }
     }
@@ -85,10 +93,24 @@ impl Confirmation {
                  Check your order's status and see proofs of your design here:\n\
                  {origin}/hoksi-haus/order-status#t={token}\n\n\
                  Please keep this link to yourself: anyone who has it can see your order. \
-                 If you lose it, you can look up your order at {origin}/hoksi-haus/order-status \
-                 with your order number and this email address.\n\n\
+                 It works for {days} days. If it stops working or you lose it, enter your order \
+                 number and this email address at {origin}/hoksi-haus/order-status and we'll \
+                 email you a new one.\n\n\
                  Hoksi Haus\n",
                 kind = kind.label(),
+                days = crate::handlers::TOKEN_TTL_DAYS,
+            ),
+            Confirmation::StatusLink {
+                order_number,
+                token,
+            } => format!(
+                "Here's a new link to your order {order_number}:\n\
+                 {origin}/hoksi-haus/order-status#t={token}\n\n\
+                 It works for {days} days. Any earlier link to this order no longer works.\n\n\
+                 If you didn't ask for this, you can ignore this email; nobody else received \
+                 the link.\n\n\
+                 Hoksi Haus\n",
+                days = crate::handlers::TOKEN_TTL_DAYS,
             ),
             Confirmation::Inquiry { reference } => format!(
                 "Thank you for getting in touch.\n\n\
@@ -165,7 +187,7 @@ mod tests {
         let t = c.text("https://example.dev/");
         assert!(t.contains("HH-ABCD2345"));
         assert!(t.contains("https://example.dev/hoksi-haus/order-status#t=tok_123\n"));
-        assert!(t.contains("look up your order at https://example.dev/hoksi-haus/order-status "));
+        assert!(t.contains("email address at https://example.dev/hoksi-haus/order-status "));
     }
 
     #[test]

@@ -149,7 +149,7 @@ pub fn Shell(children: Children) -> impl IntoView {
                             }).collect_view()}
                         </nav>
                         <span>
-                            "© " {year} " Alice Foronda. All rights reserved. This site sets no cookies and uses no analytics. "
+                            "© " {year} " Alice Foronda. All rights reserved. This site sets no cookies of its own and uses no analytics. "
                             <a href="/privacy" class="font-semibold underline underline-offset-2 hover:text-white">"Privacy"</a>
                         </span>
                     </div>

@@ -138,7 +138,27 @@ fn config(env: &Env) -> Config {
 }
 
 /// Bodies bigger than this aren't read at all (the handlers apply the exact per-route limits).
-const MAX_READ_BYTES: usize = orders::MAX_PROOF_BYTES + 64 * 1024;
+const MAX_READ_BYTES: usize = crate::handlers::MAX_PROOF_UPLOAD_BYTES + 64 * 1024;
+
+/// Reads the body in chunks and stops as soon as it passes `MAX_READ_BYTES`, so a body sent
+/// without a length (chunked) can't make the Worker buffer more than that.
+async fn read_body_capped(req: &mut Request) -> Result<Option<Vec<u8>>> {
+    use futures_util::StreamExt;
+    let mut out = Vec::new();
+    let mut stream = match req.stream() {
+        Ok(s) => s,
+        // No body at all.
+        Err(_) => return Ok(Some(out)),
+    };
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if out.len() + chunk.len() > MAX_READ_BYTES {
+            return Ok(None);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Some(out))
+}
 
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
@@ -160,11 +180,11 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
     } else if declared_len > MAX_READ_BYTES {
         return to_response(handlers::error(413, "The request is too large."));
     } else {
-        let b = req.bytes().await.unwrap_or_default();
-        if b.len() > MAX_READ_BYTES {
-            return to_response(handlers::error(413, "The request is too large."));
+        match read_body_capped(&mut req).await {
+            Ok(Some(b)) => b,
+            Ok(None) => return to_response(handlers::error(413, "The request is too large.")),
+            Err(_) => return to_response(handlers::error(400, "We couldn't read the request.")),
         }
-        b
     };
     let api_req = ApiRequest {
         method,
@@ -209,6 +229,40 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         mailer,
     };
     to_response(handlers::handle(&ctx, &api_req).await)
+}
+
+/// Daily clean-up (cron in wrangler.toml): retention deletes and expired links.
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _sctx: ScheduleContext) {
+    let result = async {
+        let cfg = config(&env);
+        let store = D1Store { db: env.d1("DB")? };
+        let ts = HttpTurnstile { secret: None };
+        let cache = JWKS.with(Rc::clone);
+        let ctx = Ctx {
+            store: &store,
+            turnstile: &ts,
+            jwks: &HttpJwks,
+            jwks_cache: &cache,
+            clock: &JsClock,
+            config: &cfg,
+            notifier: &NoopNotifier,
+            mailer: &NoopMailer,
+        };
+        handlers::purge(&ctx)
+            .await
+            .map_err(|e| worker::Error::RustError(format!("{e:?}")))
+    }
+    .await;
+    match result {
+        Ok(r) => console_log!(
+            "purge: {} orders, {} inquiries, {} links deleted",
+            r.orders,
+            r.inquiries,
+            r.tokens
+        ),
+        Err(e) => console_error!("purge failed: {e}"),
+    }
 }
 
 fn to_response(api: ApiResponse) -> Result<Response> {
@@ -320,18 +374,15 @@ impl<'a> Resend<'a> {
                     .with_headers(headers)
                     .with_body(Some(JsValue::from_str(&body)));
                 let req = Request::new_with_init(confirm::RESEND_URL, &init)?;
-                let mut resp = Fetch::Request(req).send().await?;
+                let resp = Fetch::Request(req).send().await?;
                 let code = resp.status_code();
-                let text = resp.text().await.unwrap_or_default();
-                Ok::<_, worker::Error>((code, text))
+                Ok::<_, worker::Error>(code)
             }
             .await;
+            // Only the status code: Resend's error text can repeat the recipient's address.
             match result {
-                Ok((code, _)) if (200..300).contains(&code) => console_log!("email sent: {what}"),
-                Ok((code, text)) => {
-                    let short: String = text.chars().take(300).collect();
-                    console_error!("email failed: {what}: Resend answered {code}: {short}")
-                }
+                Ok(code) if (200..300).contains(&code) => console_log!("email sent: {what}"),
+                Ok(code) => console_error!("email failed: {what}: Resend answered {code}"),
                 Err(e) => console_error!("email failed: {what}: {e}"),
             }
         });
@@ -345,6 +396,7 @@ impl Mailer for Resend<'_> {
         let what = match &c {
             Confirmation::Order { order_number, .. } => format!("confirmation {order_number}"),
             Confirmation::Inquiry { reference } => format!("confirmation {reference}"),
+            Confirmation::StatusLink { order_number, .. } => format!("status link {order_number}"),
         };
         self.send(body, what);
     }

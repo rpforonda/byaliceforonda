@@ -83,3 +83,7 @@ EMAIL_FROM = "hello@mail.catchupwithalice.com"
 
 [observability]
 enabled = true
+
+# Daily clean-up: retention deletes and expired order links (worker/src/glue.rs `scheduled`).
+[triggers]
+crons = ["17 3 * * *"]

@@ -8,9 +8,9 @@
 //!   and random tokens. Only the Worker uses it.
 
 pub mod api;
-pub mod form;
 #[cfg(feature = "server")]
 pub mod crypto;
+pub mod form;
 
 /// Most colours a custom 3D print can have (the printer's hardware limit today). Raise this one
 /// value when the hardware allows more; the form and the Worker both follow it.
@@ -20,6 +20,15 @@ pub const MAX_3D_PRINT_COLORS: usize = 2;
 /// 2 MB; the admin page shrinks photos to fit before uploading (longest side
 /// [`PROOF_MAX_DIMENSION`] px, JPEG).
 pub const MAX_PROOF_BYTES: usize = 1_500_000;
+
+/// Status links stop working after this many days; customers can ask for a new one by email.
+pub const TOKEN_TTL_DAYS: i64 = 90;
+/// Completed or cancelled orders are deleted this many days after their last change.
+pub const RETAIN_CLOSED_ORDER_DAYS: i64 = 90;
+/// Any order is deleted after this many days without a change (orders nobody closed).
+pub const RETAIN_ANY_ORDER_DAYS: i64 = 365;
+/// Collaboration inquiries are deleted after this many days without a change.
+pub const RETAIN_INQUIRY_DAYS: i64 = 180;
 pub const PROOF_MAX_DIMENSION: u32 = 2000;
 
 /// Days the studio usually needs for an order (shown on the Hoksi Haus page).

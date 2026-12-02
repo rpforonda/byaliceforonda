@@ -23,6 +23,7 @@ use std::fmt;
 const VERSION: &str = "v1";
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
+const MAX_KEY_ID_LEN: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CryptoError {
@@ -78,7 +79,7 @@ pub fn decode_key(b64: &str) -> Result<[u8; 32], CryptoError> {
 
 fn check_key_id(id: &str) -> Result<(), CryptoError> {
     let ok = !id.is_empty()
-        && id.len() <= 32
+        && id.len() <= MAX_KEY_ID_LEN
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -247,6 +248,84 @@ impl Keyring {
     pub fn reencrypt(&self, stored: &str) -> Result<String, CryptoError> {
         self.encrypt(&self.decrypt(stored)?)
     }
+
+    /// Encrypts binary data (a proof image): `"v1.<key_id>."` in ASCII, then nonce and
+    /// ciphertext as raw bytes, so a BLOB column doesn't grow by base64's third.
+    pub fn encrypt_bytes(&self, plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let nonce: [u8; NONCE_LEN] = random_bytes()?;
+        let prefix = format!("{VERSION}.{}", self.current.id);
+        let aad = format!("{prefix}.bin");
+        let ct = self
+            .current
+            .cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| CryptoError::Decrypt)?;
+        let mut out = Vec::with_capacity(prefix.len() + 1 + NONCE_LEN + ct.len());
+        out.extend_from_slice(prefix.as_bytes());
+        out.push(b'.');
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ct);
+        Ok(out)
+    }
+
+    /// The key id binary data was encrypted with.
+    pub fn key_id_of_bytes(stored: &[u8]) -> Result<&str, CryptoError> {
+        let rest = stored
+            .strip_prefix(VERSION.as_bytes())
+            .and_then(|r| r.strip_prefix(b"."))
+            .ok_or(CryptoError::Malformed)?;
+        let end = rest
+            .iter()
+            .take(MAX_KEY_ID_LEN + 1)
+            .position(|&b| b == b'.')
+            .ok_or(CryptoError::Malformed)?;
+        let id = std::str::from_utf8(&rest[..end]).map_err(|_| CryptoError::Malformed)?;
+        if id.is_empty() {
+            return Err(CryptoError::Malformed);
+        }
+        Ok(id)
+    }
+
+    pub fn decrypt_bytes(&self, stored: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let id = Self::key_id_of_bytes(stored)?;
+        let start = VERSION.len() + 1 + id.len() + 1;
+        let key = if id == self.current.id {
+            &self.current
+        } else {
+            match &self.previous {
+                Some(k) if k.id == id => k,
+                _ => return Err(CryptoError::UnknownKey(id.to_string())),
+            }
+        };
+        let blob = &stored[start..];
+        if blob.len() < NONCE_LEN + TAG_LEN {
+            return Err(CryptoError::Malformed);
+        }
+        let (nonce, ct) = blob.split_at(NONCE_LEN);
+        let aad = format!("{VERSION}.{id}.bin");
+        key.cipher
+            .decrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: ct,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .map_err(|_| CryptoError::Decrypt)
+    }
+
+    /// True when binary data was encrypted with a key other than the current one.
+    pub fn bytes_need_rotation(&self, stored: &[u8]) -> bool {
+        Self::key_id_of_bytes(stored)
+            .map(|id| id != self.current.id)
+            .unwrap_or(true)
+    }
 }
 
 /// HMAC-SHA256 of `data`, lowercase hex.
@@ -376,6 +455,33 @@ mod tests {
             .decode(a.splitn(3, '.').nth(2).unwrap())
             .unwrap();
         assert_eq!(blob.len(), NONCE_LEN + "Sam Example".len() + TAG_LEN);
+    }
+
+    #[test]
+    fn bytes_round_trip_rotation_and_tamper() {
+        let old = Keyring::new("1", &K1).unwrap();
+        let data = b"\x89PNG fake image bytes with a . in them".to_vec();
+        let enc = old.encrypt_bytes(&data).unwrap();
+        assert!(enc.starts_with(b"v1.1."));
+        assert_eq!(enc.len(), 5 + NONCE_LEN + data.len() + TAG_LEN);
+        assert_eq!(old.decrypt_bytes(&enc).unwrap(), data);
+        let ring = Keyring::new("2", &K2)
+            .unwrap()
+            .with_previous("1", &K1)
+            .unwrap();
+        assert!(ring.bytes_need_rotation(&enc));
+        assert_eq!(ring.decrypt_bytes(&enc).unwrap(), data);
+        assert!(!ring.bytes_need_rotation(&ring.encrypt_bytes(&data).unwrap()));
+        let mut bad = enc.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert_eq!(old.decrypt_bytes(&bad), Err(CryptoError::Decrypt));
+        assert_eq!(
+            old.decrypt_bytes(b"plain image"),
+            Err(CryptoError::Malformed)
+        );
+        // a text value can't be read back as bytes, or the other way round
+        let text = old.encrypt("x").unwrap();
+        assert!(old.decrypt_bytes(text.as_bytes()).is_err());
     }
 
     #[test]

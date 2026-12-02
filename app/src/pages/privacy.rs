@@ -10,7 +10,7 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/privacy",
         "Privacy | Alice Foronda",
-        "What happens to your information on catchupwithalice.com: no cookies or analytics, plus how the newsletter, collaboration inquiries and Hoksi Haus requests handle your details.",
+        "What happens to your information on catchupwithalice.com: no cookies or analytics of its own, plus how the newsletter, collaboration inquiries and Hoksi Haus requests handle your details.",
     )
 }
 
@@ -37,9 +37,11 @@ pub fn Page() -> impl IntoView {
 
                 <h2>"browsing this site"</h2>
                 <ul>
-                    // TODO(privacy): confirm Cloudflare sets no cookies on this zone (e.g. __cf_bm from
-                    // bot protection) and that Cloudflare Web Analytics is off.
-                    <li>"The site sets no cookies and has no analytics, ads or tracking."</li>
+                    <li>
+                        "The site's own pages set no cookies and have no analytics, ads or tracking. The \
+                         services named below (Cloudflare's spam check on the forms, and MailerLite's sign-up \
+                         window if you open it) may set their own cookies, for their purposes only."
+                    </li>
                     <li>
                         "Its fonts and images are served from the site itself, not from Google or other services."
                     </li>
@@ -62,9 +64,9 @@ pub fn Page() -> impl IntoView {
 
                 <h2>"newsletter"</h2>
                 <p>
-                    "On the book page, a sign-up window for Crosby's Crew opens after a few seconds or when you \
-                     scroll down. It's provided by MailerLite, so your browser connects to MailerLite when the \
-                     window appears. If you sign up, MailerLite stores your email address so Alice can send you \
+                    "On the book page, the \"Join Crosby's Crew\" button opens a sign-up window. It's provided \
+                     by MailerLite, so your browser connects to MailerLite only when you open the window; \
+                     MailerLite may set its own cookies inside it. If you sign up, MailerLite stores your email address so Alice can send you \
                      the newsletter. Every email has an unsubscribe link. See "
                     <a
                         href="https://www.mailerlite.com/legal/privacy-policy"
@@ -102,8 +104,6 @@ pub fn Page() -> impl IntoView {
                     </a> ")."
                 </p>
                 <ul>
-                    // TODO(privacy): the order-status page also sends proof feedback and messages; say
-                    // whether they're stored and encrypted.
                     <li>
                         <strong>"What's collected:"</strong>
                         " your name, email address, phone number (optional), your address if you'd like it \
@@ -115,11 +115,23 @@ pub fn Page() -> impl IntoView {
                         " only to reply to your request, agree the design, price and date, and \
                          make your banner. It's never sold or used for marketing."
                     </li>
-                    // TODO(privacy): confirm the Worker/D1 setup actually deletes orders once they're done.
+                    <li>
+                        <strong>"Messages and proofs:"</strong>
+                        " the messages, change requests and proof images on your order's status page are \
+                         stored encrypted, like the rest of your order."
+                    </li>
+                    <li>
+                        <strong>"Your status link:"</strong>
+                        " it works for " {orders::TOKEN_TTL_DAYS} " days. If you ask for a new one, it's \
+                         emailed to the address on the order and the old one stops working."
+                    </li>
                     <li>
                         <strong>"How long it's kept:"</strong>
-                        " only as long as it's needed for your request and order, \
-                         then it's deleted."
+                        " an order is deleted automatically " {orders::RETAIN_CLOSED_ORDER_DAYS} " days after \
+                         it's completed or cancelled, and any order is deleted after "
+                        {orders::RETAIN_ANY_ORDER_DAYS} " days without a change. You can ask for it to be \
+                         deleted sooner. Cloudflare's database backups keep deleted data for up to 30 days, \
+                         and Resend keeps copies of the emails it delivered for its own retention period."
                     </li>
                     <li>
                         <strong>"Children under 13:"</strong>
@@ -147,10 +159,10 @@ pub fn Page() -> impl IntoView {
                         " only to reply to your inquiry and discuss a possible collaboration. It's never sold or \
                          used for marketing."
                     </li>
-                    // TODO(privacy): confirm how long inquiries are kept and that they're deleted after.
                     <li>
                         <strong>"How long it's kept:"</strong>
-                        " only as long as it's needed to discuss your inquiry, then it's deleted."
+                        " an inquiry is deleted automatically " {orders::RETAIN_INQUIRY_DAYS} " days after its \
+                         last change, or sooner if you ask. Backups keep it for up to 30 days after that."
                     </li>
                 </ul>
 

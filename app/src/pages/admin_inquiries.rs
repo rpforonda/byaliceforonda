@@ -212,6 +212,29 @@ fn InquiryDetail(q: InqCtx, reference: String) -> impl IntoView {
                     <InquiryInfo d=d />
                     <InquiryStatusForm d=d />
                 </div>
+                <section class="hoksi-card mt-6 p-4 md:p-5">
+                    <h3 class="text-lg font-black lowercase">"deletion"</h3>
+                    <p class="mt-1 text-sm">
+                        "Inquiries are deleted automatically " {orders::RETAIN_INQUIRY_DAYS}
+                        " days after their last change."
+                    </p>
+                    <button
+                        type="button"
+                        class="order-button-outline mt-3"
+                        prop:disabled=move || d.busy.get()
+                        on:click=move |_| {
+                            #[cfg(feature = "hydrate")]
+                            if crate::pages::admin::confirm(&format!(
+                                "Delete inquiry {} for good? This can't be undone.",
+                                d.reference.get_value()
+                            )) {
+                                net::delete(d);
+                            }
+                        }
+                    >
+                        "delete inquiry"
+                    </button>
+                </section>
             }
             .into_any(),
         }}
@@ -399,7 +422,7 @@ pub(crate) fn KeyRotation(ctx: Ctx) -> impl IntoView {
                     if calls == 0 {
                         text
                     } else {
-                        format!("{text} Re-encrypted {o} orders, {m} messages and {i} inquiries in {calls} batches.")
+                        format!("{text} Re-encrypted {o} orders, {m} messages and proofs, and {i} inquiries in {calls} batches.")
                     }
                 }}
             </p>
@@ -411,7 +434,7 @@ pub(crate) fn KeyRotation(ctx: Ctx) -> impl IntoView {
 mod net {
     use super::{DetailCtx, InqCtx, Load, RotateBatch, Rotation};
     use crate::pages::admin::Ctx;
-    use crate::pages::admin::net::{encode, get, handle, run};
+    use crate::pages::admin::net::{delete_request, encode, get, handle, run};
     use gloo_net::http::Request;
     use leptos::prelude::*;
     use leptos::task::spawn_local;
@@ -474,6 +497,30 @@ mod net {
         });
     }
 
+    pub(super) fn delete(d: DetailCtx) {
+        if d.busy.get_untracked() {
+            return;
+        }
+        d.busy.set(true);
+        d.message.set("Deleting…".into());
+        spawn_local(async move {
+            let result = delete_request(&url(d)).await;
+            d.busy.try_set(false);
+            match result {
+                Ok(()) => {
+                    d.q.page
+                        .notice
+                        .set(format!("Inquiry {} deleted.", d.reference.get_value()));
+                    d.q.selected.set(None);
+                    d.q.reload.update(|n| *n += 1);
+                }
+                Err(f) => {
+                    d.message.try_set(handle(d.q.page, f).unwrap_or_default());
+                }
+            }
+        });
+    }
+
     pub(super) fn patch(d: DetailCtx, body: AdminInquiryUpdate) {
         if d.busy.get_untracked() {
             return;
@@ -510,7 +557,12 @@ mod net {
                 match run::<RotateBatch>(request).await {
                     Ok(b) => {
                         let Some((o, m, i, calls)) = totals.try_update(|t| {
-                            *t = (t.0 + b.orders, t.1 + b.messages, t.2 + b.inquiries, t.3 + 1);
+                            *t = (
+                                t.0 + b.orders,
+                                t.1 + b.messages + b.proofs,
+                                t.2 + b.inquiries,
+                                t.3 + 1,
+                            );
                             *t
                         }) else {
                             return; // the page has gone

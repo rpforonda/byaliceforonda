@@ -167,6 +167,19 @@ impl TestEnv {
         )
         .await
     }
+    async fn purge(&self) -> worker_api::store::PurgeReport {
+        let ctx = Ctx {
+            store: &self.store,
+            turnstile: &self.turnstile,
+            jwks: &self.jwks,
+            jwks_cache: &self.cache,
+            clock: &self.clock,
+            config: &self.config,
+            notifier: &self.notices,
+            mailer: &self.mails,
+        };
+        handlers::purge(&ctx).await.unwrap()
+    }
     fn dump(&self) -> String {
         format!("{:?}", self.store.state.borrow())
     }
@@ -194,16 +207,18 @@ const PNG: &[u8] = &[
     0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
 ];
 
+fn proof_req(order: &str, content_type: &str, data: &[u8], note: &str) -> ApiRequest {
+    use base64::Engine as _;
+    ApiRequest::new("POST", &format!("/api/admin/orders/{order}/proofs")).json(&AdminProofUpload {
+        note: note.into(),
+        content_type: content_type.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(data),
+    })
+}
+
 async fn upload(env: &TestEnv, order: &str) -> i64 {
     let r = env
-        .admin(
-            ApiRequest::new(
-                "POST",
-                &format!("/api/admin/orders/{order}/proofs?note=First+draft"),
-            )
-            .header("content-type", "image/png")
-            .body(PNG),
-        )
+        .admin(proof_req(order, "image/png", PNG, "First draft"))
         .await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
@@ -374,7 +389,7 @@ async fn valid_order_is_encrypted_and_status_hides_pii() {
 }
 
 #[tokio::test]
-async fn lookup_answers_alike_and_issues_new_token() {
+async fn lookup_answers_alike_and_emails_new_link() {
     let env = TestEnv::new();
     let created = env.place().await;
     let look = |n: &str, e: &str| {
@@ -384,30 +399,42 @@ async fn lookup_answers_alike_and_issues_new_token() {
             turnstile_token: PASS.into(),
         })
     };
+    let mails_before = env.mails.0.borrow().len();
     let wrong_email = env
         .call(look(&created.order_number, "other@example.com"))
         .await;
     let wrong_number = env.call(look("HH-00000000", "samira@example.com")).await;
     let garbage = env.call(look("nonsense", "samira@example.com")).await;
-    assert_eq!(wrong_email.status, 404);
-    assert_eq!(wrong_number.status, 404);
-    assert_eq!(wrong_email.body, wrong_number.body);
-    assert_eq!(garbage.body, wrong_number.body);
-
     let ok = env
         .call(look(
             &created.order_number.to_lowercase(),
             "  SAMIRA@example.COM ",
         ))
         .await;
-    assert_eq!(ok.status, 200);
+    for r in [&wrong_email, &wrong_number, &garbage, &ok] {
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, ok.body, "every lookup answers the same");
+    }
     let t: LookupResponse = serde_json::from_slice(&ok.body).unwrap();
-    assert_ne!(t.status_token, created.status_token);
-    assert_eq!(env.status(&t.status_token).await.status, 200);
+    assert!(t.emailed);
+    assert!(!String::from_utf8_lossy(&ok.body).contains(&created.status_token));
+
+    let (count, last) = {
+        let mails = env.mails.0.borrow();
+        (mails.len(), mails.last().cloned().unwrap())
+    };
+    assert_eq!(count, mails_before + 1, "only the match gets a mail");
+    let (to, c) = last;
+    assert_eq!(to, "Samira@Example.com", "sent to the address on the order");
+    let Confirmation::StatusLink { token, .. } = c else {
+        panic!("expected a status link, got {c:?}");
+    };
+    assert_ne!(token, created.status_token);
+    assert_eq!(env.status(&token).await.status, 200);
     assert_eq!(
         env.status(&created.status_token).await.status,
-        200,
-        "old tokens keep working"
+        404,
+        "a new link revokes the old ones"
     );
 
     let bad_turnstile = env
@@ -619,16 +646,9 @@ async fn proofs_upload_fetch_and_feedback() {
 
     let too_big = vec![0xFFu8; orders::MAX_PROOF_BYTES + 1];
     let r = env
-        .admin(
-            ApiRequest::new(
-                "POST",
-                &format!("/api/admin/orders/{}/proofs", a.order_number),
-            )
-            .header("content-type", "image/jpeg")
-            .body(too_big),
-        )
+        .admin(proof_req(&a.order_number, "image/jpeg", &too_big, ""))
         .await;
-    assert_eq!(r.status, 413);
+    assert_eq!(r.status, 413, "{}", String::from_utf8_lossy(&r.body));
     assert!(
         r.json_value()["error"]
             .as_str()
@@ -636,25 +656,11 @@ async fn proofs_upload_fetch_and_feedback() {
             .contains("at most 1.5 MB")
     );
     let r = env
-        .admin(
-            ApiRequest::new(
-                "POST",
-                &format!("/api/admin/orders/{}/proofs", a.order_number),
-            )
-            .header("content-type", "image/jpeg")
-            .body(PNG),
-        )
+        .admin(proof_req(&a.order_number, "image/jpeg", PNG, ""))
         .await;
     assert_eq!(r.status, 400, "PNG bytes labelled JPEG");
     let r = env
-        .admin(
-            ApiRequest::new(
-                "POST",
-                &format!("/api/admin/orders/{}/proofs", a.order_number),
-            )
-            .header("content-type", "image/gif")
-            .body(b"GIF89a".to_vec()),
-        )
+        .admin(proof_req(&a.order_number, "image/gif", b"GIF89a", ""))
         .await;
     assert_eq!(r.status, 415);
     assert!(env.store.state.borrow().proofs.is_empty());
@@ -665,6 +671,15 @@ async fn proofs_upload_fetch_and_feedback() {
     assert_eq!(v.status, OrderStatus::AwaitingFeedback);
     assert_eq!(v.proofs[0].note, "First draft");
     assert_eq!(v.proofs[0].state, ProofState::Pending);
+    {
+        let st = env.store.state.borrow();
+        let (meta, data) = &st.proofs[0];
+        assert!(
+            !meta.note.contains("First draft"),
+            "note stored in the clear"
+        );
+        assert_ne!(data.as_slice(), PNG, "image stored in the clear");
+    }
 
     let fetch = |token: &str| {
         ApiRequest::new("GET", &format!("/api/orders/proofs/{pid}")).header("x-order-token", token)
@@ -750,6 +765,13 @@ async fn proofs_upload_fetch_and_feedback() {
     let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v.proofs[0].state, ProofState::ChangesRequested);
     assert_eq!(v.messages[0].body, "Bigger dinosaur please");
+    assert_eq!(
+        env.call(fb(&a.status_token, Some(pid), true, ""))
+            .await
+            .status,
+        409,
+        "a decided proof can't be decided again"
+    );
     assert_eq!(v.messages[0].author, Author::Customer);
     assert!(
         !env.dump().contains("Bigger dinosaur"),
@@ -792,6 +814,23 @@ async fn proofs_upload_fetch_and_feedback() {
     assert_eq!(d.admin_notes, "Paid in cash");
     assert_eq!(d.view.messages.last().unwrap().author, Author::Studio);
     assert!(!env.dump().contains("Paid in cash"));
+    let pid3 = upload(&env, &a.order_number).await;
+    env.admin(
+        ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", a.order_number)).json(
+            &AdminUpdate {
+                status: Some(OrderStatus::Ready),
+                admin_notes: None,
+            },
+        ),
+    )
+    .await;
+    assert_eq!(
+        env.call(fb(&a.status_token, Some(pid3), true, ""))
+            .await
+            .status,
+        409,
+        "no proof decisions once the order is ready"
+    );
     let r = env
         .admin(
             ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", a.order_number)).body("{}"),
@@ -873,6 +912,7 @@ async fn key_rotation_reencrypts_everything() {
         RotateReport {
             orders: 1,
             messages: 1,
+            proofs: 1,
             inquiries: 1,
             done: true,
         }
@@ -888,6 +928,7 @@ async fn key_rotation_reencrypts_everything() {
         RotateReport {
             orders: 0,
             messages: 0,
+            proofs: 0,
             inquiries: 0,
             done: true,
         }
@@ -1073,4 +1114,125 @@ async fn inquiries() {
         assert_eq!(env.call(post(&inquiry())).await.status, 201);
     }
     assert_eq!(env.call(post(&inquiry())).await.status, 429);
+}
+
+#[tokio::test]
+async fn links_expire_and_can_be_revoked() {
+    let env = TestEnv::new();
+    let a = env.place().await;
+    assert_eq!(env.status(&a.status_token).await.status, 200);
+    let r = env
+        .admin(ApiRequest::new(
+            "POST",
+            &format!("/api/admin/orders/{}/revoke-links", a.order_number),
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(env.status(&a.status_token).await.status, 404);
+
+    let b = env.place().await;
+    env.clock
+        .advance_secs((handlers::TOKEN_TTL_DAYS * 86_400) + 1);
+    assert_eq!(env.status(&b.status_token).await.status, 404, "expired");
+}
+
+#[tokio::test]
+async fn closed_orders_take_no_messages() {
+    let env = TestEnv::new();
+    let a = env.place().await;
+    env.admin(
+        ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", a.order_number)).json(
+            &AdminUpdate {
+                status: Some(OrderStatus::Completed),
+                admin_notes: None,
+            },
+        ),
+    )
+    .await;
+    let r = env
+        .call(
+            ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+                token: a.status_token.clone(),
+                proof_id: None,
+                approve: false,
+                message: "Hello?".into(),
+                turnstile_token: PASS.into(),
+            }),
+        )
+        .await;
+    assert_eq!(r.status, 409);
+    assert_eq!(
+        env.admin(proof_req(&a.order_number, "image/png", PNG, ""))
+            .await
+            .status,
+        409,
+        "no proofs on a closed order"
+    );
+}
+
+#[tokio::test]
+async fn admin_deletes_and_retention() {
+    let env = TestEnv::new();
+    let a = env.place().await;
+    upload(&env, &a.order_number).await;
+    let r = env
+        .admin(ApiRequest::new(
+            "DELETE",
+            &format!("/api/admin/orders/{}", a.order_number),
+        ))
+        .await;
+    assert_eq!(r.status, 204);
+    assert_eq!(env.status(&a.status_token).await.status, 404);
+    {
+        let st = env.store.state.borrow();
+        assert!(st.orders.is_empty() && st.proofs.is_empty() && st.tokens.is_empty());
+    }
+
+    let inq: InquiryCreated = serde_json::from_slice(
+        &env.call(ApiRequest::new("POST", "/api/inquiries").json(&inquiry()))
+            .await
+            .body,
+    )
+    .unwrap();
+    let r = env
+        .admin(ApiRequest::new(
+            "DELETE",
+            &format!("/api/admin/inquiries/{}", inq.reference),
+        ))
+        .await;
+    assert_eq!(r.status, 204);
+    assert!(env.store.state.borrow().inquiries.is_empty());
+
+    // Retention: a completed order goes after RETAIN_CLOSED_ORDER_DAYS, an open one stays until
+    // RETAIN_ANY_ORDER_DAYS; inquiries after RETAIN_INQUIRY_DAYS.
+    let done = env.place().await;
+    let open = env.place().await;
+    env.call(ApiRequest::new("POST", "/api/inquiries").json(&inquiry()))
+        .await;
+    env.admin(
+        ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", done.order_number)).json(
+            &AdminUpdate {
+                status: Some(OrderStatus::Completed),
+                admin_notes: None,
+            },
+        ),
+    )
+    .await;
+    let day = 86_400;
+    env.clock.advance_secs(day);
+    let r = env.purge().await;
+    assert_eq!((r.orders, r.inquiries), (0, 0));
+    env.clock
+        .advance_secs(handlers::RETAIN_CLOSED_ORDER_DAYS * day);
+    let r = env.purge().await;
+    assert_eq!(r.orders, 1);
+    assert_eq!(env.status(&done.status_token).await.status, 404);
+    assert_eq!(env.store.order_count(), 1);
+    env.clock.advance_secs(handlers::RETAIN_INQUIRY_DAYS * day);
+    assert_eq!(env.purge().await.inquiries, 1);
+    env.clock
+        .advance_secs(handlers::RETAIN_ANY_ORDER_DAYS * day);
+    assert_eq!(env.purge().await.orders, 1);
+    assert_eq!(env.store.order_count(), 0);
+    let _ = open;
 }

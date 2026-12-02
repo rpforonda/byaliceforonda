@@ -348,7 +348,7 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
                 <p class="mt-2 font-semibold">{move || ctx.lookup_note.get()}</p>
             </Show>
             <p class="mt-2">
-                "Enter your order number (it starts with HH-) and the email address you used for the order."
+                "Lost your link? Enter your order number (it starts with HH-) and the email address you used for the order, and we'll email you a new link."
             </p>
             <form class="mt-4 space-y-4" on:submit=submit novalidate>
                 <div>
@@ -383,7 +383,7 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
                 <Check ctx=ctx />
                 <ErrorText error=error />
                 <button type="submit" class="hoksi-button" prop:disabled=move || ctx.busy.get()>
-                    {move || if ctx.busy.get() { "looking…" } else { "find my order" }}
+                    {move || if ctx.busy.get() { "sending…" } else { "email me a link" }}
                 </button>
             </form>
         </div>
@@ -392,13 +392,27 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
 
 // ---------- the order ----------
 
+/// Whether the order still takes proof decisions (the Worker refuses them once it's ready,
+/// completed or cancelled).
+fn decidable(ctx: Ctx) -> bool {
+    ctx.order.with(|o| {
+        o.as_ref().is_some_and(|o| {
+            !matches!(
+                o.status,
+                OrderStatus::Ready | OrderStatus::Completed | OrderStatus::Cancelled
+            )
+        })
+    })
+}
+
 #[component]
 fn OrderView(ctx: Ctx) -> impl IntoView {
     let has_pending = move || {
-        ctx.order.with(|o| {
-            o.as_ref()
-                .is_some_and(|o| o.proofs.iter().any(|p| p.state == ProofState::Pending))
-        })
+        decidable(ctx)
+            && ctx.order.with(|o| {
+                o.as_ref()
+                    .is_some_and(|o| o.proofs.iter().any(|p| p.state == ProofState::Pending))
+            })
     };
     let can_message = move || {
         ctx.order.with(|o| {
@@ -445,7 +459,7 @@ fn OrderView(ctx: Ctx) -> impl IntoView {
                                         .unwrap_or_default()
                                 })
                         }
-                        key=|(i, p)| (*i, p.id, proof_state_class(p.state))
+                        key=move |(i, p)| (*i, p.id, proof_state_class(p.state), decidable(ctx))
                         children=move |(i, p)| view! { <ProofCard ctx=ctx number=i + 1 proof=p /> }
                     />
                 </ul>
@@ -574,7 +588,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                 />
             </div>
             {(!note.is_empty()).then(|| view! { <p class="mt-3 whitespace-pre-line break-words">{note}</p> })}
-            {pending
+            {(pending && decidable(ctx))
                 .then(|| {
                     view! {
                         <div class="mt-4 flex flex-wrap gap-3">
@@ -749,8 +763,27 @@ mod net {
             .map(str::to_string)
     }
 
+    /// Takes the link's token out of the address bar and this history entry, so it isn't left
+    /// in the browser history or copied along with the address. It stays in memory.
+    fn strip_hash() {
+        if token_from_hash().is_none() {
+            return;
+        }
+        let loc = window().location();
+        let path = format!(
+            "{}{}",
+            loc.pathname().unwrap_or_default(),
+            loc.search().unwrap_or_default()
+        );
+        if let Ok(h) = window().history() {
+            let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+        }
+    }
+
+    /// Loads the order from the link in the address bar, or (on a retry, after the link was
+    /// taken out of the address bar) from the token in memory.
     pub(super) fn load_from_hash(ctx: Ctx) {
-        match token_from_hash() {
+        match token_from_hash().or_else(|| ctx.token.get_untracked()) {
             Some(t) => load(ctx, t),
             None => {
                 ctx.token.set(None);
@@ -790,6 +823,7 @@ mod net {
                         ctx.order.set(Some(view));
                         ctx.mode.set(Mode::Loaded);
                         ctx.notice.set("Your order is loaded.".into());
+                        strip_hash();
                     }
                     Err(_) => ctx.mode.set(Mode::Failed),
                 },
@@ -821,18 +855,15 @@ mod net {
             reset_check(ctx);
             match response {
                 Some(r) if r.ok() => match r.json::<LookupResponse>().await {
-                    Ok(found) => {
-                        let t = found.status_token;
-                        ctx.lookup_note.set(String::new());
-                        // Load first, so the hashchange listener sees the same token and skips.
-                        load(ctx, t.clone());
-                        let _ = window().location().set_hash(&format!("t={t}"));
+                    Ok(_) => {
+                        let msg = "If that matches an order, we've emailed a new link to the \
+                                   email address on the order. It can take a few minutes; check \
+                                   your spam folder too.";
+                        ctx.lookup_note.set(msg.into());
+                        ctx.notice.set(msg.into());
                     }
                     Err(_) => error.set(GENERIC_ERROR.into()),
                 },
-                Some(r) if r.status() == 404 => {
-                    error.set("We couldn't find an order with that number and email.".into())
-                }
                 Some(r) => error.set(error_message(&r).await),
                 None => error.set(NETWORK_ERROR.into()),
             }
@@ -889,6 +920,11 @@ mod net {
                 _ => "Please check what you entered and try again.".into(),
             },
             403 => SPAM_CHECK_ERROR.into(),
+            // The order changed (closed, or the proof was already decided): the Worker says how.
+            409 => match r.json::<ApiError>().await {
+                Ok(e) if !e.error.is_empty() => e.error,
+                _ => "Your order changed. Please reload the page.".into(),
+            },
             429 => RATE_LIMIT_ERROR.into(),
             _ => GENERIC_ERROR.into(),
         }

@@ -111,12 +111,67 @@ pub struct InquiryRow {
     pub inquiry: NewInquiry,
 }
 
+/// What one piece of customer feedback writes. See [`Store::apply_feedback`].
+#[derive(Debug, Clone)]
+pub struct FeedbackWrite<'a> {
+    pub order_id: i64,
+    pub message: Option<&'a MessageRow>,
+    /// The proof and its new state; only while it's still pending and the order is still open
+    /// for decisions (not ready, completed or cancelled).
+    pub proof: Option<(i64, ProofState)>,
+    /// (status the order had when read, status to move it to).
+    pub status: Option<(OrderStatus, OrderStatus)>,
+    pub now: &'a str,
+}
+
+impl FeedbackWrite<'_> {
+    /// Order statuses that take no more messages.
+    pub const CLOSED: [OrderStatus; 2] = [OrderStatus::Completed, OrderStatus::Cancelled];
+    /// Order statuses that take no more proof decisions.
+    pub const DECIDED: [OrderStatus; 3] = [
+        OrderStatus::Ready,
+        OrderStatus::Completed,
+        OrderStatus::Cancelled,
+    ];
+    /// The statuses that block this write.
+    pub fn blocking(&self) -> &'static [OrderStatus] {
+        if self.proof.is_some() {
+            &Self::DECIDED
+        } else {
+            &Self::CLOSED
+        }
+    }
+}
+
+/// RFC 3339 cut-offs for [`Store::purge`]: rows last changed before them are deleted.
+#[derive(Debug, Clone)]
+pub struct PurgeBefore {
+    pub now: String,
+    /// Completed or cancelled orders.
+    pub closed_orders: String,
+    /// Any order, as a backstop for orders nobody closed.
+    pub any_order: String,
+    pub inquiries: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PurgeReport {
+    pub orders: u32,
+    pub inquiries: u32,
+    pub tokens: u32,
+}
+
 #[async_trait(?Send)]
 pub trait Store {
     /// Inserts an order and returns its id; `Err(Conflict)` if the order number is taken.
     async fn insert_order(&self, order: &NewOrder) -> StoreResult<i64>;
     async fn order_by_number(&self, order_number: &str) -> StoreResult<Option<OrderRow>>;
-    async fn order_by_token_hash(&self, token_hash: &str) -> StoreResult<Option<OrderRow>>;
+    /// The order a status token belongs to, if the token hasn't expired by `now`.
+    async fn order_by_token_hash(
+        &self,
+        token_hash: &str,
+        now: &str,
+    ) -> StoreResult<Option<OrderRow>>;
     /// Newest first; all orders when `status` is `None`.
     async fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>>;
     async fn set_order_status(
@@ -133,13 +188,33 @@ pub trait Store {
     ) -> StoreResult<()>;
     async fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
 
-    async fn insert_token(&self, order_id: i64, token_hash: &str, now: &str) -> StoreResult<()>;
+    async fn insert_token(
+        &self,
+        order_id: i64,
+        token_hash: &str,
+        now: &str,
+        expires_at: &str,
+    ) -> StoreResult<()>;
+    /// Makes every status link of the order stop working.
+    async fn revoke_tokens(&self, order_id: i64) -> StoreResult<()>;
 
     async fn insert_proof(&self, meta: &ProofMeta, data: &[u8]) -> StoreResult<i64>;
     async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>>;
     async fn proof_meta(&self, proof_id: i64) -> StoreResult<Option<ProofMeta>>;
     async fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
-    async fn set_proof_state(&self, proof_id: i64, state: ProofState) -> StoreResult<()>;
+    /// Every proof, without its image (for key rotation).
+    async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
+    /// Replaces a proof's encrypted note and image (key rotation).
+    async fn set_proof_crypto(
+        &self,
+        proof_id: i64,
+        note_enc: &str,
+        data_enc: &[u8],
+    ) -> StoreResult<()>;
+
+    /// A customer's feedback, written all together or not at all. Returns `false`, having
+    /// written nothing, when the order was closed or the proof decided in the meantime.
+    async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool>;
 
     async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;
     async fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>>;
@@ -164,6 +239,12 @@ pub trait Store {
         now: &str,
     ) -> StoreResult<()>;
     async fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()>;
+
+    /// Deletes an order with its proofs, messages and status links.
+    async fn delete_order(&self, order_id: i64) -> StoreResult<()>;
+    async fn delete_inquiry(&self, id: i64) -> StoreResult<()>;
+    /// Retention: deletes what [`PurgeBefore`] says is past its time, and expired status links.
+    async fn purge(&self, before: &PurgeBefore) -> StoreResult<PurgeReport>;
 
     /// Adds one hit to the fixed window and returns the count including this hit.
     async fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32>;

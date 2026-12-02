@@ -379,10 +379,69 @@ fn Detail(ctx: Ctx, number: String) -> impl IntoView {
                 </div>
                 <Proofs d=d />
                 <Messages d=d />
+                <Manage d=d />
             }
             .into_any(),
         }}
     }
+}
+
+/// Revoking the customer's links and deleting the order.
+#[component]
+fn Manage(d: DetailCtx) -> impl IntoView {
+    let message = RwSignal::new(String::new());
+    let revoke = move |_| {
+        #[cfg(feature = "hydrate")]
+        if confirm(
+            "Stop every status link for this order? The customer can still get a new one by \
+             entering their order number and email on the order status page.",
+        ) {
+            net::revoke(d, message);
+        }
+    };
+    let delete = move |_| {
+        #[cfg(feature = "hydrate")]
+        if confirm(&format!(
+            "Delete order {} for good, with its proofs and messages? This can't be undone.",
+            d.number.get_value()
+        )) {
+            net::delete(d, message);
+        }
+    };
+    view! {
+        <section class="hoksi-card mt-6 p-4 md:p-5">
+            <h3 class="text-lg font-black lowercase">"links and deletion"</h3>
+            <p class="mt-1 text-sm">
+                "Completed and cancelled orders are deleted automatically after "
+                {orders::RETAIN_CLOSED_ORDER_DAYS} " days."
+            </p>
+            <div class="mt-3 flex flex-wrap gap-3">
+                <button
+                    type="button"
+                    class="order-button-outline"
+                    prop:disabled=move || d.busy.get()
+                    on:click=revoke
+                >
+                    "revoke customer links"
+                </button>
+                <button
+                    type="button"
+                    class="order-button-outline"
+                    prop:disabled=move || d.busy.get()
+                    on:click=delete
+                >
+                    "delete order"
+                </button>
+            </div>
+            <p class="mt-2 text-sm font-semibold" role="status">{move || message.get()}</p>
+        </section>
+    }
+}
+
+/// The browser's own confirmation dialog.
+#[cfg(feature = "hydrate")]
+pub(crate) fn confirm(text: &str) -> bool {
+    window().confirm_with_message(text).unwrap_or(false)
 }
 
 #[component]
@@ -1011,6 +1070,55 @@ pub(crate) mod net {
         );
     }
 
+    pub(super) fn revoke(d: DetailCtx, message: RwSignal<String>) {
+        let request = Request::post(&order_url(d, "/revoke-links")).build();
+        update(
+            d,
+            request,
+            message,
+            "Revoking…",
+            "Done. Every link the customer had stopped working.".into(),
+            |_| {},
+        );
+    }
+
+    /// Sends a DELETE and expects 204.
+    pub(crate) async fn delete_request(url: &str) -> Result<(), Fail> {
+        let r = Request::delete(url)
+            .send()
+            .await
+            .map_err(|_| Fail::Message(NETWORK.into()))?;
+        match r.status() {
+            204 => Ok(()),
+            401 | 403 => Err(Fail::Denied),
+            _ => Err(Fail::Message(error_text(&r).await)),
+        }
+    }
+
+    pub(super) fn delete(d: DetailCtx, message: RwSignal<String>) {
+        if d.busy.get_untracked() {
+            return;
+        }
+        d.busy.set(true);
+        message.set("Deleting…".into());
+        spawn_local(async move {
+            let result = delete_request(&order_url(d, "")).await;
+            d.busy.try_set(false);
+            match result {
+                Ok(()) => {
+                    d.page
+                        .notice
+                        .set(format!("Order {} deleted.", d.number.get_value()));
+                    d.page.selected.set(None);
+                    d.page.reload.update(|n| *n += 1);
+                }
+                Err(f) => {
+                    message.try_set(handle(d.page, f).unwrap_or_default());
+                }
+            }
+        });
+    }
+
     pub(super) fn upload(
         d: DetailCtx,
         bytes: Vec<u8>,
@@ -1018,17 +1126,14 @@ pub(crate) mod net {
         message: RwSignal<String>,
         on_success: impl FnOnce() + 'static,
     ) {
+        use base64::Engine as _;
         let size = super::fmt_bytes(bytes.len());
-        let note = note.trim().to_string();
-        let rest = if note.is_empty() {
-            "/proofs".to_string()
-        } else {
-            format!("/proofs?note={}", encode(&note))
-        };
-        let body = js_sys::Uint8Array::from(bytes.as_slice());
-        let request = Request::post(&order_url(d, &rest))
-            .header("content-type", "image/jpeg")
-            .body(body);
+        let request =
+            Request::post(&order_url(d, "/proofs")).json(&orders::api::AdminProofUpload {
+                note: note.trim().to_string(),
+                content_type: "image/jpeg".into(),
+                data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            });
         update(
             d,
             request,

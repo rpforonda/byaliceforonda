@@ -27,7 +27,23 @@ pub const LIMIT_LOOKUP: u32 = 10;
 pub const LIMIT_FEEDBACK: u32 = 20;
 pub const LIMIT_PROOF_FETCH: u32 = 120;
 pub const LIMIT_INQUIRY: u32 = 5;
+/// Recovery emails per order per hour, so nobody can flood a customer's inbox.
+pub const LIMIT_LOOKUP_MAIL_PER_ORDER: u32 = 3;
 const WINDOW_SECS: i64 = 3600;
+
+/// A status link works for this many days after it was issued; after that the customer asks
+/// for a fresh one, which goes to the email on the order.
+pub const TOKEN_TTL_DAYS: i64 = orders::TOKEN_TTL_DAYS;
+/// Retention (also stated on the privacy page): completed or cancelled orders are deleted this
+/// many days after their last change...
+pub const RETAIN_CLOSED_ORDER_DAYS: i64 = orders::RETAIN_CLOSED_ORDER_DAYS;
+/// ...any order this many days after its last change, as a backstop for orders nobody closed...
+pub const RETAIN_ANY_ORDER_DAYS: i64 = orders::RETAIN_ANY_ORDER_DAYS;
+/// ...and inquiries this many days after their last change.
+pub const RETAIN_INQUIRY_DAYS: i64 = orders::RETAIN_INQUIRY_DAYS;
+/// Largest admin proof upload body: the image as base64 plus the note.
+pub const MAX_PROOF_UPLOAD_BYTES: usize = orders::MAX_PROOF_BYTES * 4 / 3 + 16 * 1024;
+const DAY_MS: i64 = 86_400_000;
 
 pub struct Config {
     /// `None` when PII_ENC_KEY is missing or invalid: anything that stores or reads personal data
@@ -130,7 +146,6 @@ fn log(msg: &str) {
 }
 
 const NOT_FOUND_ORDER: &str = "We couldn't find that order. Please check the link.";
-const LOOKUP_NOT_FOUND: &str = "We couldn't find an order with that number and email address.";
 const TURNSTILE_FAILED: &str = "The anti-spam check didn't pass. Please try again.";
 const NOT_CONFIGURED: &str = "Orders can't be taken online right now. Please try again later.";
 
@@ -156,6 +171,51 @@ fn store_err(e: StoreError) -> ApiResponse {
 impl Ctx<'_> {
     fn now(&self) -> String {
         rfc3339(self.clock.now_ms())
+    }
+
+    /// RFC 3339 time `days` from now (negative: in the past).
+    fn days_from_now(&self, days: i64) -> String {
+        rfc3339(self.clock.now_ms() + days * DAY_MS)
+    }
+
+    /// A new status link for the order, valid for [`TOKEN_TTL_DAYS`].
+    async fn issue_token(&self, order_id: i64) -> R<String> {
+        let token = crypto::new_status_token().map_err(|e| internal("random", e))?;
+        self.store
+            .insert_token(
+                order_id,
+                &crypto::token_hash(&token),
+                &self.now(),
+                &self.days_from_now(TOKEN_TTL_DAYS),
+            )
+            .await
+            .map_err(store_err)?;
+        Ok(token)
+    }
+
+    fn enc_bytes(&self, b: &[u8]) -> R<Vec<u8>> {
+        self.keys()?
+            .0
+            .encrypt_bytes(b)
+            .map_err(|e| internal("encrypt", e))
+    }
+
+    fn dec_bytes(&self, b: &[u8]) -> R<Vec<u8>> {
+        self.keys()?
+            .0
+            .decrypt_bytes(b)
+            .map_err(|e| internal("decrypt", e))
+    }
+
+    /// A proof's image, decrypted.
+    async fn proof_image(&self, meta: &ProofMeta) -> R<ApiResponse> {
+        let data = self
+            .store
+            .proof_data(meta.id)
+            .await
+            .map_err(store_err)?
+            .ok_or_else(|| error(404, "We couldn't find that proof."))?;
+        Ok(image(&meta.content_type, self.dec_bytes(&data)?))
     }
 
     fn keys(&self) -> R<(&Keyring, &[u8])> {
@@ -197,11 +257,16 @@ impl Ctx<'_> {
             "{}:{route}",
             crypto::ip_hmac(hk, client_ip(req).unwrap_or("unknown"))
         );
+        self.rate_limit_key(&key, limit).await
+    }
+
+    /// Fixed one-hour windows for any key.
+    async fn rate_limit_key(&self, key: &str, limit: u32) -> R<()> {
         let now = self.clock.now_ms().div_euclid(1000);
         let window = now - now.rem_euclid(WINDOW_SECS);
         let count = self
             .store
-            .rate_limit_hit(&key, window)
+            .rate_limit_hit(key, window)
             .await
             .map_err(store_err)?;
         // Now and then, drop windows that have ended.
@@ -227,7 +292,7 @@ impl Ctx<'_> {
             return Err(error(404, NOT_FOUND_ORDER));
         }
         self.store
-            .order_by_token_hash(&crypto::token_hash(token))
+            .order_by_token_hash(&crypto::token_hash(token), &self.now())
             .await
             .map_err(store_err)?
             .ok_or_else(|| error(404, NOT_FOUND_ORDER))
@@ -268,14 +333,16 @@ impl Ctx<'_> {
             rush: o.rush,
             proofs: proofs
                 .into_iter()
-                .map(|p| ProofView {
-                    id: p.id,
-                    created_at: p.created_at,
-                    note: p.note,
-                    state: p.state,
-                    content_type: p.content_type,
+                .map(|p| {
+                    Ok(ProofView {
+                        id: p.id,
+                        created_at: p.created_at,
+                        note: self.dec(&p.note)?,
+                        state: p.state,
+                        content_type: p.content_type,
+                    })
                 })
-                .collect(),
+                .collect::<R<Vec<_>>>()?,
             messages,
         })
     }
@@ -441,11 +508,7 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         }
     }
     let id = id.ok_or_else(|| internal("order number", "five collisions in a row"))?;
-    let token = crypto::new_status_token().map_err(|e| internal("random", e))?;
-    ctx.store
-        .insert_token(id, &crypto::token_hash(&token), &now)
-        .await
-        .map_err(store_err)?;
+    let token = ctx.issue_token(id).await?;
     ctx.notifier.notify(Notice::NewOrder {
         order_number: order.order_number.clone(),
         kind,
@@ -481,7 +544,9 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let (_, hk) = ctx.keys()?;
     ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "lookup", LIMIT_LOOKUP).await?;
-    // Wrong number and wrong email get the same answer, and the email's HMAC is computed either way.
+    // The answer is the same whether or not anything matched: a fresh link goes only to the
+    // email on the order, so whoever asks learns nothing and gets nothing here.
+    let answer = json(200, &LookupResponse { emailed: true });
     let given = crypto::email_hmac(hk, &r.email);
     let row = match crypto::normalize_order_number(&r.order_number) {
         Some(n) => ctx.store.order_by_number(&n).await.map_err(store_err)?,
@@ -489,19 +554,33 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     };
     let row = match row {
         Some(row) if crypto::ct_eq(row.order.pii.email_hmac.as_bytes(), given.as_bytes()) => row,
-        _ => return Err(error(404, LOOKUP_NOT_FOUND)),
+        _ => return Ok(answer),
     };
-    let token = crypto::new_status_token().map_err(|e| internal("random", e))?;
-    ctx.store
-        .insert_token(row.id, &crypto::token_hash(&token), &ctx.now())
+    if ctx
+        .rate_limit_key(
+            &format!("order:{}:lookup-mail", row.id),
+            LIMIT_LOOKUP_MAIL_PER_ORDER,
+        )
         .await
-        .map_err(store_err)?;
-    Ok(json(
-        200,
-        &LookupResponse {
-            status_token: token,
+        .is_err()
+    {
+        return Ok(answer);
+    }
+    let on_file = ctx.dec(&row.order.pii.email_enc)?;
+    let Some(to) = crate::confirm::safe_recipient(&on_file) else {
+        return Ok(answer);
+    };
+    // A new link replaces the old ones, so a link that went astray stops working.
+    ctx.store.revoke_tokens(row.id).await.map_err(store_err)?;
+    let token = ctx.issue_token(row.id).await?;
+    ctx.mailer.confirm(
+        to,
+        Confirmation::StatusLink {
+            order_number: row.order.order_number.clone(),
+            token,
         },
-    ))
+    );
+    Ok(answer)
 }
 
 async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
@@ -526,47 +605,67 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
     let row = ctx.order_by_token(&r.token).await?;
+    let status = row.order.status;
+    if FeedbackWrite::CLOSED.contains(&status) {
+        return Err(error(
+            409,
+            "This order is closed, so it can't take new messages. Please reply to our email instead.",
+        ));
+    }
     if let Some(pid) = r.proof_id {
         match ctx.store.proof_meta(pid).await.map_err(store_err)? {
-            Some(p) if p.order_id == row.id => {}
+            Some(p) if p.order_id == row.id && p.state == ProofState::Pending => {}
+            Some(p) if p.order_id == row.id => {
+                return Err(error(409, "That proof has already been answered."));
+            }
             _ => return Err(error(404, "We couldn't find that proof.")),
+        }
+        if FeedbackWrite::DECIDED.contains(&status) {
+            return Err(error(
+                409,
+                "Your order is already finished, so proofs can't be changed now. Send us a message instead.",
+            ));
         }
     }
     let now = ctx.now();
-    if !message.is_empty() {
-        let msg = MessageRow {
-            id: 0,
-            order_id: row.id,
-            created_at: now.clone(),
-            author: Author::Customer,
-            proof_id: r.proof_id,
-            body_enc: ctx.enc(message)?,
-        };
-        ctx.store.insert_message(&msg).await.map_err(store_err)?;
-    }
-    if let Some(pid) = r.proof_id {
+    let msg = (!message.is_empty())
+        .then(|| -> R<MessageRow> {
+            Ok(MessageRow {
+                id: 0,
+                order_id: row.id,
+                created_at: now.clone(),
+                author: Author::Customer,
+                proof_id: r.proof_id,
+                body_enc: ctx.enc(message)?,
+            })
+        })
+        .transpose()?;
+    let proof = r.proof_id.map(|pid| {
         let state = if r.approve {
             ProofState::Approved
         } else {
             ProofState::ChangesRequested
         };
-        ctx.store
-            .set_proof_state(pid, state)
-            .await
-            .map_err(store_err)?;
-        // Approving moves the order on; asking for changes too, once it was waiting on feedback.
-        let next = match row.order.status {
-            OrderStatus::Ready | OrderStatus::Completed | OrderStatus::Cancelled => None,
-            OrderStatus::AwaitingFeedback => Some(OrderStatus::InProgress),
-            _ if r.approve => Some(OrderStatus::InProgress),
-            _ => None,
-        };
-        if let Some(s) = next.filter(|s| *s != row.order.status) {
-            ctx.store
-                .set_order_status(row.id, s, &now)
-                .await
-                .map_err(store_err)?;
-        }
+        (pid, state)
+    });
+    // Approving moves the order on; asking for changes too, once it was waiting on feedback.
+    let next = proof.and_then(|_| match status {
+        OrderStatus::AwaitingFeedback => Some(OrderStatus::InProgress),
+        _ if r.approve => Some(OrderStatus::InProgress),
+        _ => None,
+    });
+    let write = FeedbackWrite {
+        order_id: row.id,
+        message: msg.as_ref(),
+        proof,
+        status: next.filter(|s| *s != status).map(|to| (status, to)),
+        now: &now,
+    };
+    if !ctx.store.apply_feedback(&write).await.map_err(store_err)? {
+        return Err(error(
+            409,
+            "Your order changed while you were writing. Please reload the page and try again.",
+        ));
     }
     ctx.notifier.notify(Notice::Feedback {
         order_number: row.order.order_number.clone(),
@@ -593,13 +692,7 @@ async fn customer_proof(ctx: &Ctx<'_>, req: &ApiRequest, id: &str) -> R<ApiRespo
         Some(m) if m.order_id == row.id => m,
         _ => return Err(not_found()),
     };
-    let data = ctx
-        .store
-        .proof_data(id)
-        .await
-        .map_err(store_err)?
-        .ok_or_else(not_found)?;
-    Ok(image(&meta.content_type, data))
+    ctx.proof_image(&meta).await
 }
 
 async fn submit_inquiry(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
@@ -701,7 +794,21 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
         ("GET", ["orders", n]) => Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?)),
         ("PATCH", ["orders", n]) if is_json() => admin_update(ctx, req, n).await,
         ("POST", ["orders", n, "messages"]) if is_json() => admin_message(ctx, req, n).await,
-        ("POST", ["orders", n, "proofs"]) => admin_upload_proof(ctx, req, n).await,
+        ("POST", ["orders", n, "proofs"]) if is_json() => admin_upload_proof(ctx, req, n).await,
+        ("POST", ["orders", n, "revoke-links"]) => {
+            let row = ctx.reload(n).await?;
+            ctx.store.revoke_tokens(row.id).await.map_err(store_err)?;
+            Ok(json(200, &ctx.admin_detail(&row).await?))
+        }
+        ("DELETE", ["orders", n]) => {
+            let row = ctx.reload(n).await?;
+            ctx.store.delete_order(row.id).await.map_err(store_err)?;
+            Ok(ApiResponse {
+                status: 204,
+                headers: base_headers("text/plain; charset=utf-8"),
+                body: Vec::new(),
+            })
+        }
         ("GET", ["proofs", id]) => {
             let id: i64 = id.parse().map_err(|_| error(404, "No such proof."))?;
             let meta = ctx
@@ -710,13 +817,7 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
                 .await
                 .map_err(store_err)?
                 .ok_or_else(|| error(404, "No such proof."))?;
-            let data = ctx
-                .store
-                .proof_data(id)
-                .await
-                .map_err(store_err)?
-                .ok_or_else(|| error(404, "No such proof."))?;
-            Ok(image(&meta.content_type, data))
+            ctx.proof_image(&meta).await
         }
         ("POST", ["rotate-keys"]) => rotate(ctx).await,
         ("GET", ["inquiries"]) => admin_list_inquiries(ctx, req).await,
@@ -725,9 +826,20 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
             &inquiry_detail(ctx, &reload_inquiry(ctx, r).await?)?,
         )),
         ("PATCH", ["inquiries", r]) if is_json() => admin_update_inquiry(ctx, req, r).await,
-        ("PATCH", ["orders", _] | ["inquiries", _]) | ("POST", ["orders", _, "messages"]) => Err(
-            error(415, "Please send JSON (content-type: application/json)."),
-        ),
+        ("DELETE", ["inquiries", r]) => {
+            let row = reload_inquiry(ctx, r).await?;
+            ctx.store.delete_inquiry(row.id).await.map_err(store_err)?;
+            Ok(ApiResponse {
+                status: 204,
+                headers: base_headers("text/plain; charset=utf-8"),
+                body: Vec::new(),
+            })
+        }
+        ("PATCH", ["orders", _] | ["inquiries", _])
+        | ("POST", ["orders", _, "messages"] | ["orders", _, "proofs"]) => Err(error(
+            415,
+            "Please send JSON (content-type: application/json).",
+        )),
         _ => Err(error(404, "Not found.")),
     }
 }
@@ -817,42 +929,41 @@ pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
 }
 
 async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
+    use base64::Engine as _;
+    if req.body.len() > MAX_PROOF_UPLOAD_BYTES {
+        return Err(error(413, "The image is too large."));
+    }
+    // Not parse_json: its cap is for small forms, and this carries an image.
+    let up: AdminProofUpload = serde_json::from_slice(&req.body)
+        .map_err(|_| error(400, "We couldn't read the request."))?;
     let max = orders::MAX_PROOF_BYTES;
-    if req.body.len() > max {
+    let declared = up.content_type.trim().to_ascii_lowercase();
+    if !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+        return Err(error(415, "Proofs must be JPEG, PNG or WebP images."));
+    }
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(up.data.trim())
+        .map_err(|_| error(400, "We couldn't read the image."))?;
+    if data.len() > max {
         return Err(error(
             413,
             &format!(
                 "The image is {:.1} MB; proofs can be at most {:.1} MB. Please shrink it (the admin page does this automatically) and try again.",
-                req.body.len() as f64 / 1_000_000.0,
+                data.len() as f64 / 1_000_000.0,
                 max as f64 / 1_000_000.0
             ),
         ));
     }
-    let declared = req
-        .get_header("content-type")
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
-        return Err(error(415, "Proofs must be JPEG, PNG or WebP images."));
-    }
-    if req.body.is_empty() {
+    if data.is_empty() {
         return Err(error(400, "The image is empty."));
     }
-    if sniff_image(&req.body) != Some(declared.as_str()) {
+    if sniff_image(&data) != Some(declared.as_str()) {
         return Err(error(
             400,
             "The file isn't a valid image of the type it claims to be.",
         ));
     }
-    let note = req
-        .query_param("note")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let note = up.note.trim().to_string();
     if note.chars().count() > MAX_PROOF_NOTE_CHARS {
         return Err(one_field(
             "note",
@@ -860,18 +971,21 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
         ));
     }
     let row = ctx.reload(n).await?;
+    if FeedbackWrite::CLOSED.contains(&row.order.status) {
+        return Err(error(409, "This order is closed."));
+    }
     let now = ctx.now();
     let meta = ProofMeta {
         id: 0,
         order_id: row.id,
         created_at: now.clone(),
-        note,
+        note: ctx.enc(&note)?,
         state: ProofState::Pending,
         content_type: declared,
-        size: req.body.len() as i64,
+        size: data.len() as i64,
     };
     ctx.store
-        .insert_proof(&meta, &req.body)
+        .insert_proof(&meta, &ctx.enc_bytes(&data)?)
         .await
         .map_err(store_err)?;
     ctx.store
@@ -1010,6 +1124,40 @@ async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
             }
         }
     }
+    let mut proofs_n = 0u32;
+    if budget > 0 {
+        for p in ctx.store.all_proofs().await.map_err(store_err)? {
+            if budget == 0 {
+                break;
+            }
+            let data = ctx
+                .store
+                .proof_data(p.id)
+                .await
+                .map_err(store_err)?
+                .unwrap_or_default();
+            if ring.needs_rotation(&p.note) || ring.bytes_need_rotation(&data) {
+                let plain = ring
+                    .decrypt_bytes(&data)
+                    .map_err(|e| error(500, &format!("Can't decrypt a proof: {e}")))?;
+                let data_enc = ring
+                    .encrypt_bytes(&plain)
+                    .map_err(|e| error(500, &format!("Can't re-encrypt: {e}")))?;
+                let note = ring
+                    .decrypt(&p.note)
+                    .map_err(|e| error(500, &format!("Can't decrypt a proof note: {e}")))?;
+                let note_enc = ring
+                    .encrypt(&note)
+                    .map_err(|e| error(500, &format!("Can't re-encrypt: {e}")))?;
+                ctx.store
+                    .set_proof_crypto(p.id, &note_enc, &data_enc)
+                    .await
+                    .map_err(store_err)?;
+                proofs_n += 1;
+                budget -= 1;
+            }
+        }
+    }
     if budget > 0 {
         for row in ctx.store.list_inquiries(None).await.map_err(store_err)? {
             if budget == 0 {
@@ -1041,8 +1189,27 @@ async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
         &RotateReport {
             orders: orders_n,
             messages: messages_n,
+            proofs: proofs_n,
             inquiries: inquiries_n,
             done: budget > 0,
         },
     ))
+}
+
+/// The daily clean-up: deletes closed orders after [`RETAIN_CLOSED_ORDER_DAYS`], any order
+/// unchanged for [`RETAIN_ANY_ORDER_DAYS`], inquiries unchanged for [`RETAIN_INQUIRY_DAYS`],
+/// expired status links and old rate-limit counters.
+pub async fn purge(ctx: &Ctx<'_>) -> StoreResult<PurgeReport> {
+    let now = ctx.clock.now_ms();
+    let before = PurgeBefore {
+        now: rfc3339(now),
+        closed_orders: rfc3339(now - RETAIN_CLOSED_ORDER_DAYS * DAY_MS),
+        any_order: rfc3339(now - RETAIN_ANY_ORDER_DAYS * DAY_MS),
+        inquiries: rfc3339(now - RETAIN_INQUIRY_DAYS * DAY_MS),
+    };
+    let report = ctx.store.purge(&before).await?;
+    ctx.store
+        .rate_limit_prune(now.div_euclid(1000) - WINDOW_SECS)
+        .await?;
+    Ok(report)
 }

@@ -221,6 +221,23 @@
     border-color: #3c1f08;
   }
 
+  /* iOS Safari gives date inputs a native minimum width (wider than a phone's form) and a
+     different height when empty. Make them size like the other fields. */
+  .hoksi-input[type="date"],
+  .order-input[type="date"] {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+    line-height: 1.5;
+    min-height: calc(1.5em + 1rem + 4px);
+  }
+
+  .hoksi-input[type="date"]::-webkit-date-and-time-value,
+  .order-input[type="date"]::-webkit-date-and-time-value {
+    text-align: left;
+  }
+
   .hoksi-input[aria-invalid="true"],
   .hoksi-choice:has(input[aria-invalid="true"]) {
     border-color: #b42318;

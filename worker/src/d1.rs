@@ -2,7 +2,7 @@
 
 use crate::store::*;
 use async_trait::async_trait;
-use orders::api::{Author, InquiryStatus, OrderStatus, ProofState};
+use orders::api::{Author, InquiryStatus, OrderStatus};
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
 use worker::{D1Database, D1PreparedStatement, js_sys, wasm_bindgen_futures::JsFuture};
@@ -273,10 +273,13 @@ impl Store for D1Store {
         .map(RawOrder::into_row)
         .transpose()
     }
-    async fn order_by_token_hash(&self, h: &str) -> StoreResult<Option<OrderRow>> {
+    async fn order_by_token_hash(&self, h: &str, now: &str) -> StoreResult<Option<OrderRow>> {
         self.first::<RawOrder>(
-            &format!("SELECT {ORDER_COLS} FROM order_tokens t JOIN orders o ON o.id = t.order_id WHERE t.token_hash = ?1"),
-            &[s(h)],
+            &format!(
+                "SELECT {ORDER_COLS} FROM order_tokens t JOIN orders o ON o.id = t.order_id \
+                      WHERE t.token_hash = ?1 AND (t.expires_at IS NULL OR t.expires_at > ?2)"
+            ),
+            &[s(h), s(now)],
         )
         .await?
         .map(RawOrder::into_row)
@@ -323,10 +326,23 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn insert_token(&self, order_id: i64, h: &str, now: &str) -> StoreResult<()> {
+    async fn insert_token(
+        &self,
+        order_id: i64,
+        h: &str,
+        now: &str,
+        expires_at: &str,
+    ) -> StoreResult<()> {
         self.run(
-            "INSERT INTO order_tokens (token_hash, order_id, created_at) VALUES (?1, ?2, ?3)",
-            &[s(h), n(order_id), s(now)],
+            "INSERT INTO order_tokens (token_hash, order_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            &[s(h), n(order_id), s(now), s(expires_at)],
+        )
+        .await
+    }
+    async fn revoke_tokens(&self, order_id: i64) -> StoreResult<()> {
+        self.run(
+            "DELETE FROM order_tokens WHERE order_id = ?1",
+            &[n(order_id)],
         )
         .await
     }
@@ -381,12 +397,78 @@ impl Store for D1Store {
         }
         Ok(Some(js_sys::Uint8Array::new(&v).to_vec()))
     }
-    async fn set_proof_state(&self, id: i64, state: ProofState) -> StoreResult<()> {
+    async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>> {
+        let rows: Vec<RawProof> = self
+            .all(&format!("SELECT {PROOF_COLS} FROM proofs ORDER BY id"), &[])
+            .await?;
+        rows.into_iter().map(RawProof::into_meta).collect()
+    }
+    async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
+        let bytes = js_sys::Uint8Array::from(data_enc);
         self.run(
-            "UPDATE proofs SET state = ?1 WHERE id = ?2",
-            &[s(&enum_str(&state)), n(id)],
+            "UPDATE proofs SET note = ?1, data = ?2 WHERE id = ?3",
+            &[s(note_enc), bytes.buffer().into(), n(id)],
         )
         .await
+    }
+    async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
+        // Every statement repeats the same guard, and the batch runs as one transaction, so the
+        // guard holds for all of them or none. The proof's own update comes last, because it
+        // changes what the guard reads.
+        let blocked = w
+            .blocking()
+            .iter()
+            .map(|st| format!("'{}'", st.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let pid = w.proof.map_or(JsValue::NULL, |(id, _)| n(id));
+        let guard = format!(
+            "EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status NOT IN ({blocked})) \
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM proofs WHERE id = ?2 AND order_id = ?1 AND state = 'pending'))"
+        );
+        let mut stmts = Vec::new();
+        if let Some(m) = w.message {
+            stmts.push(self.stmt(
+                &format!(
+                    "INSERT INTO messages (order_id, created_at, author, proof_id, body_enc) \
+                     SELECT ?1, ?3, ?4, ?2, ?5 WHERE {guard}"
+                ),
+                &[
+                    n(w.order_id),
+                    pid.clone(),
+                    s(&m.created_at),
+                    s(&enum_str(&m.author)),
+                    s(&m.body_enc),
+                ],
+            )?);
+        }
+        if let Some((from, to)) = w.status {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?5 AND {guard}"
+                ),
+                &[n(w.order_id), pid.clone(), s(to.as_str()), s(w.now), s(from.as_str())],
+            )?);
+        }
+        if let Some((id, state)) = w.proof {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET state = ?3 WHERE id = ?2 AND order_id = ?1 AND {guard}"
+                ),
+                &[n(w.order_id), n(id), s(&enum_str(&state))],
+            )?);
+        }
+        if stmts.is_empty() {
+            return Ok(true);
+        }
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        // The last statement is the proof update, or the message when there's no proof.
+        let changed = results
+            .last()
+            .and_then(|r| r.meta().ok().flatten())
+            .and_then(|m| m.changes)
+            .unwrap_or(0);
+        Ok(changed > 0)
     }
     async fn insert_message(&self, m: &MessageRow) -> StoreResult<i64> {
         self.insert_returning_id(
@@ -497,6 +579,63 @@ impl Store for D1Store {
             ],
         )
         .await
+    }
+    async fn delete_order(&self, order_id: i64) -> StoreResult<()> {
+        let args = [n(order_id)];
+        let stmts = vec![
+            self.stmt("DELETE FROM messages WHERE order_id = ?1", &args)?,
+            self.stmt("DELETE FROM proofs WHERE order_id = ?1", &args)?,
+            self.stmt("DELETE FROM order_tokens WHERE order_id = ?1", &args)?,
+            self.stmt("DELETE FROM orders WHERE id = ?1", &args)?,
+        ];
+        self.db.batch(stmts).await.map_err(err)?;
+        Ok(())
+    }
+    async fn delete_inquiry(&self, id: i64) -> StoreResult<()> {
+        self.run("DELETE FROM inquiries WHERE id = ?1", &[n(id)])
+            .await
+    }
+    async fn purge(&self, b: &PurgeBefore) -> StoreResult<PurgeReport> {
+        // ?1 closed-order cut-off, ?2 any-order cut-off
+        let doomed = "SELECT id FROM orders WHERE (status IN ('completed', 'cancelled') AND updated_at < ?1) \
+                      OR updated_at < ?2";
+        let o = [s(&b.closed_orders), s(&b.any_order)];
+        let stmts = vec![
+            self.stmt(
+                &format!("DELETE FROM messages WHERE order_id IN ({doomed})"),
+                &o,
+            )?,
+            self.stmt(
+                &format!("DELETE FROM proofs WHERE order_id IN ({doomed})"),
+                &o,
+            )?,
+            self.stmt(
+                &format!("DELETE FROM order_tokens WHERE order_id IN ({doomed})"),
+                &o,
+            )?,
+            self.stmt(&format!("DELETE FROM orders WHERE id IN ({doomed})"), &o)?,
+            self.stmt(
+                "DELETE FROM inquiries WHERE updated_at < ?1",
+                &[s(&b.inquiries)],
+            )?,
+            self.stmt(
+                "DELETE FROM order_tokens WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+                &[s(&b.now)],
+            )?,
+        ];
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        let changes = |i: usize| -> u32 {
+            results
+                .get(i)
+                .and_then(|r| r.meta().ok().flatten())
+                .and_then(|m| m.changes)
+                .unwrap_or(0) as u32
+        };
+        Ok(PurgeReport {
+            orders: changes(3),
+            inquiries: changes(4),
+            tokens: changes(5),
+        })
     }
     async fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32> {
         let c = self
