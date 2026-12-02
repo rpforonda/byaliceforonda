@@ -1,11 +1,12 @@
 //! The `/api/*` endpoints, platform-independent. See `orders::api` for the contract.
 
 use crate::access::{self, JwksCache, JwksSource};
+use crate::confirm::{Confirmation, Mailer};
 use crate::http::{ApiRequest, ApiResponse};
+use crate::notify::{FeedbackKind, Notice, Notifier};
 use crate::store::*;
 use crate::time::{Clock, rfc3339, utc_date};
 use crate::turnstile::Turnstile;
-use crate::notify::{FeedbackKind, Notice, Notifier};
 use orders::api::*;
 use orders::crypto::{self, Keyring};
 use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
@@ -46,6 +47,7 @@ pub struct Ctx<'a> {
     pub clock: &'a dyn Clock,
     pub config: &'a Config,
     pub notifier: &'a dyn Notifier,
+    pub mailer: &'a dyn Mailer,
 }
 
 type R<T> = Result<T, ApiResponse>;
@@ -448,6 +450,16 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         order_number: order.order_number.clone(),
         kind,
     });
+    if let Some(to) = crate::confirm::safe_recipient(&r.email) {
+        ctx.mailer.confirm(
+            to,
+            Confirmation::Order {
+                order_number: order.order_number.clone(),
+                kind,
+                token: token.clone(),
+            },
+        );
+    }
     Ok(json(
         201,
         &OrderCreated {
@@ -626,6 +638,14 @@ async fn submit_inquiry(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                 ctx.notifier.notify(Notice::NewInquiry {
                     reference: q.reference.clone(),
                 });
+                if let Some(to) = crate::confirm::safe_recipient(&r.email) {
+                    ctx.mailer.confirm(
+                        to,
+                        Confirmation::Inquiry {
+                            reference: q.reference.clone(),
+                        },
+                    );
+                }
                 return Ok(json(
                     201,
                     &InquiryCreated {

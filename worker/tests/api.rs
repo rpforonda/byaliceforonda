@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::sync::OnceLock;
 use worker_api::access::{JwksCache, JwksSource};
+use worker_api::confirm::{Confirmation, Mailer};
 use worker_api::handlers::{self, Config, Ctx};
 use worker_api::http::{ApiRequest, ApiResponse};
 use worker_api::memory::MemoryStore;
@@ -81,6 +82,7 @@ struct TestEnv {
     clock: FixedClock,
     config: Config,
     notices: Recorder,
+    mails: MailRecorder,
 }
 
 #[derive(Default)]
@@ -88,6 +90,14 @@ struct Recorder(std::cell::RefCell<Vec<Notice>>);
 impl Notifier for Recorder {
     fn notify(&self, n: Notice) {
         self.0.borrow_mut().push(n);
+    }
+}
+
+#[derive(Default)]
+struct MailRecorder(std::cell::RefCell<Vec<(String, Confirmation)>>);
+impl Mailer for MailRecorder {
+    fn confirm(&self, to: &str, c: Confirmation) {
+        self.0.borrow_mut().push((to.to_string(), c));
     }
 }
 
@@ -113,6 +123,7 @@ impl TestEnv {
                 access_team_domain: Some(TEAM.into()),
             },
             notices: Recorder::default(),
+            mails: MailRecorder::default(),
         }
     }
     async fn call(&self, req: ApiRequest) -> ApiResponse {
@@ -124,6 +135,7 @@ impl TestEnv {
             clock: &self.clock,
             config: &self.config,
             notifier: &self.notices,
+            mailer: &self.mails,
         };
         let res = handlers::handle(&ctx, &req.header("cf-connecting-ip", "203.0.113.7")).await;
         assert_eq!(res.get_header("x-content-type-options"), Some("nosniff"));
@@ -261,6 +273,7 @@ async fn honeypot_pretends_and_stores_nothing() {
     assert_eq!(env.turnstile.calls.get(), 0);
     assert_eq!(env.status(&c.status_token).await.status, 404);
     assert!(env.notices.0.borrow().is_empty());
+    assert!(env.mails.0.borrow().is_empty());
 }
 
 #[tokio::test]
@@ -280,6 +293,24 @@ async fn new_order_sends_one_notice_without_pii() {
     for pii in [b.name.as_str(), b.email.as_str()] {
         assert!(!body.contains(pii), "notice leaks {pii}");
     }
+}
+
+#[tokio::test]
+async fn new_order_sends_the_customer_one_confirmation() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let mails = env.mails.0.borrow();
+    assert_eq!(
+        *mails,
+        vec![(
+            banner().email.trim().to_string(),
+            Confirmation::Order {
+                order_number: created.order_number.clone(),
+                kind: OrderKind::Banner,
+                token: created.status_token.clone(),
+            }
+        )]
+    );
 }
 
 #[tokio::test]
@@ -956,6 +987,15 @@ async fn inquiries() {
     let c: InquiryCreated = serde_json::from_slice(&r.body).unwrap();
     assert!(c.reference.starts_with("IQ-") && c.reference.len() == 11);
     assert_eq!(env.store.inquiry_count(), 1);
+    assert_eq!(
+        *env.mails.0.borrow(),
+        vec![(
+            inquiry().email.trim().to_string(),
+            Confirmation::Inquiry {
+                reference: c.reference.clone(),
+            }
+        )]
+    );
     let dump = env.dump();
     for plain in [
         "Jordan",

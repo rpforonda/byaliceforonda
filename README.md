@@ -86,13 +86,22 @@ Endpoints are listed at the top of `orders/src/api.rs`.
 - Not encrypted today: order number, type, size, ball type, 3D print colour count and size,
   dates, status, and the note on a proof. See "Open decisions".
 
+### Confirmation emails
+
+With Resend configured (setup step 7a), the customer gets one email right after an order (order
+number and the private status link) or a media inquiry (its reference). Replies go to
+`EMAIL_REPLY_TO`. This is the only place a customer's email address leaves the Worker; it is sent
+to Resend once, for that email, and is not logged. A failed send never fails the request, and the
+confirmation screen shows the same details.
+
 ### Notification emails
 
 When `NOTIFY_EMAIL = "on"`, the Worker sends the owner one short email per new order, new
 inquiry or customer reply: the reference, what happened and a link to `/admin`. It carries no
 customer details, and a failed send never fails the customer's request. Replies to customers are
 written by hand; the admin page has a "copy contact details" button for that. Sending needs
-Email Routing on the domain (setup step 7), so it stays `off` until that is set up.
+Email Routing on the domain (setup step 7), so it stays `off` until that is set up. Without
+Email Routing, the same notices go through Resend when `NOTIFY_TO` is set (setup step 7a).
 
 ## Cloudflare setup (test on workers.dev first)
 
@@ -142,6 +151,14 @@ Nothing here touches the live site or DNS until step 8.
    MX records, so check first whether the domain already receives mail somewhere else. Add and
    verify your address as a destination, uncomment the `[[send_email]]` binding in `wrangler.toml`, then set `NOTIFY_FROM` (an address on the domain),
    `NOTIFY_TO` (the verified address) and `NOTIFY_EMAIL = "on"`. Redeploy.
+7a. **Resend** (customer confirmations; free plan: 3,000 emails a month, 100 a day). Create a
+   Resend account, add the domain `mail.catchupwithalice.com` (the `EMAIL_FROM` domain in
+   `wrangler.toml`), and add the DNS records Resend lists in Cloudflare DNS for
+   `catchupwithalice.com` (DNS only, not proxied). They sit on the `mail` subdomain, so the
+   site and any mail on the root domain are untouched. Once Resend shows the domain as
+   verified, create an API key with sending access and set the secrets `RESEND_API_KEY`,
+   `EMAIL_REPLY_TO` and optionally `NOTIFY_TO` (Worker → Settings → Variables and Secrets, type
+   Secret). They take effect on the next request, no redeploy needed.
 8. **Cutover** (last, once the workers.dev site is approved): add `catchupwithalice.com` as a
    custom domain on the Worker, add it to the Turnstile widget and the Access application, and
    only then move DNS away from GitHub Pages. Keep the GitHub Pages workflow on `main` until the
@@ -169,6 +186,8 @@ Don't rotate `PII_HMAC_KEY`: email lookups for existing orders would stop matchi
 | `PII_HMAC_KEY` | secret | Email lookup and IP hashing |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | vars | Access JWT verification |
 | `NOTIFY_EMAIL`, `NOTIFY_FROM`, `NOTIFY_TO` | vars | Owner notices (`on` / `off`) |
+| `EMAIL_FROM` | vars | Sender for Resend emails, on the domain verified there |
+| `RESEND_API_KEY`, `EMAIL_REPLY_TO` | secret | Customer confirmation emails; reply address |
 | `MAX_3D_PRINT_COLORS`, `MAX_PROOF_BYTES`, `RUSH_DAYS`, ... | `orders/src/lib.rs` | Shared limits |
 
 ## Open decisions

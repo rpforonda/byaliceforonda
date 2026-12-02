@@ -9,9 +9,17 @@ use orders::form::OrderKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    NewOrder { order_number: String, kind: OrderKind },
-    NewInquiry { reference: String },
-    Feedback { order_number: String, what: FeedbackKind },
+    NewOrder {
+        order_number: String,
+        kind: OrderKind,
+    },
+    NewInquiry {
+        reference: String,
+    },
+    Feedback {
+        order_number: String,
+        what: FeedbackKind,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,18 +51,14 @@ impl Notice {
     pub fn body(&self, origin: &str) -> String {
         let origin = origin.trim_end_matches('/');
         let (line, link) = match self {
-            Notice::NewOrder { .. } => (
-                "A new order came in.",
-                format!("{origin}/admin"),
-            ),
+            Notice::NewOrder { .. } => ("A new order came in.", format!("{origin}/admin")),
             Notice::NewInquiry { .. } => (
                 "A new media inquiry came in.",
                 format!("{origin}/admin#inquiries"),
             ),
-            Notice::Feedback { .. } => (
-                "A customer replied on an order.",
-                format!("{origin}/admin"),
-            ),
+            Notice::Feedback { .. } => {
+                ("A customer replied on an order.", format!("{origin}/admin"))
+            }
         };
         format!(
             "{line}\n\n{}\n\nOpen the admin page for the details:\n{link}\n\n\
@@ -78,10 +82,23 @@ impl Notifier for NoopNotifier {
 
 /// Builds the raw RFC 5322 message that `EmailMessage` expects. Header values are ASCII-only
 /// here: subjects are built from order numbers and fixed labels, and anything else is replaced.
-pub fn raw_message(from: &str, to: &str, notice: &Notice, origin: &str, date: &str, id: &str) -> String {
+pub fn raw_message(
+    from: &str,
+    to: &str,
+    notice: &Notice,
+    origin: &str,
+    date: &str,
+    id: &str,
+) -> String {
     fn clean(s: &str) -> String {
         s.chars()
-            .map(|c| if c.is_ascii() && !c.is_ascii_control() { c } else { ' ' })
+            .map(|c| {
+                if c.is_ascii() && !c.is_ascii_control() {
+                    c
+                } else {
+                    ' '
+                }
+            })
             .collect()
     }
     let domain = from.rsplit('@').next().unwrap_or("localhost");
@@ -126,7 +143,14 @@ mod tests {
         let n = Notice::NewInquiry {
             reference: "IQ-1".into(),
         };
-        let m = raw_message("orders@example.com", "ro@example.com", &n, "https://e", "d", "abc");
+        let m = raw_message(
+            "orders@example.com",
+            "ro@example.com",
+            &n,
+            "https://e",
+            "d",
+            "abc",
+        );
         assert!(m.starts_with("From: Catch up with Alice <orders@example.com>\r\n"));
         assert!(m.contains("Subject: New media inquiry IQ-1\r\n"));
         assert!(m.contains("Message-ID: <abc@example.com>\r\n"));

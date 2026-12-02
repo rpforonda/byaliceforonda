@@ -2,11 +2,13 @@
 //! hands `/api/*` to [`crate::handlers`]. Everything else goes to Workers Static Assets (normally
 //! the platform serves it without running the Worker, see `run_worker_first` in wrangler.toml).
 //!
-//! Vars: TURNSTILE_SITE_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD.
+//! Vars: TURNSTILE_SITE_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD, EMAIL_FROM.
 //! Secrets: TURNSTILE_SECRET_KEY, PII_ENC_KEY, PII_ENC_KEY_ID (optional, default "1"),
-//! PII_ENC_KEY_PREV + PII_ENC_KEY_PREV_ID (only during a rotation), PII_HMAC_KEY.
+//! PII_ENC_KEY_PREV + PII_ENC_KEY_PREV_ID (only during a rotation), PII_HMAC_KEY,
+//! RESEND_API_KEY, EMAIL_REPLY_TO, NOTIFY_TO (the last three optional).
 
 use crate::access::{JwksCache, JwksSource};
+use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
 use crate::d1::D1Store;
 use crate::handlers::{self, Config, Ctx};
 use crate::http::{ApiRequest, ApiResponse};
@@ -178,11 +180,23 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         secret: env_str(&env, "TURNSTILE_SECRET_KEY"),
     };
     let cache = JWKS.with(Rc::clone);
-    let email = EmailNotifier::from_env(&env, &wctx, &url.origin().ascii_serialization());
+    let origin = url.origin().ascii_serialization();
+    let resend = Resend::from_env(&env, &wctx, &origin);
+    let email = EmailNotifier::from_env(&env, &wctx, &origin);
+    let resend_notices = resend
+        .as_ref()
+        .filter(|_| email.is_none())
+        .and_then(ResendNotifier::new);
     let noop = NoopNotifier;
-    let notifier: &dyn Notifier = match &email {
-        Some(e) => e,
-        None => &noop,
+    let notifier: &dyn Notifier = match (&email, &resend_notices) {
+        (Some(e), _) => e,
+        (None, Some(r)) => r,
+        (None, None) => &noop,
+    };
+    let no_mail = NoopMailer;
+    let mailer: &dyn Mailer = match &resend {
+        Some(r) => r,
+        None => &no_mail,
     };
     let ctx = Ctx {
         store: &store,
@@ -192,6 +206,7 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         clock: &JsClock,
         config: &cfg,
         notifier,
+        mailer,
     };
     to_response(handlers::handle(&ctx, &api_req).await)
 }
@@ -259,5 +274,102 @@ impl Notifier for EmailNotifier<'_> {
                 console_error!("notification email failed: {e:?}");
             }
         });
+    }
+}
+
+/// Sends customer confirmations (and, when NOTIFY_TO is set and Email Routing notices are off,
+/// the owner notices) through Resend's HTTP API. Switched on by RESEND_API_KEY (secret) and
+/// EMAIL_FROM (a bare address on the domain verified in Resend). EMAIL_REPLY_TO is where the
+/// customer's replies go.
+struct Resend<'a> {
+    api_key: String,
+    from: String,
+    reply_to: Option<String>,
+    notify_to: Option<String>,
+    origin: String,
+    wctx: &'a Context,
+}
+
+impl<'a> Resend<'a> {
+    fn from_env(env: &Env, wctx: &'a Context, origin: &str) -> Option<Self> {
+        let api_key = env_str(env, "RESEND_API_KEY")?;
+        let from = env_str(env, "EMAIL_FROM")
+            .and_then(|v| confirm::safe_recipient(&v).map(String::from))?;
+        Some(Resend {
+            api_key,
+            from,
+            reply_to: env_str(env, "EMAIL_REPLY_TO")
+                .and_then(|v| confirm::safe_recipient(&v).map(String::from)),
+            notify_to: env_str(env, "NOTIFY_TO")
+                .and_then(|v| confirm::safe_recipient(&v).map(String::from)),
+            origin: origin.to_string(),
+            wctx,
+        })
+    }
+
+    /// Posts one email after the response has gone out. Logs the outcome, never the address.
+    fn send(&self, body: String, what: String) {
+        let key = self.api_key.clone();
+        self.wctx.wait_until(async move {
+            let result = async {
+                let headers = Headers::new();
+                headers.set("content-type", "application/json")?;
+                headers.set("authorization", &format!("Bearer {key}"))?;
+                let mut init = RequestInit::new();
+                init.with_method(Method::Post)
+                    .with_headers(headers)
+                    .with_body(Some(JsValue::from_str(&body)));
+                let req = Request::new_with_init(confirm::RESEND_URL, &init)?;
+                let mut resp = Fetch::Request(req).send().await?;
+                let code = resp.status_code();
+                let text = resp.text().await.unwrap_or_default();
+                Ok::<_, worker::Error>((code, text))
+            }
+            .await;
+            match result {
+                Ok((code, _)) if (200..300).contains(&code) => console_log!("email sent: {what}"),
+                Ok((code, text)) => {
+                    let short: String = text.chars().take(300).collect();
+                    console_error!("email failed: {what}: Resend answered {code}: {short}")
+                }
+                Err(e) => console_error!("email failed: {what}: {e}"),
+            }
+        });
+    }
+}
+
+impl Mailer for Resend<'_> {
+    fn confirm(&self, to: &str, c: Confirmation) {
+        let body =
+            confirm::confirmation_body(&self.from, to, self.reply_to.as_deref(), &c, &self.origin);
+        let what = match &c {
+            Confirmation::Order { order_number, .. } => format!("confirmation {order_number}"),
+            Confirmation::Inquiry { reference } => format!("confirmation {reference}"),
+        };
+        self.send(body, what);
+    }
+}
+
+/// Owner notices through Resend, to NOTIFY_TO.
+struct ResendNotifier<'r, 'a>(&'r Resend<'a>, String);
+
+impl<'r, 'a> ResendNotifier<'r, 'a> {
+    fn new(r: &'r Resend<'a>) -> Option<Self> {
+        let to = r.notify_to.clone()?;
+        Some(ResendNotifier(r, to))
+    }
+}
+
+impl Notifier for ResendNotifier<'_, '_> {
+    fn notify(&self, notice: Notice) {
+        let body = confirm::resend_body(
+            &self.0.from,
+            &self.1,
+            None,
+            notice.subject(),
+            notice.body(&self.0.origin),
+            "Catch up with Alice",
+        );
+        self.0.send(body, format!("notice: {}", notice.subject()));
     }
 }

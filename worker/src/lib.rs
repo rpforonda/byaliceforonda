@@ -5,6 +5,7 @@
 //! [`d1`] and the `#[event(fetch)]` glue in [`glue`] exist only on wasm32.
 
 pub mod access;
+pub mod confirm;
 pub mod handlers;
 pub mod http;
 pub mod memory;

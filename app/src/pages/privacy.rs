@@ -15,6 +15,7 @@ pub fn meta() -> PageMeta {
 }
 
 const CLOUDFLARE_PRIVACY_URL: &str = "https://www.cloudflare.com/privacypolicy/";
+const RESEND_PRIVACY_URL: &str = "https://resend.com/legal/privacy-policy";
 
 #[component]
 pub fn Page() -> impl IntoView {
@@ -89,6 +90,15 @@ pub fn Page() -> impl IntoView {
                      not a bot, is sending the form (see "
                     <a href=CLOUDFLARE_PRIVACY_URL target="_blank" rel="noopener noreferrer">
                         "Cloudflare's privacy policy"
+                    </a> ")."
+                </p>
+                <p>
+                    "Right after you send an order or a collaboration inquiry, the site emails you a \
+                     confirmation with your order number and status link, or your inquiry's reference. That \
+                     email is sent through Resend, an email delivery service, which receives your email address \
+                     and the confirmation's text to deliver it (see "
+                    <a href=RESEND_PRIVACY_URL target="_blank" rel="noopener noreferrer">
+                        "Resend's privacy policy"
                     </a> ")."
                 </p>
                 <ul>
