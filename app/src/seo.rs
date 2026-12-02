@@ -96,13 +96,15 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Alice as a person. The description uses only facts already on the site (the about page).
 pub fn author() -> Value {
     json!({
         "@type": "Person",
         "@id": format!("{SITE_URL}/#alice"),
         "name": "Alice J. Foronda",
         "alternateName": "Alice Foronda",
-        "jobTitle": "Children's book author",
+        "jobTitle": "Artist, author and content creator",
+        "description": "Alice J. Foronda is a second-generation Korean American artist and content creator from Southern California, now living in Baden-Württemberg, Germany, and the author of the children's picture book Crosby's Cosmic Adventure.",
         "url": format!("{SITE_URL}/about"),
         "sameAs": ["https://instagram.com/byaliceforonda", "https://www.tiktok.com/@catchupwithalice"],
     })

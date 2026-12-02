@@ -50,6 +50,26 @@
     opacity: 0.6;
   }
 
+  /* the admin page's orders | inquiries switch */
+  .admin-tab {
+    border: 2px solid #3c1f08;
+    border-radius: 9999px;
+    background-color: #fff6e3;
+    padding: 0.375rem 1.25rem;
+    font-weight: 800;
+    text-transform: lowercase;
+    color: #3c1f08;
+  }
+
+  .admin-tab:hover {
+    background-color: #f3e3c3;
+  }
+
+  .admin-tab[aria-pressed="true"] {
+    background-color: #3c1f08;
+    color: #fff6e3;
+  }
+
   .order-badge {
     display: inline-block;
     border-radius: 9999px;
@@ -64,13 +84,15 @@
 
   .order-badge.pending,
   .order-badge.status-awaiting_feedback,
-  .order-badge.status-received {
+  .order-badge.status-received,
+  .order-badge.status-new {
     background-color: #ffe7a8;
   }
 
   .order-badge.approved,
   .order-badge.status-completed,
-  .order-badge.status-ready {
+  .order-badge.status-ready,
+  .order-badge.status-replied {
     background-color: #d4efc4;
   }
 

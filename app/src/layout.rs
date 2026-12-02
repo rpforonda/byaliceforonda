@@ -2,11 +2,13 @@
 
 use leptos::prelude::*;
 
-const NAV: [(&str, &str); 5] = [
+/// The main nav, also listed in the footer. Freebies and Cosmic Dash are linked from /book.
+const NAV: [(&str, &str); 6] = [
     ("/", "home"),
     ("/about", "about"),
+    ("/collaborate", "collaborate"),
+    ("/media-kit", "media kit"),
     ("/book", "book"),
-    ("/freebies", "freebies"),
     ("/hoksi-haus", "hoksi haus"),
 ];
 
@@ -66,8 +68,9 @@ pub fn Shell(children: Children) -> impl IntoView {
                 <div class="bg-white">
                     <div class="page-shell relative flex items-center justify-between gap-3 py-5 md:block">
                         <div class="flex items-center justify-start md:justify-center gap-3">
-                            <a href="/" class="header-logo-link flex w-fit select-none leading-none" aria-label="Go to home">
-                                <img src="/assets/Crosby.png" alt="Crosby" width="144" class="block h-12 w-auto md:h-16" />
+                            <a href="/" class="header-logo-link flex w-fit select-none items-center gap-3 leading-none" aria-label="Alice Foronda, go to home">
+                                <img src="/assets/alice_logopink.jpg" alt="" width="128" height="128" class="block h-12 w-12 rounded-full md:h-16 md:w-16" />
+                                <span class="text-lg font-black lowercase tracking-[0.06em] text-[#352f47] md:text-2xl" aria-hidden="true">"alice foronda"</span>
                             </a>
                         </div>
                         <div class="flex flex-shrink-0 items-center gap-3 md:absolute md:right-6 md:top-1/2 md:-translate-y-1/2">
@@ -133,6 +136,11 @@ pub fn Shell(children: Children) -> impl IntoView {
                                 <img src="/assets/tiktok.png" alt="TikTok" width="130" class="h-10 w-10 cursor-pointer object-cover" loading="lazy" />
                             </a>
                         </div>
+                        <nav aria-label="Footer" class="flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm">
+                            {NAV.iter().map(|(href, label)| view! {
+                                <a class="font-semibold lowercase tracking-[0.05em] hover:text-white" href=*href>{*label}</a>
+                            }).collect_view()}
+                        </nav>
                         <span>
                             "© " {year} " Alice Foronda. All rights reserved. This site sets no cookies and uses no analytics. "
                             <a href="/privacy" class="font-semibold underline underline-offset-2 hover:text-white">"Privacy"</a>

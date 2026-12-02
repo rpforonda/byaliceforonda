@@ -2,7 +2,7 @@
 //!
 //! Every page is rendered to static HTML at build time (`src/bin/prerender.rs`, feature `ssr`)
 //! so crawlers and link previews see the content, then hydrated in the browser (feature
-//! `hydrate`) for the menu, the order form and Crosby's Cosmic Dash. This is the same model the
+//! `hydrate`) for the menu, the order and inquiry forms, the admin page and Crosby's Cosmic Dash. This is the same model the
 //! SvelteKit site used (prerender + hydrate), and it needs no server: Cloudflare serves the
 //! files, and the Worker in `worker/` only answers `/api/*`.
 
@@ -28,6 +28,8 @@ pub fn routes() -> Vec<seo::PageMeta> {
     vec![
         home::meta(),
         about::meta(),
+        collaborate::meta(),
+        media_kit::meta(),
         book::meta(),
         freebies::meta(),
         cosmic_dash::meta(),
@@ -47,6 +49,8 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=not_found::Page>
                     <Route path=path!("/") view=home::Page />
                     <Route path=path!("/about") view=about::Page />
+                    <Route path=path!("/collaborate") view=collaborate::Page />
+                    <Route path=path!("/media-kit") view=media_kit::Page />
                     <Route path=path!("/book") view=book::Page />
                     <Route path=path!("/freebies") view=freebies::Page />
                     <Route path=path!("/freebies/cosmic-dash") view=cosmic_dash::Page />

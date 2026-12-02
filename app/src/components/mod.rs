@@ -1,6 +1,9 @@
 pub mod buy_buttons;
+pub mod characters;
 pub mod cosmic_dash_game;
+pub mod inquiry_form;
 pub mod mail_link;
+pub mod newsletter_popup;
 pub mod order_form;
 pub mod page_backdrop;
 pub mod proof_image;

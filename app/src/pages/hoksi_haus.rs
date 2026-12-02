@@ -12,8 +12,8 @@ use orders::form::BannerSize;
 pub fn meta() -> PageMeta {
     PageMeta::new(
         "/hoksi-haus",
-        "Hoksi Haus | Hand-Painted Party Banners",
-        "Custom hand-painted banners for birthdays, holidays, graduations and every kind of celebration, in five sizes from €15. Request yours with the order form on this page.",
+        "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Prints",
+        "Custom art to order: hand-painted banners for every kind of celebration in five sizes from €15, hand-painted balls and custom 3D prints. Request yours with the order form on this page.",
     )
 }
 
@@ -35,7 +35,7 @@ pub fn Page() -> impl IntoView {
                     />
                 </h1>
                 <p class="fluid-text-lg-xl mt-6 max-w-xl text-lg font-semibold md:text-xl">
-                    "Custom hand-painted banners for birthdays, holidays, graduations and every kind of celebration."
+                    "Custom hand-painted banners, painted balls and 3D prints for birthdays, holidays, graduations, teams and every kind of celebration."
                 </p>
                 <a href="#how-to-order" class="hoksi-button mt-6">"how to order"</a>
             </div>

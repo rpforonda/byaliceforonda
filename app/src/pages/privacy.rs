@@ -10,7 +10,7 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/privacy",
         "Privacy | Alice Foronda",
-        "What happens to your information on catchupwithalice.com: no cookies or analytics, plus how the newsletter and Hoksi Haus banner requests handle your details.",
+        "What happens to your information on catchupwithalice.com: no cookies or analytics, plus how the newsletter, collaboration inquiries and Hoksi Haus requests handle your details.",
     )
 }
 
@@ -30,8 +30,8 @@ pub fn Page() -> impl IntoView {
 
                 <p class="mt-8">
                     "This page explains what happens to your information when you visit catchupwithalice.com, \
-                     sign up for the newsletter or request a Hoksi Haus banner. The site is run by Alice \
-                     Foronda."
+                     sign up for the newsletter, send a collaboration inquiry or request something from Hoksi Haus. \
+                     The site is run by Alice Foronda."
                 </p>
 
                 <h2>"browsing this site"</h2>
@@ -61,7 +61,7 @@ pub fn Page() -> impl IntoView {
 
                 <h2>"newsletter"</h2>
                 <p>
-                    "On the home page, a sign-up window for Crosby's Crew opens after a few seconds or when you \
+                    "On the book page, a sign-up window for Crosby's Crew opens after a few seconds or when you \
                      scroll down. It's provided by MailerLite, so your browser connects to MailerLite when the \
                      window appears. If you sign up, MailerLite stores your email address so Alice can send you \
                      the newsletter. Every email has an unsubscribe link. See "
@@ -84,8 +84,8 @@ pub fn Page() -> impl IntoView {
                      and design notes are encrypted when they're stored."
                 </p>
                 <p>
-                    "To block spam, the order form uses Cloudflare Turnstile. Only on the order and order-status \
-                     pages, your browser loads a script from challenges.cloudflare.com to check that a person, \
+                    "To block spam, the order form and the collaboration inquiry form use Cloudflare Turnstile. \
+                     Only on the Hoksi Haus, order-status and collaborate pages, your browser loads a script from challenges.cloudflare.com to check that a person, \
                      not a bot, is sending the form (see "
                     <a href=CLOUDFLARE_PRIVACY_URL target="_blank" rel="noopener noreferrer">
                         "Cloudflare's privacy policy"
@@ -118,10 +118,38 @@ pub fn Page() -> impl IntoView {
                     </li>
                 </ul>
 
+                <h2>"collaboration inquiries"</h2>
+                <p>
+                    "The inquiry form on the " <a href="/collaborate">"collaborate"</a>
+                    " page is for companies and media who'd like to work with Alice. It sends your answers to \
+                     the same server as the order form, which stores them in the same Cloudflare D1 database, \
+                     encrypted when they're stored, just like orders. It's protected by Cloudflare Turnstile, as \
+                     described above."
+                </p>
+                <ul>
+                    <li>
+                        <strong>"What's collected:"</strong>
+                        " your name, email address, company or brand, and your message, plus your company's \
+                         website, budget and timeline if you give them."
+                    </li>
+                    <li>
+                        <strong>"Why:"</strong>
+                        " only to reply to your inquiry and discuss a possible collaboration. It's never sold or \
+                         used for marketing."
+                    </li>
+                    // TODO(privacy): confirm how long inquiries are kept and that they're deleted after.
+                    <li>
+                        <strong>"How long it's kept:"</strong>
+                        " only as long as it's needed to discuss your inquiry, then it's deleted."
+                    </li>
+                </ul>
+
                 <h2>"your choices"</h2>
+                // TODO(privacy): give an address for inquiry data requests from someone who hasn't
+                // had a reply yet (the only address on the site is Hoksi Haus's).
                 <p>
                     "You can ask to see, correct or delete the details you sent with a banner request by emailing \
-                     Hoksi Haus at " <MailLink /> ". To leave the newsletter, use the unsubscribe link in any email. \
+                     Hoksi Haus at " <MailLink /> ". For a collaboration inquiry, reply to Alice's email about it. To leave the newsletter, use the unsubscribe link in any email. \
                      If you live in the EU or UK, you can also complain to your local data protection authority."
                 </p>
 

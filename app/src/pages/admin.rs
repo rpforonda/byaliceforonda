@@ -1,4 +1,5 @@
-//! `/admin`: the studio's order list and order details.
+//! `/admin`: the studio's order list and order details, the collaboration inquiries
+//! (`admin_inquiries.rs`), and encryption key rotation.
 //!
 //! Cloudflare Access protects `/admin` and `/api/admin/*` at the edge; this page only calls the
 //! admin API (the Access cookie goes along same-origin). Any 401/403 shows the sign-in note and
@@ -6,6 +7,7 @@
 //! The prerendered page shows "Loading orders…"; everything else happens after hydration.
 
 use crate::components::proof_image::ProofImage;
+use crate::pages::admin_inquiries::{InquiriesPanel, KeyRotation};
 use crate::pages::order_status::{
     MessageList, fmt_date, fmt_date_time, order_rows, proof_state_class,
 };
@@ -17,13 +19,20 @@ use orders::form::OrderKind;
 pub fn meta() -> PageMeta {
     PageMeta::new(
         "/admin",
-        "Orders | Hoksi Haus admin",
-        "Hoksi Haus order admin.",
+        "Admin | Alice Foronda",
+        "Orders and inquiries admin.",
     )
     .noindex()
 }
 
-const DENIED: &str = "You need to sign in through Cloudflare Access to see orders.";
+pub(crate) const DENIED: &str = "You need to sign in through Cloudflare Access to see orders and inquiries.";
+
+/// Which list the page shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Orders,
+    Inquiries,
+}
 
 /// Short status names for the studio.
 fn status_name(s: OrderStatus) -> &'static str {
@@ -74,15 +83,16 @@ enum ListState {
 
 /// Shared by the page's parts. All signals, so it is `Copy`.
 #[derive(Clone, Copy)]
-struct Ctx {
+pub struct Ctx {
     /// An admin call answered 401/403.
-    denied: RwSignal<bool>,
+    pub(crate) denied: RwSignal<bool>,
+    pub(crate) tab: RwSignal<Tab>,
     filter: RwSignal<String>,
     list: RwSignal<ListState>,
     /// The open order's number.
     selected: RwSignal<Option<String>>,
     /// Polite announcements for screen readers.
-    notice: RwSignal<String>,
+    pub(crate) notice: RwSignal<String>,
     /// Bumped to reload the list (e.g. after a status change).
     reload: RwSignal<u32>,
 }
@@ -90,7 +100,7 @@ struct Ctx {
 /// Copies the customer's contact details (order number, name, email, phone, address) for a reply
 /// written in your own mail app. Nothing is sent from the site.
 #[component]
-fn CopyContact(text: String) -> impl IntoView {
+pub(crate) fn CopyContact(text: String) -> impl IntoView {
     let copied = RwSignal::new(false);
     let _text = text.clone();
     let on_click = move |_| {
@@ -119,6 +129,7 @@ pub fn Page() -> impl IntoView {
     use_title(&meta());
     let ctx = Ctx {
         denied: RwSignal::new(false),
+        tab: RwSignal::new(Tab::Orders),
         filter: RwSignal::new(String::new()),
         list: RwSignal::new(ListState::Loading),
         selected: RwSignal::new(None),
@@ -128,6 +139,9 @@ pub fn Page() -> impl IntoView {
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
+        if ctx.tab.get() != Tab::Orders {
+            return;
+        }
         let filter = ctx.filter.get();
         ctx.reload.track();
         net::load_list(ctx, filter);
@@ -148,20 +162,48 @@ pub fn Page() -> impl IntoView {
                     } else {
                         view! {
                             <h1 class="fluid-text-2xl-3xl text-center text-2xl font-black lowercase tracking-[0.04em] md:text-3xl">
-                                "orders"
+                                "admin"
                             </h1>
+                            <TabSwitch ctx=ctx />
                             <div class="mx-auto mt-6 max-w-4xl">
-                                {move || match ctx.selected.get() {
-                                    Some(number) => view! { <Detail ctx=ctx number=number /> }.into_any(),
-                                    None => view! { <OrderList ctx=ctx /> }.into_any(),
+                                {move || match ctx.tab.get() {
+                                    Tab::Inquiries => view! { <InquiriesPanel ctx=ctx /> }.into_any(),
+                                    Tab::Orders => match ctx.selected.get() {
+                                        Some(number) => view! { <Detail ctx=ctx number=number /> }.into_any(),
+                                        None => view! { <OrderList ctx=ctx /> }.into_any(),
+                                    },
                                 }}
                             </div>
+                            <KeyRotation ctx=ctx />
                         }
                         .into_any()
                     }
                 }}
             </div>
         </section>
+    }
+}
+
+/// Orders | inquiries.
+#[component]
+fn TabSwitch(ctx: Ctx) -> impl IntoView {
+    let tab = move |t: Tab, label: &'static str| {
+        view! {
+            <button
+                type="button"
+                class="admin-tab"
+                aria-pressed=move || if ctx.tab.get() == t { "true" } else { "false" }
+                on:click=move |_| ctx.tab.set(t)
+            >
+                {label}
+            </button>
+        }
+    };
+    view! {
+        <div class="mt-4 flex justify-center gap-2" role="group" aria-label="Show">
+            {tab(Tab::Orders, "orders")}
+            {tab(Tab::Inquiries, "inquiries")}
+        </div>
     }
 }
 
@@ -783,7 +825,7 @@ mod shrink {
 }
 
 #[cfg(feature = "hydrate")]
-mod net {
+pub(crate) mod net {
     use super::Ctx;
     use super::{DENIED, DetailCtx, DetailState, ListState};
     use gloo_net::http::{Request, Response};
@@ -794,12 +836,12 @@ mod net {
     const GENERIC: &str = "Something went wrong. Please try again.";
     const NETWORK: &str = "Couldn't reach the server. Check the connection and try again.";
 
-    enum Fail {
+    pub(crate) enum Fail {
         Denied,
         Message(String),
     }
 
-    fn encode(s: &str) -> String {
+    pub(crate) fn encode(s: &str) -> String {
         js_sys::encode_uri_component(s)
             .as_string()
             .unwrap_or_default()
@@ -812,7 +854,7 @@ mod net {
         }
     }
 
-    async fn run<T: serde::de::DeserializeOwned>(
+    pub(crate) async fn run<T: serde::de::DeserializeOwned>(
         request: Result<Request, gloo_net::Error>,
     ) -> Result<T, Fail> {
         let request = request.map_err(|_| Fail::Message(GENERIC.into()))?;
@@ -834,12 +876,12 @@ mod net {
         }
     }
 
-    fn get(url: &str) -> Result<Request, gloo_net::Error> {
+    pub(crate) fn get(url: &str) -> Result<Request, gloo_net::Error> {
         Request::get(url).build()
     }
 
     /// Shows the sign-in note for 401/403; returns other messages.
-    fn handle(ctx: Ctx, fail: Fail) -> Option<String> {
+    pub(crate) fn handle(ctx: Ctx, fail: Fail) -> Option<String> {
         match fail {
             Fail::Denied => {
                 ctx.denied.set(true);

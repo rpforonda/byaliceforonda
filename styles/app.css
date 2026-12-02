@@ -4,6 +4,7 @@
 /* page styles (from the Svelte <style> blocks) */
 @import "./pages/about.css";
 @import "./pages/cosmic-dash.css";
+@import "./pages/creator.css";
 @import "./pages/freebies.css";
 @import "./pages/hoksi-haus.css";
 @import "./pages/home.css";

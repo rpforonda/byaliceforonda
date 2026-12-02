@@ -1,4 +1,5 @@
-/* Home page (app/src/pages/home.rs), from the <style> block of src/routes/+page.svelte */
+/* Book page parts moved from the old home page: the Crosby's Crew popup (components/newsletter_popup.rs)
+   and the characters (components/characters.rs). The green-blob and hero rules are no longer used. */
 .green-blob-mask {
   position: relative;
   isolation: isolate;

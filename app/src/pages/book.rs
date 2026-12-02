@@ -1,5 +1,9 @@
-//! The book page. Ported from `src/routes/book/+page.svelte`.
+//! The book page: Crosby's Cosmic Adventure as a product (sold on Amazon; this site takes no
+//! payments), the characters, the freebies and the Crosby's Crew newsletter popup (the last two
+//! moved here from the home page). Ported from `src/routes/book/+page.svelte`.
 use crate::components::buy_buttons::BuyButtons;
+use crate::components::characters::Characters;
+use crate::components::newsletter_popup::NewsletterPopup;
 use crate::components::page_backdrop::PageBackdrop;
 use crate::seo::{AMAZON_URL, PageMeta, author, book, use_title};
 use leptos::prelude::*;
@@ -9,7 +13,7 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/book",
         "Crosby's Cosmic Adventure | Picture Book by Alice Foronda",
-        "Crosby the crocodile is nervous about trying something new. With help from Carla and Tank, he discovers how brightly he can shine. A starry picture book for ages 4–8.",
+        "Crosby the crocodile is nervous about trying something new. With help from Carla and Tank, he discovers how brightly he can shine. A starry picture book for ages 4–8, in paperback on Amazon.",
     )
     .json_ld(json!({ "@context": "https://schema.org", "@graph": [book(), author()] }))
 }
@@ -107,6 +111,32 @@ pub fn Page() -> impl IntoView {
                     </div>
                 </div>
             </div>
+            // full width, so it paints over the pinned photo as it scrolls up
+            <Characters />
+            {freebies_block()}
         </section>
+        <NewsletterPopup />
     }
+}
+
+/// The free coloring pages and Crosby's Cosmic Dash, linked from here rather than the main nav.
+fn freebies_block() -> AnyView {
+    view! {
+        <div class="relative w-full bg-[#d7e6ff]">
+            <div class="page-shell flex flex-col items-center gap-4 py-12 text-center md:py-16">
+                <h2 class="fluid-text-2xl-3xl text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
+                    "freebies for young readers"
+                </h2>
+                <p class="max-w-xl text-[#4c465f]">
+                    "Printable Crosby, Carla and Tank coloring pages, and Crosby’s Cosmic Dash, a free browser \
+                     game starring all three friends."
+                </p>
+                <div class="mt-2 flex flex-wrap justify-center gap-3">
+                    <a href="/freebies" class="creator-button">"coloring pages"</a>
+                    <a href="/freebies/cosmic-dash" class="creator-button-outline">"play cosmic dash"</a>
+                </div>
+            </div>
+        </div>
+    }
+    .into_any()
 }
