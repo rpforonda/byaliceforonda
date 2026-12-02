@@ -113,6 +113,14 @@ Nothing here touches the live site or DNS until step 8.
    data unreadable.
 4. **Deploy to workers.dev.** `npx wrangler deploy`. Note the
    `catchupwithalice.<your-subdomain>.workers.dev` hostname.
+   With automatic builds (Workers & Pages → Create → Continue with GitHub), use Worker name
+   `catchupwithalice`, no build command (`wrangler deploy` runs `[build].command` itself),
+   production branch `claude/leptos-cloudflare`, and this deploy command, which also refuses to
+   deploy any other branch:
+   ```sh
+   test "$WORKERS_CI_BRANCH" = claude/leptos-cloudflare && npx wrangler d1 migrations apply catchupwithalice-orders --remote && npx wrangler deploy
+   ```
+   Preview builds can stay off to save build minutes.
 5. **Turnstile.** Dashboard → Turnstile → Add widget (Managed). Hostnames: the workers.dev
    hostname now, `catchupwithalice.com` at cutover. Put the site key in `wrangler.toml`
    (`TURNSTILE_SITE_KEY`) and the secret in with `npx wrangler secret put TURNSTILE_SECRET_KEY`.
