@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod confirm;
+pub mod crypto;
 pub mod handlers;
 pub mod http;
 pub mod invoice;

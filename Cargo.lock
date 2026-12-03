@@ -1207,14 +1207,8 @@ checksum = "8c04f5d74368e4d0dfe06c45c8627c81bd7c317d52762d118fb9b3076f6420fd"
 name = "orders"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
- "base64",
- "getrandom 0.2.17",
- "hmac",
  "serde",
  "serde_json",
- "sha2",
- "subtle",
 ]
 
 [[package]]
@@ -2336,9 +2330,12 @@ dependencies = [
 name = "worker-api"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
  "base64",
  "futures-util",
+ "getrandom 0.2.17",
+ "hmac",
  "orders",
  "pdf-writer",
  "rand_core",
@@ -2346,6 +2343,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tokio",
  "ttf-parser",
  "wasm-bindgen",

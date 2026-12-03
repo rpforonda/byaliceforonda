@@ -5,7 +5,9 @@ name: CI
 on:
   push:
     branches: [main, claude/leptos-cloudflare]
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
 
 permissions:
   contents: read

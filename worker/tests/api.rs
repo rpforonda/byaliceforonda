@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use orders::api::*;
-use orders::crypto::Keyring;
+use worker_api::crypto::Keyring;
 use orders::form::*;
 use rsa::pkcs1v15::SigningKey;
 use rsa::signature::{SignatureEncoding, Signer};
@@ -120,7 +120,7 @@ fn test_key(slot: u8) -> [u8; 32] {
         .lock()
         .unwrap()
         .entry(slot)
-        .or_insert_with(|| orders::crypto::random_bytes().unwrap())
+        .or_insert_with(|| worker_api::crypto::random_bytes().unwrap())
 }
 
 fn ring(id: &str, slot: u8) -> Keyring {
@@ -376,7 +376,7 @@ async fn valid_order_is_encrypted_and_status_hides_pii() {
     assert!(row.order.pii.name_enc.starts_with("v1.1."));
     assert_eq!(
         row.order.pii.email_hmac,
-        orders::crypto::email_hmac(&test_key(2), "samira@example.com")
+        worker_api::crypto::email_hmac(&test_key(2), "samira@example.com")
     );
 
     let r = env.status(&created.status_token).await;

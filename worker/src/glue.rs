@@ -19,7 +19,7 @@ use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
 use crate::time::Clock;
 use crate::turnstile::{self, Turnstile};
 use async_trait::async_trait;
-use orders::crypto::{Keyring, decode_key};
+use crate::crypto::{Keyring, decode_key};
 use std::rc::Rc;
 use worker::email::{EmailMessage, SendEmail};
 use worker::wasm_bindgen::JsValue;

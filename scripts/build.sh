@@ -40,6 +40,6 @@ cat "$OUT/fonts.css" "$OUT/tailwind.css" > "$OUT/app.css"
 rm "$OUT/fonts.css" "$OUT/tailwind.css"
 
 echo "==> prerender pages"
-SITE_BUILD_YEAR="$(date +%Y)" cargo run --release -p app --features ssr --bin prerender -- "$OUT" app.css
+SITE_BUILD_YEAR="$(date +%Y)" cargo run --profile prerender -p app --features ssr --bin prerender -- "$OUT" app.css
 
 echo "Built $OUT/ ($(du -sh "$OUT" | cut -f1)); wasm: $(du -h "$OUT/pkg/app_bg.wasm" | cut -f1)"

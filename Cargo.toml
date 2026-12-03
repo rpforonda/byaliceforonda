@@ -20,6 +20,16 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# The prerender tool runs once per build on the build machine and is never shipped, so it
+# skips LTO and the single codegen unit: those cost over two minutes per build for no gain.
+#   cargo run --profile prerender -p app --features ssr --bin prerender
+[profile.prerender]
+inherits = "release"
+lto = false
+codegen-units = 256
+opt-level = 1
+strip = false
+
 # RSA key generation in the Worker's tests is very slow unoptimized.
 [profile.dev.package.rsa]
 opt-level = 3

@@ -1,16 +1,14 @@
-//! Hoksi Haus guest orders, shared by the site (form, status page, admin page) and the Worker.
+//! Shared by the site (form, status page, admin page) and the Worker: API types, serialization
+//! and validation only. Server-only code (encryption, storage, platform clients) lives in the
+//! Worker, so the site never depends on backend implementation details.
 //!
 //! - [`form`]: what a customer sends, the choices it offers, and validation. Both the browser
 //!   form and the Worker run the same [`form::OrderRequest::validate`], so the rules (the 3D-print
 //!   colour limit included) live in one place.
 //! - [`api`]: the JSON the Worker's `/api/*` endpoints take and return.
-//! - [`crypto`] (feature `server`): PII encryption (AES-256-GCM), keyed hashes (HMAC-SHA256)
-//!   and random tokens. Only the Worker uses it.
 
 pub mod agreement;
 pub mod api;
-#[cfg(feature = "server")]
-pub mod crypto;
 pub mod form;
 
 /// Most colours a custom 3D print can have (the printer's hardware limit today). Raise this one
