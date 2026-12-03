@@ -107,6 +107,65 @@ impl JwksSource for HttpJwks {
         }
         resp.text().await.map_err(|e| e.to_string())
     }
+
+    async fn verify_rs256(
+        &self,
+        n: &str,
+        e: &str,
+        data: &[u8],
+        sig: &[u8],
+    ) -> std::result::Result<bool, String> {
+        web_crypto::verify_rs256(n, e, data, sig).await
+    }
+}
+
+/// Web Crypto's RSASSA-PKCS1-v1_5 / SHA-256 check, through the Worker's own `crypto.subtle`.
+mod web_crypto {
+    use wasm_bindgen::prelude::*;
+    use worker::js_sys::{Array, JSON, Promise, Uint8Array};
+    use worker::wasm_bindgen_futures::JsFuture;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["crypto", "subtle"], js_name = importKey, catch)]
+        fn import_key(
+            format: &str,
+            key: &JsValue,
+            algorithm: &JsValue,
+            extractable: bool,
+            usages: &Array,
+        ) -> Result<Promise, JsValue>;
+        #[wasm_bindgen(js_namespace = ["crypto", "subtle"], js_name = verify, catch)]
+        fn subtle_verify(
+            algorithm: &JsValue,
+            key: &JsValue,
+            signature: &Uint8Array,
+            data: &Uint8Array,
+        ) -> Result<Promise, JsValue>;
+    }
+
+    fn js_err(e: JsValue) -> String {
+        e.as_string()
+            .unwrap_or_else(|| "Web Crypto refused the key or signature".to_string())
+    }
+
+    pub async fn verify_rs256(n: &str, e: &str, data: &[u8], sig: &[u8]) -> Result<bool, String> {
+        let jwk = serde_json::json!({ "kty": "RSA", "n": n, "e": e, "alg": "RS256", "ext": true });
+        let jwk = JSON::parse(&jwk.to_string()).map_err(js_err)?;
+        let alg =
+            JSON::parse(r#"{"name":"RSASSA-PKCS1-v1_5","hash":"SHA-256"}"#).map_err(js_err)?;
+        let usages = Array::of1(&JsValue::from_str("verify"));
+        let key = JsFuture::from(import_key("jwk", &jwk, &alg, false, &usages).map_err(js_err)?)
+            .await
+            .map_err(js_err)?;
+        let ok = JsFuture::from(
+            subtle_verify(&alg, &key, &Uint8Array::from(sig), &Uint8Array::from(data))
+                .map_err(js_err)?,
+        )
+        .await
+        .map_err(js_err)?;
+        Ok(ok.as_bool() == Some(true))
+    }
 }
 
 fn env_str(env: &Env, name: &str) -> Option<String> {

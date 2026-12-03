@@ -23,9 +23,7 @@ base64 = "0.22"
 pdf-writer = "0.13"
 # Reads the signature font's widths for the PDF.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
-sha2 = { version = "0.10", features = ["oid"] }
-# Cloudflare Access JWT (RS256) verification, pure Rust so it builds for wasm32 without ring.
-rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit"] }
+sha2 = "0.10"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # getrandom reads crypto.getRandomValues on wasm32
@@ -37,4 +35,5 @@ wasm-bindgen.workspace = true
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+# Signs test tokens and stands in for Web Crypto in tests; not in the deployed Worker.
 rsa = { version = "0.9", features = ["sha2"] }

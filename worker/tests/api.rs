@@ -56,6 +56,26 @@ impl JwksSource for FakeJwks {
         ]})
         .to_string())
     }
+
+    /// What Web Crypto does in the Worker, with the rsa crate.
+    async fn verify_rs256(
+        &self,
+        n: &str,
+        e: &str,
+        data: &[u8],
+        sig: &[u8],
+    ) -> Result<bool, String> {
+        use rsa::pkcs1v15::{Signature, VerifyingKey};
+        use rsa::signature::Verifier;
+        let d = |s: &str| URL_SAFE_NO_PAD.decode(s).map_err(|e| e.to_string());
+        let key = RsaPublicKey::new(
+            rsa::BigUint::from_bytes_be(&d(n)?),
+            rsa::BigUint::from_bytes_be(&d(e)?),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Signature::try_from(sig)
+            .is_ok_and(|s| VerifyingKey::<Sha256>::new(key).verify(data, &s).is_ok()))
+    }
 }
 
 fn jwt_with(key: &RsaPrivateKey, kid: &str, claims: Value) -> String {

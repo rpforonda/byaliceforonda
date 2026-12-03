@@ -2,15 +2,14 @@
 //! `Cf-Access-Jwt-Assertion`. RS256 against the team's JWKS (cached per isolate for an hour,
 //! picked by `kid`), `aud` must contain the application's AUD tag, `iss` must be the team domain,
 //! `exp`/`nbf` are checked with a small leeway.
+//!
+//! The RS256 check itself is done by the platform: Web Crypto (`crypto.subtle.verify`) in the
+//! Worker, so the deployed code carries no RSA implementation of its own.
 
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rsa::pkcs1v15::{Signature, VerifyingKey};
-use rsa::signature::Verifier;
-use rsa::{BigUint, RsaPublicKey};
 use serde::Deserialize;
-use sha2::Sha256;
 use std::cell::RefCell;
 
 pub const LEEWAY_SECS: i64 = 60;
@@ -22,6 +21,32 @@ pub const JWKS_REFETCH_MIN_MS: i64 = 60 * 1000;
 pub trait JwksSource {
     /// GET the JWKS document at `url`.
     async fn fetch(&self, url: &str) -> Result<String, String>;
+    /// RS256 (RSASSA-PKCS1-v1_5 with SHA-256): does `sig` sign `data` under the RSA key whose
+    /// modulus and exponent are `n` and `e` (unpadded base64url, as in a JWK)? `Ok(false)` for a
+    /// signature that doesn't match; `Err` only when the check couldn't run.
+    async fn verify_rs256(&self, n: &str, e: &str, data: &[u8], sig: &[u8])
+    -> Result<bool, String>;
+}
+
+/// An RSA public key from the JWKS: modulus and exponent, unpadded base64url.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RsaKey {
+    pub n: String,
+    pub e: String,
+}
+
+impl RsaKey {
+    /// Checks both halves decode and the modulus is at least 2048 bits.
+    fn from_jwk(n: &str, e: &str) -> Option<Self> {
+        let (n, e) = (n.trim_end_matches('='), e.trim_end_matches('='));
+        let nb = URL_SAFE_NO_PAD.decode(n).ok()?;
+        let eb = URL_SAFE_NO_PAD.decode(e).ok()?;
+        let n_bits = nb.iter().skip_while(|b| **b == 0).count() * 8;
+        (n_bits >= 2048 && !eb.is_empty() && eb.len() <= 8).then(|| Self {
+            n: n.to_string(),
+            e: e.to_string(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +80,7 @@ struct JwkSet {
 #[derive(Default)]
 struct CacheEntry {
     url: String,
-    keys: Vec<(String, RsaPublicKey)>,
+    keys: Vec<(String, RsaKey)>,
     fetched_at_ms: i64,
 }
 
@@ -70,7 +95,7 @@ impl JwksCache {
         Self::default()
     }
 
-    fn lookup(&self, url: &str, kid: &str, now_ms: i64) -> (Option<RsaPublicKey>, bool) {
+    fn lookup(&self, url: &str, kid: &str, now_ms: i64) -> (Option<RsaKey>, bool) {
         let e = self.entry.borrow();
         match e.as_ref().filter(|e| e.url == url) {
             None => (None, true),
@@ -96,7 +121,7 @@ impl JwksCache {
         url: &str,
         kid: &str,
         now_ms: i64,
-    ) -> Result<RsaPublicKey, AccessError> {
+    ) -> Result<RsaKey, AccessError> {
         let (key, may_refetch) = self.lookup(url, kid, now_ms);
         if let Some(k) = key {
             return Ok(k);
@@ -107,15 +132,12 @@ impl JwksCache {
         let body = src.fetch(url).await.map_err(AccessError::Jwks)?;
         let set: JwkSet =
             serde_json::from_str(&body).map_err(|e| AccessError::Jwks(e.to_string()))?;
-        let keys: Vec<(String, RsaPublicKey)> = set
+        let keys: Vec<(String, RsaKey)> = set
             .keys
             .into_iter()
             .filter(|k| k.kty == "RSA")
             .filter_map(|k| {
-                let n = URL_SAFE_NO_PAD.decode(k.n?.trim_end_matches('=')).ok()?;
-                let e = URL_SAFE_NO_PAD.decode(k.e?.trim_end_matches('=')).ok()?;
-                let key = RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
-                    .ok()?;
+                let key = RsaKey::from_jwk(k.n.as_deref()?, k.e.as_deref()?)?;
                 Some((k.kid.unwrap_or_default(), key))
             })
             .collect();
@@ -208,10 +230,13 @@ pub async fn verify(
         .map_err(|_| AccessError::Malformed)?;
 
     let key = cache.key_for(src, &certs_url(&team), &kid, now_ms).await?;
-    let signature = Signature::try_from(sig.as_slice()).map_err(|_| AccessError::BadSignature)?;
-    VerifyingKey::<Sha256>::new(key)
-        .verify(format!("{h}.{p}").as_bytes(), &signature)
+    let signed = src
+        .verify_rs256(&key.n, &key.e, format!("{h}.{p}").as_bytes(), &sig)
+        .await
         .map_err(|_| AccessError::BadSignature)?;
+    if !signed {
+        return Err(AccessError::BadSignature);
+    }
 
     let claims: Claims = URL_SAFE_NO_PAD
         .decode(p)
