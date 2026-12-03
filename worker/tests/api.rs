@@ -109,8 +109,22 @@ fn sig_for(approve: bool) -> Option<SignatureInput> {
     })
 }
 
-fn ring(id: &str, k: u8) -> Keyring {
-    Keyring::new(id, &[k; 32]).unwrap()
+/// A random 32-byte key per slot, drawn once per test run, so no key is written in the source.
+/// The same slot always gives the same key within a run.
+fn test_key(slot: u8) -> [u8; 32] {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KEYS: OnceLock<Mutex<HashMap<u8, [u8; 32]>>> = OnceLock::new();
+    *KEYS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(slot)
+        .or_insert_with(|| orders::crypto::random_bytes().unwrap())
+}
+
+fn ring(id: &str, slot: u8) -> Keyring {
+    Keyring::new(id, &test_key(slot)).unwrap()
 }
 
 impl TestEnv {
@@ -125,7 +139,7 @@ impl TestEnv {
             clock: FixedClock::new(NOW_MS),
             config: Config {
                 keyring: Some(ring("1", 1)),
-                hmac_key: Some(vec![2; 32]),
+                hmac_key: Some(test_key(2).to_vec()),
                 turnstile_site_key: "site-key".into(),
                 access_aud: Some(AUD.into()),
                 access_team_domain: Some(TEAM.into()),
@@ -362,7 +376,7 @@ async fn valid_order_is_encrypted_and_status_hides_pii() {
     assert!(row.order.pii.name_enc.starts_with("v1.1."));
     assert_eq!(
         row.order.pii.email_hmac,
-        orders::crypto::email_hmac(&[2; 32], "samira@example.com")
+        orders::crypto::email_hmac(&test_key(2), "samira@example.com")
     );
 
     let r = env.status(&created.status_token).await;
@@ -917,8 +931,8 @@ async fn key_rotation_reencrypts_everything() {
         .await;
     assert_eq!(inq.status, 201);
 
-    env.config.keyring = Some(ring("2", 9).with_previous("1", &[1; 32]).unwrap());
-    env.config.hmac_key = Some(vec![3; 32]);
+    env.config.keyring = Some(ring("2", 9).with_previous("1", &test_key(1)).unwrap());
+    env.config.hmac_key = Some(test_key(3).to_vec());
     let r = env
         .admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
         .await;

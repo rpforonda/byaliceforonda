@@ -58,10 +58,11 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), CryptoError> {
     getrandom::getrandom(buf).map_err(|_| CryptoError::Random)
 }
 
+/// N bytes straight from the secure random source, with no placeholder value written first.
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
-    let mut b = [0u8; N];
-    fill_random(&mut b)?;
-    Ok(b)
+    let mut b = [core::mem::MaybeUninit::<u8>::uninit(); N];
+    let filled = getrandom::getrandom_uninit(&mut b).map_err(|_| CryptoError::Random)?;
+    <[u8; N]>::try_from(&*filled).map_err(|_| CryptoError::Random)
 }
 
 /// Decodes a key from the environment: standard or URL-safe base64, padded or not, 32 bytes.
@@ -438,12 +439,21 @@ pub fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    const K1: [u8; 32] = [7u8; 32];
-    const K2: [u8; 32] = [9u8; 32];
+    /// Two keys drawn at random once per test run: no key is written in the source.
+    fn keys() -> &'static [[u8; 32]; 2] {
+        static KEYS: std::sync::OnceLock<[[u8; 32]; 2]> = std::sync::OnceLock::new();
+        KEYS.get_or_init(|| [random_bytes().unwrap(), random_bytes().unwrap()])
+    }
+    fn k1() -> [u8; 32] {
+        keys()[0]
+    }
+    fn k2() -> [u8; 32] {
+        keys()[1]
+    }
 
     #[test]
     fn round_trip_and_format() {
-        let ring = Keyring::new("1", &K1).unwrap();
+        let ring = Keyring::new("1", &k1()).unwrap();
         let a = ring.encrypt("Sam Example").unwrap();
         let b = ring.encrypt("Sam Example").unwrap();
         assert!(a.starts_with("v1.1."));
@@ -459,15 +469,15 @@ mod tests {
 
     #[test]
     fn bytes_round_trip_rotation_and_tamper() {
-        let old = Keyring::new("1", &K1).unwrap();
+        let old = Keyring::new("1", &k1()).unwrap();
         let data = b"\x89PNG fake image bytes with a . in them".to_vec();
         let enc = old.encrypt_bytes(&data).unwrap();
         assert!(enc.starts_with(b"v1.1."));
         assert_eq!(enc.len(), 5 + NONCE_LEN + data.len() + TAG_LEN);
         assert_eq!(old.decrypt_bytes(&enc).unwrap(), data);
-        let ring = Keyring::new("2", &K2)
+        let ring = Keyring::new("2", &k2())
             .unwrap()
-            .with_previous("1", &K1)
+            .with_previous("1", &k1())
             .unwrap();
         assert!(ring.bytes_need_rotation(&enc));
         assert_eq!(ring.decrypt_bytes(&enc).unwrap(), data);
@@ -486,10 +496,10 @@ mod tests {
 
     #[test]
     fn wrong_key_fails() {
-        let a = Keyring::new("1", &K1).unwrap().encrypt("secret").unwrap();
-        let other = Keyring::new("1", &K2).unwrap();
+        let a = Keyring::new("1", &k1()).unwrap().encrypt("secret").unwrap();
+        let other = Keyring::new("1", &k2()).unwrap();
         assert_eq!(other.decrypt(&a), Err(CryptoError::Decrypt));
-        let unknown = Keyring::new("2", &K1).unwrap();
+        let unknown = Keyring::new("2", &k1()).unwrap();
         assert_eq!(
             unknown.decrypt(&a),
             Err(CryptoError::UnknownKey("1".into()))
@@ -498,7 +508,7 @@ mod tests {
 
     #[test]
     fn tampering_fails() {
-        let ring = Keyring::new("1", &K1).unwrap();
+        let ring = Keyring::new("1", &k1()).unwrap();
         let a = ring.encrypt("secret").unwrap();
         let mut blob = URL_SAFE_NO_PAD
             .decode(a.splitn(3, '.').nth(2).unwrap())
@@ -514,9 +524,9 @@ mod tests {
             Err(CryptoError::Decrypt)
         );
         // Relabelling the key id breaks the associated data even if the key is the same.
-        let relabelled = Keyring::new("1", &K1)
+        let relabelled = Keyring::new("1", &k1())
             .unwrap()
-            .with_previous("2", &K1)
+            .with_previous("2", &k1())
             .unwrap();
         assert_eq!(
             relabelled.decrypt(&a.replacen("v1.1.", "v1.2.", 1)),
@@ -529,11 +539,11 @@ mod tests {
 
     #[test]
     fn rotation() {
-        let old = Keyring::new("1", &K1).unwrap();
+        let old = Keyring::new("1", &k1()).unwrap();
         let stored = old.encrypt("sam@example.com").unwrap();
-        let new = Keyring::new("2", &K2)
+        let new = Keyring::new("2", &k2())
             .unwrap()
-            .with_previous("1", &K1)
+            .with_previous("1", &k1())
             .unwrap();
         assert!(new.needs_rotation(&stored));
         assert_eq!(new.decrypt(&stored).unwrap(), "sam@example.com");
@@ -541,26 +551,26 @@ mod tests {
         assert!(rotated.starts_with("v1.2."));
         assert!(!new.needs_rotation(&rotated));
         // Once the previous key is dropped, only rotated values still open.
-        let only_new = Keyring::new("2", &K2).unwrap();
+        let only_new = Keyring::new("2", &k2()).unwrap();
         assert_eq!(only_new.decrypt(&rotated).unwrap(), "sam@example.com");
         assert!(only_new.decrypt(&stored).is_err());
         assert!(
-            Keyring::new("1", &K1)
+            Keyring::new("1", &k1())
                 .unwrap()
-                .with_previous("1", &K2)
+                .with_previous("1", &k2())
                 .is_err()
         );
     }
 
     #[test]
     fn env_keys() {
-        let b64 = STANDARD.encode(K1);
+        let b64 = STANDARD.encode(k1());
         let ring = Keyring::from_env_values(&b64, None, None, None).unwrap();
         assert_eq!(ring.current_id(), "1");
         assert!(Keyring::from_env_values("c2hvcnQ=", None, None, None).is_err());
         assert!(Keyring::from_env_values(&b64, Some("2"), Some(&b64), None).is_err());
         assert!(Keyring::from_env_values(&b64, Some("a.b"), None, None).is_err());
-        let r = Keyring::from_env_values(&b64, Some("2"), Some(&STANDARD.encode(K2)), Some("1"))
+        let r = Keyring::from_env_values(&b64, Some("2"), Some(&STANDARD.encode(k2())), Some("1"))
             .unwrap();
         assert_eq!(r.current_id(), "2");
     }
