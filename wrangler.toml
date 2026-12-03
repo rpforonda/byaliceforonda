@@ -46,6 +46,13 @@ database_name = "catchupwithalice-orders"
 database_id = "facbf0fd-b1c0-4132-a867-e396a10053d3"
 migrations_dir = "migrations"
 
+# Social stats, kept apart from orders so either can be reset or moved without the other.
+[[d1_databases]]
+binding = "ANALYTICS_DB"
+database_name = "catchupwithalice-analytics"
+database_id = "a66f85ce-8e23-4b2f-9fcd-590e91e9f1eb"
+migrations_dir = "migrations-analytics"
+
 [vars]
 # Turnstile site key (public). Cloudflare's documented always-pass TEST key for local work:
 #   1x00000000000000000000AA
