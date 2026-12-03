@@ -1,6 +1,6 @@
 //! The invoice PDF: one invoice page, then the sales agreement with the customer's signature.
 //!
-//! Text uses the PDF standard fonts (Helvetica, not embedded) in WinAnsi encoding, so only
+//! Every page carries the Hoksi Haus logo (see `logo.rs`). Text uses the PDF standard fonts (Helvetica, not embedded) in WinAnsi encoding, so only
 //! Latin-1 characters plus € and typographic quotes print; anything else becomes "?". The typed
 //! signature uses Playwrite TZ (SIL Open Font License, see fonts/OFL-PlaywriteTZ.txt), embedded.
 
@@ -9,6 +9,8 @@ use orders::api::{InvoiceItem, SignatureMode, SignatureRecord, fmt_euro};
 use orders::form::{Delivery, OrderKind, Payment};
 use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+
+use crate::logo::Logo;
 
 static SIGNATURE_FONT: &[u8] = include_bytes!("../fonts/PlaywriteTZ-latin-400.ttf");
 
@@ -54,6 +56,10 @@ const PAGE_H: f32 = 841.89;
 const MARGIN: f32 = 56.0;
 const BOTTOM: f32 = 64.0;
 const TEXT_W: f32 = PAGE_W - 2.0 * MARGIN;
+/// The logo sits centred at the top of every page, as on the paper contract.
+const LOGO_W: f32 = 120.0;
+const LOGO_TOP: f32 = PAGE_H - 34.0;
+const LOGO_NAME: Name<'static> = Name(b"Logo");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum F {
@@ -263,17 +269,21 @@ impl Fonts {
 
 struct Doc {
     fonts: Fonts,
+    logo: Option<Logo>,
     pages: Vec<Content>,
     y: f32,
 }
 
 impl Doc {
     fn new() -> Doc {
-        Doc {
+        let mut d = Doc {
             fonts: Fonts::load(),
-            pages: vec![Content::new()],
-            y: PAGE_H - MARGIN,
-        }
+            logo: Logo::hoksi(),
+            pages: Vec::new(),
+            y: 0.0,
+        };
+        d.new_page();
+        d
     }
 
     fn c(&mut self) -> &mut Content {
@@ -281,8 +291,18 @@ impl Doc {
     }
 
     fn new_page(&mut self) {
-        self.pages.push(Content::new());
+        let mut c = Content::new();
         self.y = PAGE_H - MARGIN;
+        if let Some(logo) = &self.logo {
+            let k = LOGO_W / logo.w;
+            let h = logo.h * k;
+            c.save_state();
+            c.transform([k, 0.0, 0.0, k, (PAGE_W - LOGO_W) / 2.0, LOGO_TOP - h]);
+            c.x_object(LOGO_NAME);
+            c.restore_state();
+            self.y = LOGO_TOP - h - 26.0;
+        }
+        self.pages.push(c);
     }
 
     /// Starts a new page unless `h` points still fit above the bottom margin.
@@ -329,7 +349,8 @@ impl Doc {
     }
 
     fn heading(&mut self, s: &str) {
-        self.ensure(40.0);
+        // Keeps a heading with at least two lines of what follows.
+        self.ensure(62.0);
         self.gap(8.0);
         self.line(MARGIN, F::Bold, 11.5, s);
         self.gap(2.0);
@@ -460,111 +481,139 @@ fn invoice_page(d: &mut Doc, inp: &InvoiceInput) {
     let s = inp.seller;
     let right = PAGE_W - MARGIN;
     let top = d.y;
-    // Seller, top left.
-    d.line(MARGIN, F::Bold, 15.0, &s.name);
-    d.gap(2.0);
+    // Seller, top left, as on the paper invoice.
+    d.line(MARGIN, F::Regular, 11.0, s.name.trim());
     for l in address_lines(&s.address) {
-        d.line(MARGIN, F::Regular, 10.0, &l);
+        d.line(MARGIN, F::Regular, 11.0, &l);
     }
     for l in [&s.phone, &s.email] {
         if !l.trim().is_empty() {
-            d.line(MARGIN, F::Regular, 10.0, l.trim());
+            d.line(MARGIN, F::Regular, 11.0, l.trim());
         }
     }
     let after_seller = d.y;
-    // Title and numbers, top right.
-    d.text_right(right, top - 20.0, F::Bold, 22.0, "Invoice");
+    // Invoice number and dates, top right.
     let meta = [
-        format!("Invoice no. {}", inp.order_number),
-        format!("Date: {}", ag::long_date(inp.invoice_date)),
-        format!("Order date: {}", ag::long_date(inp.created_at)),
+        (F::Bold, format!("Invoice {}", inp.order_number)),
+        (
+            F::Regular,
+            format!("Date: {}", ag::long_date(inp.invoice_date)),
+        ),
+        (
+            F::Regular,
+            format!("Order date: {}", ag::long_date(inp.created_at)),
+        ),
     ];
-    for (i, m) in meta.iter().enumerate() {
-        d.text_right(right, top - 40.0 - 14.0 * i as f32, F::Regular, 10.0, m);
+    for (i, (f, m)) in meta.iter().enumerate() {
+        d.text_right(right, top - 11.0 - 15.4 * i as f32, *f, 10.0, m);
     }
-    d.y = after_seller.min(top - 40.0 - 14.0 * 3.0) - 18.0;
+    d.y = after_seller.min(top - 15.4 * 3.0) - 14.0;
 
-    // Customer.
-    d.line(MARGIN, F::Bold, 10.0, "Bill to");
-    d.gap(1.0);
-    let mut cust = vec![inp.customer_name.trim().to_string()];
-    cust.extend(address_lines(inp.customer_address));
-    for l in [inp.customer_email, inp.customer_phone] {
-        if !l.trim().is_empty() {
-            cust.push(l.trim().to_string());
+    // Customer: label in the body size, the details a little smaller.
+    let mut cust = vec![("Customer Name:", inp.customer_name.trim().to_string())];
+    let addr = address_lines(inp.customer_address).join(", ");
+    for (label, v) in [
+        ("Email:", inp.customer_email),
+        ("Phone:", inp.customer_phone),
+        ("Address:", addr.as_str()),
+    ] {
+        if !v.trim().is_empty() {
+            cust.push((label, v.trim().to_string()));
         }
     }
-    for l in cust {
-        d.line(MARGIN, F::Regular, 10.0, &l);
+    for (label, v) in cust {
+        d.ensure(16.0);
+        let base = d.y - 11.0;
+        d.text_at(MARGIN, base, F::Regular, 11.0, label);
+        let x = MARGIN + d.fonts.width(F::Regular, 11.0, label) + 4.0;
+        let lines = d.fonts.wrap(F::Regular, 9.0, &v, right - x);
+        for (i, l) in lines.iter().enumerate() {
+            d.text_at(x, base - 12.0 * i as f32, F::Regular, 9.0, l);
+        }
+        d.y -= 15.4 + 12.0 * (lines.len().max(1) - 1) as f32;
     }
-    d.gap(18.0);
+    d.gap(40.0);
 
-    // Items.
-    let (qty_r, desc_x, unit_r, amt_r) = (MARGIN + 34.0, MARGIN + 46.0, right - 90.0, right - 6.0);
-    let desc_w = unit_r - 70.0 - desc_x;
-    let head_y = d.y;
+    // Items: "Item" and "Price" over ruled lines, at least four rows like the paper form.
+    let price_w = 70.0;
+    let desc_w = right - price_w - 10.0 - MARGIN;
+    let base = d.y - 10.0;
+    d.text_at(MARGIN + 2.0, base, F::Regular, 9.5, "Item");
+    d.text_right(right - 18.0, base, F::Regular, 9.5, "Price");
+    d.hline(MARGIN, right, base - 3.0, 0.8, 0.0);
+    d.y = base - 3.0;
+    let row_h = 18.5;
+    let rows = inp.items.len().max(4);
+    for i in 0..rows {
+        let it = inp.items.get(i);
+        let lines = it
+            .map(|it| {
+                let text = format!("{} x {}", it.quantity, it.description.trim());
+                d.fonts.wrap(F::Regular, 9.0, &text, desc_w)
+            })
+            .unwrap_or_default();
+        let h = row_h + 11.0 * lines.len().saturating_sub(1) as f32;
+        d.ensure(h + 4.0);
+        let top = d.y;
+        if let Some(it) = it {
+            let first = top - row_h + 5.0 - 11.0 * (lines.len().max(1) - 1) as f32;
+            for (j, l) in lines.iter().enumerate() {
+                d.text_at(
+                    MARGIN + 2.0,
+                    first + 11.0 * (lines.len() - 1 - j) as f32,
+                    F::Regular,
+                    9.0,
+                    l,
+                );
+            }
+            d.text_right(
+                right - 18.0,
+                top - row_h + 5.0,
+                F::Regular,
+                9.0,
+                &fmt_euro(it.total_cents()),
+            );
+        }
+        d.hline(MARGIN, right, top - h, 0.6, 0.0);
+        d.y = top - h;
+    }
+
+    // Total in a box, right.
+    d.ensure(60.0);
+    d.gap(32.0);
+    let (box_w, box_h) = (90.0, 16.0);
+    let box_x = right - box_w;
+    let box_y = d.y - box_h;
     {
         let c = d.c();
         c.save_state();
-        c.set_fill_gray(0.92);
-        c.rect(MARGIN, head_y - 18.0, TEXT_W, 18.0);
-        c.fill_nonzero();
+        c.set_line_width(0.8);
+        c.rect(box_x, box_y, box_w, box_h);
+        c.stroke();
         c.restore_state();
     }
-    let base = head_y - 12.5;
-    d.text_right(qty_r, base, F::Bold, 9.5, "Qty");
-    d.text_at(desc_x, base, F::Bold, 9.5, "Item");
-    d.text_right(unit_r, base, F::Bold, 9.5, "Unit price");
-    d.text_right(amt_r, base, F::Bold, 9.5, "Amount");
-    d.y = head_y - 22.0;
-    for it in inp.items {
-        let lines = d
-            .fonts
-            .wrap(F::Regular, 10.0, it.description.trim(), desc_w);
-        d.ensure(14.0 * lines.len() as f32 + 6.0);
-        let first = d.y - 10.0;
-        d.text_right(qty_r, first, F::Regular, 10.0, &it.quantity.to_string());
-        d.text_right(
-            unit_r,
-            first,
-            F::Regular,
-            10.0,
-            &fmt_euro(it.unit_price_cents),
-        );
-        d.text_right(amt_r, first, F::Regular, 10.0, &fmt_euro(it.total_cents()));
-        for l in lines {
-            d.line(desc_x, F::Regular, 10.0, &l);
-        }
-        d.gap(4.0);
-        let y = d.y;
-        d.hline(MARGIN, right, y, 0.5, 0.8);
-        d.gap(4.0);
-    }
-    d.gap(6.0);
-    let total_y = d.y - 12.0;
-    d.text_right(unit_r, total_y, F::Bold, 11.0, "Total");
-    d.text_right(
-        amt_r,
-        total_y,
+    let total = fmt_euro(total_cents(inp.items));
+    let tw = d.fonts.width(F::Bold, 9.5, &total);
+    d.text_at(
+        box_x + (box_w - tw) / 2.0,
+        box_y + 4.8,
         F::Bold,
-        11.0,
-        &fmt_euro(total_cents(inp.items)),
+        9.5,
+        &total,
     );
-    d.y = total_y - 8.0;
+    d.text_right(box_x - 26.0, box_y + 4.8, F::Regular, 10.0, "Total");
+    d.y = box_y - 6.0;
     if !s.tax_note.trim().is_empty() {
-        d.gap(4.0);
+        d.gap(6.0);
         d.para(MARGIN, F::Regular, 9.0, s.tax_note.trim(), TEXT_W);
     }
-    d.gap(20.0);
+    d.gap(26.0);
 
-    // Payment.
-    d.line(MARGIN, F::Bold, 10.0, "Payment");
-    d.gap(1.0);
-    d.para(MARGIN, F::Regular, 10.0, ag::PAYMENT, TEXT_W);
+    // Payment, in a quiet small print.
     d.para(
         MARGIN,
         F::Regular,
-        10.0,
+        9.0,
         &format!("Payment method chosen: {}.", inp.payment.label()),
         TEXT_W,
     );
@@ -572,7 +621,7 @@ fn invoice_page(d: &mut Doc, inp: &InvoiceInput) {
         d.para(
             MARGIN,
             F::Regular,
-            10.0,
+            9.0,
             &format!(
                 "Please use {} as the payment reference. Bank details are below.",
                 inp.order_number
@@ -589,10 +638,9 @@ fn invoice_page(d: &mut Doc, inp: &InvoiceInput) {
     if !s.bic.trim().is_empty() {
         bank.push(format!("BIC: {}", s.bic.trim()));
     }
-    let bank = bank.join("  |  ");
-    let w = d.fonts.width(F::Regular, 9.0, &bank);
-    d.hline(MARGIN, right, BOTTOM + 8.0, 0.5, 0.7);
-    d.text_at((PAGE_W - w) / 2.0, BOTTOM - 6.0, F::Regular, 9.0, &bank);
+    let bank = bank.join(" | ");
+    let w = d.fonts.width(F::Regular, 9.5, &bank);
+    d.text_at((PAGE_W - w) / 2.0, BOTTOM - 4.0, F::Regular, 9.5, &bank);
 }
 
 fn agreement_pages(d: &mut Doc, inp: &InvoiceInput) {
@@ -825,7 +873,13 @@ fn finish(d: Doc, inp: &InvoiceInput) -> Vec<u8> {
         .font_file2(f3_file);
     pdf.stream(f3_file, SIGNATURE_FONT)
         .pair(Name(b"Length1"), SIGNATURE_FONT.len() as i32);
+    let logo_id = Ref::new(9);
+    if let Some(logo) = &d.logo {
+        pdf.form_xobject(logo_id, &logo.content())
+            .bbox(Rect::new(0.0, 0.0, logo.w, logo.h));
+    }
 
+    let has_logo = d.logo.is_some();
     for (i, mut content) in d.pages.into_iter().enumerate() {
         // Footer.
         let label = format!(
@@ -853,6 +907,9 @@ fn finish(d: Doc, inp: &InvoiceInput) -> Vec<u8> {
         fonts.pair(F::Bold.name(), f2);
         fonts.pair(F::Script.name(), f3);
         fonts.finish();
+        if has_logo {
+            res.x_objects().pair(LOGO_NAME, logo_id);
+        }
         res.finish();
         page.finish();
         pdf.stream(content_id, &content.finish());

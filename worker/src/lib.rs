@@ -9,6 +9,7 @@ pub mod confirm;
 pub mod handlers;
 pub mod http;
 pub mod invoice;
+pub mod logo;
 pub mod memory;
 pub mod notify;
 pub mod store;
