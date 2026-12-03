@@ -214,6 +214,9 @@ pub trait Store {
     async fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>>;
     async fn block_day(&self, day: &str, now: &str) -> StoreResult<()>;
     async fn unblock_day(&self, day: &str) -> StoreResult<()>;
+    /// A studio setting saved on the admin page, if any.
+    async fn setting(&self, key: &str) -> StoreResult<Option<String>>;
+    async fn set_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()>;
 
     async fn insert_token(
         &self,

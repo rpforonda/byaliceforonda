@@ -1,8 +1,9 @@
 //! Hoksi Haus, the hand-painted banner studio at /hoksi-haus. Ported from `src/lib/hoksi/data.js`
-//! and `src/lib/hoksi/gallery.js`. Banner sizes and prices are [`orders::form::BannerSize`], so
-//! the page, the order form and the Worker share one price list.
+//! and `src/lib/hoksi/gallery.js`. Banner sizes are [`orders::form::BannerSize`]; prices come
+//! from the price list set on the admin page ([`crate::prices`]).
 
 pub use orders::TURNAROUND_DAYS;
+use orders::api::{PriceList, price_label};
 
 /// Kept in two parts and joined only in the browser (`MailLink`), so the whole address never
 /// appears in the prerendered HTML for bots to harvest.
@@ -11,17 +12,18 @@ pub const EMAIL_DOMAIN: &str = "gmail.com";
 
 pub struct AddOn {
     pub label: &'static str,
-    pub price: &'static str,
+    /// From the price list set on the admin page.
+    pub price: fn(&PriceList) -> String,
 }
 
 pub const ADD_ONS: [AddOn; 2] = [
     AddOn {
         label: "rush order (1 week or less, if approved)",
-        price: "+€15",
+        price: |p| format!("+{}", price_label(p.rush_fee_cents)),
     },
     AddOn {
         label: "detailed characters or borders",
-        price: "+€10–20",
+        price: PriceList::detail_label,
     },
 ];
 

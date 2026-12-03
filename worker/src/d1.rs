@@ -417,6 +417,24 @@ impl Store for D1Store {
         self.run("DELETE FROM blocked_days WHERE day = ?1", &[s(day)])
             .await
     }
+    async fn setting(&self, key: &str) -> StoreResult<Option<String>> {
+        #[derive(Deserialize)]
+        struct Value {
+            value: String,
+        }
+        let row: Option<Value> = self
+            .first("SELECT value FROM settings WHERE key = ?1", &[s(key)])
+            .await?;
+        Ok(row.map(|r| r.value))
+    }
+    async fn set_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()> {
+        self.run(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            &[s(key), s(value), s(now)],
+        )
+        .await
+    }
     async fn insert_token(
         &self,
         order_id: i64,

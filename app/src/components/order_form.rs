@@ -8,6 +8,7 @@ use crate::components::mail_link::MailLink;
 use crate::components::turnstile::{Turnstile, TurnstileControl, TurnstileState};
 use crate::hoksi::ADD_ONS;
 use leptos::prelude::*;
+use orders::api::{PriceList, price_label};
 use orders::form::{
     BallType, BannerSize, Delivery, FieldError, Occasion, OrderKind, OrderRequest, Payment,
     parse_date,
@@ -65,16 +66,16 @@ fn field_id(field: &str) -> String {
 }
 
 /// The line under each choice of what to order.
-fn kind_note(kind: OrderKind) -> String {
+fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
     match kind {
         OrderKind::Banner => {
-            let prices = BannerSize::ALL.map(BannerSize::price_eur);
+            let (min, max) = prices.banner_range();
             format!(
-                "Sizes {} to {}, €{} to €{}",
+                "Sizes {} to {}, {} to {}",
                 BannerSize::ALL[0].code(),
                 BannerSize::ALL[BannerSize::ALL.len() - 1].code(),
-                prices.iter().min().copied().unwrap_or_default(),
-                prices.iter().max().copied().unwrap_or_default(),
+                price_label(min),
+                price_label(max),
             )
         }
         OrderKind::PaintedBall => "Price confirmed after your request".to_owned(),
@@ -270,6 +271,7 @@ pub fn OrderForm() -> impl IntoView {
     let website = RwSignal::new(String::new());
     let token = RwSignal::new(String::new());
 
+    let prices = crate::prices::use_prices();
     // set once the page is live, so the prerendered HTML and the first browser render match
     let today = RwSignal::new(String::new());
     let live = RwSignal::new(false);
@@ -461,14 +463,15 @@ pub fn OrderForm() -> impl IntoView {
         field: &'static str,
         legend: &'static str,
         options: &[T],
-        label: fn(T) -> String,
-        note: Option<fn(T) -> String>,
+        label: fn(T, &PriceList) -> String,
+        note: Option<fn(T, &PriceList) -> String>,
         value: RwSignal<Option<T>>,
         errors: Errors,
         class: &'static str,
     ) -> impl IntoView + use<T> {
         let prefix = field_id(field);
         let options: Vec<T> = options.to_vec();
+        let prices = crate::prices::use_prices();
         view! {
             <fieldset class="hoksi-field">
                 <legend class="hoksi-label">{legend}</legend>
@@ -495,8 +498,8 @@ pub fn OrderForm() -> impl IntoView {
                                         aria-describedby=errors.described_by(field, None)
                                     />
                                     <span>
-                                        <span class="font-bold">{label(option)}</span>
-                                        {note.map(|note| view! { <span class="block text-sm">{note(option)}</span> })}
+                                        <span class="font-bold">{move || label(option, &prices.get())}</span>
+                                        {note.map(|note| view! { <span class="block text-sm">{move || note(option, &prices.get())}</span> })}
                                     </span>
                                 </label>
                             }
@@ -516,14 +519,14 @@ pub fn OrderForm() -> impl IntoView {
                 "banner_size",
                 "Banner size",
                 &BannerSize::ALL,
-                |s| format!("{} · {} · €{}", s.code(), s.dimensions(), s.price_eur()),
+                |s, p| format!("{} · {} · {}", s.code(), s.dimensions(), price_label(p.banner(s))),
                 None,
                 banner_size,
                 errors,
                 "grid gap-2 sm:grid-cols-2 mt-1.5",
             )}
             <p class="hoksi-hint">
-                {format!("Add-on: {} {}.", ADD_ONS[1].label, ADD_ONS[1].price)}
+                {move || format!("Add-on: {} {}.", ADD_ONS[1].label, (ADD_ONS[1].price)(&prices.get()))}
             </p>
         }
         .into_any(),
@@ -532,7 +535,7 @@ pub fn OrderForm() -> impl IntoView {
                 "ball_type",
                 "Kind of ball",
                 &BallType::ALL,
-                |b| b.label().to_owned(),
+                |b, _| b.label().to_owned(),
                 None,
                 ball_type,
                 errors,
@@ -720,7 +723,7 @@ pub fn OrderForm() -> impl IntoView {
                     "kind",
                     "What would you like?",
                     &OrderKind::ALL,
-                    |k| k.label().to_owned(),
+                    |k, _| k.label().to_owned(),
                     Some(kind_note),
                     kind,
                     errors,
@@ -843,8 +846,9 @@ pub fn OrderForm() -> impl IntoView {
                         <span class="font-bold">"Rush order"</span>
                     </label>
                     <p id="order-rush-hint" class="hoksi-hint">
-                        {format!(
-                            "Need it in less than a week? That's a rush order. If Hoksi Haus can take it on, a €15 rush fee is added.",
+                        {move || format!(
+                            "Need it in less than a week? That's a rush order. If Hoksi Haus can take it on, a {} rush fee is added.",
+                            price_label(prices.get().rush_fee_cents),
                         )}
                     </p>
                     {rush_nudge}
@@ -854,7 +858,7 @@ pub fn OrderForm() -> impl IntoView {
                     "delivery",
                     "Pick up or delivery?",
                     &Delivery::ALL,
-                    |d| d.label().to_owned(),
+                    |d, _| d.label().to_owned(),
                     None,
                     delivery,
                     errors,
@@ -894,7 +898,7 @@ pub fn OrderForm() -> impl IntoView {
                     "payment",
                     "How would you like to pay?",
                     &Payment::ALL,
-                    |p| p.label().to_owned(),
+                    |p, _| p.label().to_owned(),
                     None,
                     payment,
                     errors,

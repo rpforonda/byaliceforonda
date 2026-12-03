@@ -220,6 +220,7 @@ fn TabSwitch(ctx: Ctx) -> impl IntoView {
 fn OrderList(ctx: Ctx) -> impl IntoView {
     view! {
         <AdminCalendar ctx=ctx />
+        <AdminPrices ctx=ctx />
         <div class="mt-6 flex flex-wrap items-end justify-between gap-3">
             <div>
                 <label for="status-filter" class="block text-sm font-bold">"Show"</label>
@@ -826,6 +827,131 @@ fn holds_date(s: OrderStatus) -> bool {
     )
 }
 
+/// A price as typed in the admin: "15" or "12,50".
+fn euro_input(cents: i64) -> String {
+    if cents % 100 == 0 {
+        (cents / 100).to_string()
+    } else {
+        format!("{},{:02}", cents / 100, (cents % 100).abs())
+    }
+}
+
+/// The studio's price list: banner sizes and add-ons, shown on the Hoksi Haus page and the order
+/// form, and used to fill in new invoices.
+#[component]
+fn AdminPrices(ctx: Ctx) -> impl IntoView {
+    use orders::api::PriceList;
+    use orders::form::BannerSize;
+
+    // Text fields: 5 banner sizes, rush fee, details from, details to.
+    let fields: [RwSignal<String>; 8] = std::array::from_fn(|_| RwSignal::new(String::new()));
+    let loaded = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let message = RwSignal::new(String::new());
+    let fill = move |p: &PriceList| {
+        for (i, c) in p.banner_cents.iter().enumerate() {
+            fields[i].set(euro_input(*c));
+        }
+        fields[5].set(euro_input(p.rush_fee_cents));
+        fields[6].set(euro_input(p.detail_from_cents));
+        fields[7].set(euro_input(p.detail_to_cents));
+    };
+
+    let open = move |_| {
+        if loaded.get_untracked() {
+            return;
+        }
+        loaded.set(true);
+        #[cfg(feature = "hydrate")]
+        net::load_prices(ctx, fill, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (fill, ctx);
+    };
+
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let mut cents = [0i64; 8];
+        for (i, f) in fields.iter().enumerate() {
+            match parse_euro(&f.get_untracked()) {
+                Some(c) => cents[i] = c,
+                None => {
+                    message.set("Check the prices: use numbers like 35 or 12,50.".into());
+                    return;
+                }
+            }
+        }
+        let list = PriceList {
+            banner_cents: [cents[0], cents[1], cents[2], cents[3], cents[4]],
+            rush_fee_cents: cents[5],
+            detail_from_cents: cents[6],
+            detail_to_cents: cents[7],
+        };
+        let problems = list.validate();
+        if !problems.is_empty() {
+            message.set(problems.join(" "));
+            return;
+        }
+        #[cfg(feature = "hydrate")]
+        net::save_price_list(ctx, list, fill, busy, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = list;
+    };
+
+    let field = move |i: usize, label: String| {
+        let id = format!("price-{i}");
+        view! {
+            <div>
+                <label for=id.clone() class="block text-sm font-bold">{label}</label>
+                <input
+                    id=id
+                    type="text"
+                    inputmode="decimal"
+                    class="order-input mt-1"
+                    prop:value=move || fields[i].get()
+                    on:input=move |ev| fields[i].set(event_target_value(&ev))
+                />
+            </div>
+        }
+    };
+
+    view! {
+        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=open>
+            <summary class="cursor-pointer text-lg font-black lowercase">"prices"</summary>
+            <form class="mt-2" on:submit=save>
+                <p class="text-xs">
+                    "Shown on the Hoksi Haus page and the order form, and used to fill in new invoices. Prices in euro, like 35 or 12,50. Saved invoices keep their own prices."
+                </p>
+                <h3 class="mt-3 font-black lowercase">"banners"</h3>
+                <div class="mt-1 grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    {BannerSize::ALL
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| field(i, format!("{} ({})", s.code(), s.dimensions())))
+                        .collect_view()}
+                </div>
+                <h3 class="mt-4 font-black lowercase">"add-ons"</h3>
+                <div class="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {field(5, "Rush fee".into())}
+                    {field(6, "Detailed characters or borders, from".into())}
+                    {field(7, "Detailed characters or borders, to".into())}
+                </div>
+                <div class="mt-3 flex flex-wrap items-center gap-3">
+                    <button
+                        type="submit"
+                        class="hoksi-button compact"
+                        prop:disabled=move || busy.get() || !loaded.get()
+                    >
+                        "save prices"
+                    </button>
+                    <p class="text-sm font-semibold" role="status" aria-live="polite">
+                        {move || message.get()}
+                    </p>
+                </div>
+            </form>
+        </details>
+    }
+}
+
 /// A month of orders by needed-by date, with days blocked by hand.
 #[component]
 fn AdminCalendar(ctx: Ctx) -> impl IntoView {
@@ -1077,14 +1203,21 @@ impl Line {
 
 #[component]
 fn Invoice(d: DetailCtx) -> impl IntoView {
-    let start = d
+    let (start, suggested) = d
         .detail
-        .with_untracked(|o| o.as_ref().map(|o| o.invoice_items.clone()))
+        .with_untracked(|o| {
+            o.as_ref()
+                .map(|o| (o.invoice_items.clone(), o.suggested_items.clone()))
+        })
         .unwrap_or_default();
-    let lines = RwSignal::new(if start.is_empty() {
-        vec![Line::blank()]
-    } else {
+    // Nothing saved yet: start from the price list (banner size, rush fee) for the admin to check.
+    let from_list = start.is_empty() && !suggested.is_empty();
+    let lines = RwSignal::new(if !start.is_empty() {
         start.iter().map(Line::from).collect()
+    } else if from_list {
+        suggested.iter().map(Line::from).collect()
+    } else {
+        vec![Line::blank()]
     });
     let message = RwSignal::new(String::new());
 
@@ -1137,6 +1270,11 @@ fn Invoice(d: DetailCtx) -> impl IntoView {
             <p class="mt-1 text-xs">
                 "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically once they approve a proof and prices are saved. Prices like 35 or 12,50."
             </p>
+            {from_list.then(|| view! {
+                <p class="mt-1 text-xs font-bold">
+                    "Filled in from the price list, not saved yet. Add any details or delivery, then save prices."
+                </p>
+            })}
             <table class="admin-invoice mt-3 w-full text-sm">
                 <thead>
                     <tr>
@@ -1594,6 +1732,53 @@ pub(crate) mod net {
                     message.try_set(handle(ctx, f).unwrap_or_default());
                 }
             }
+        });
+    }
+
+    pub(super) fn load_prices(
+        ctx: Ctx,
+        fill: impl Fn(&orders::api::PriceList) + 'static,
+        message: RwSignal<String>,
+    ) {
+        message.set("Loading…".into());
+        spawn_local(async move {
+            match run::<orders::api::PriceList>(Request::get("/api/admin/prices").build()).await {
+                Ok(p) => {
+                    fill(&p);
+                    message.try_set(String::new());
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                }
+            }
+        });
+    }
+
+    pub(super) fn save_price_list(
+        ctx: Ctx,
+        list: orders::api::PriceList,
+        fill: impl Fn(&orders::api::PriceList) + 'static,
+        busy: RwSignal<bool>,
+        message: RwSignal<String>,
+    ) {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        message.set("Saving…".into());
+        spawn_local(async move {
+            match run::<orders::api::PriceList>(Request::put("/api/admin/prices").json(&list)).await
+            {
+                Ok(p) => {
+                    fill(&p);
+                    message.try_set("Prices saved. The site shows them now.".into());
+                    ctx.notice.set("Prices saved.".into());
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                }
+            }
+            busy.try_set(false);
         });
     }
 

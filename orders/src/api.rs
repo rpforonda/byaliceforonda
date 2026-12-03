@@ -362,6 +362,120 @@ pub fn validate_invoice_items(items: &[InvoiceItem]) -> Vec<String> {
     e
 }
 
+/// The studio's price list, set on the admin page. Prices in euro cents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PriceList {
+    /// Banner prices in [`BannerSize::ALL`] order (XS, S, M, L, XL).
+    pub banner_cents: [i64; 5],
+    pub rush_fee_cents: i64,
+    /// "Detailed characters or borders" add-on, from and to.
+    pub detail_from_cents: i64,
+    pub detail_to_cents: i64,
+}
+
+impl Default for PriceList {
+    /// The prices before anything was saved on the admin page.
+    fn default() -> Self {
+        PriceList {
+            banner_cents: [1500, 2000, 3000, 5000, 6000],
+            rush_fee_cents: 1500,
+            detail_from_cents: 1000,
+            detail_to_cents: 2000,
+        }
+    }
+}
+
+/// Highest price the admin can set for one item: €10,000.
+pub const MAX_LIST_PRICE_CENTS: i64 = 1_000_000;
+
+impl PriceList {
+    pub fn banner(&self, size: BannerSize) -> i64 {
+        let i = BannerSize::ALL.iter().position(|s| *s == size).unwrap_or(0);
+        self.banner_cents[i]
+    }
+
+    /// Lowest and highest banner price.
+    pub fn banner_range(&self) -> (i64, i64) {
+        let min = self.banner_cents.iter().copied().min().unwrap_or(0);
+        let max = self.banner_cents.iter().copied().max().unwrap_or(0);
+        (min, max)
+    }
+
+    /// "+€10–20", or "+€15" when both ends are the same.
+    pub fn detail_label(&self) -> String {
+        if self.detail_from_cents == self.detail_to_cents {
+            format!("+{}", price_label(self.detail_from_cents))
+        } else {
+            format!(
+                "+{}–{}",
+                price_label(self.detail_from_cents),
+                price_label(self.detail_to_cents).trim_start_matches('€')
+            )
+        }
+    }
+
+    pub fn validate(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        let ok = |c: i64| (0..=MAX_LIST_PRICE_CENTS).contains(&c);
+        for (size, c) in BannerSize::ALL.iter().zip(self.banner_cents) {
+            if !ok(c) {
+                e.push(format!("Banner {}: check the price.", size.code()));
+            }
+        }
+        if !ok(self.rush_fee_cents) {
+            e.push("Rush fee: check the price.".into());
+        }
+        if !ok(self.detail_from_cents) || !ok(self.detail_to_cents) {
+            e.push("Detailed characters or borders: check the prices.".into());
+        } else if self.detail_from_cents > self.detail_to_cents {
+            e.push("Detailed characters or borders: the first price must not be higher than the second.".into());
+        }
+        e
+    }
+
+    /// Invoice lines for an order, from this list: the banner and, for rush orders, the fee.
+    /// The admin adds the rest (details, delivery) by hand.
+    pub fn suggested_items(
+        &self,
+        kind: OrderKind,
+        size: Option<BannerSize>,
+        rush: bool,
+    ) -> Vec<InvoiceItem> {
+        let mut v = Vec::new();
+        if let (OrderKind::Banner, Some(size)) = (kind, size) {
+            v.push(InvoiceItem {
+                description: format!(
+                    "Hand-painted banner, size {} ({})",
+                    size.code(),
+                    size.dimensions()
+                ),
+                quantity: 1,
+                unit_price_cents: self.banner(size),
+            });
+        }
+        if rush {
+            v.push(InvoiceItem {
+                description: "Rush order".into(),
+                quantity: 1,
+                unit_price_cents: self.rush_fee_cents,
+            });
+        }
+        v
+    }
+}
+
+/// "€15", or "€12.50" with cents (the site's English price style).
+pub fn price_label(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let c = cents.unsigned_abs();
+    if c % 100 == 0 {
+        format!("{sign}€{}", c / 100)
+    } else {
+        format!("{sign}€{}.{:02}", c / 100, c % 100)
+    }
+}
+
 /// Days that take no new orders (YYYY-MM-DD, sorted).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Availability {
@@ -459,6 +573,9 @@ pub struct AdminOrderDetail {
     /// Whether the invoice can be emailed: prices set and the seller details configured.
     #[serde(default)]
     pub invoice_ready: bool,
+    /// Lines from the price list for this order, offered while no prices are saved yet.
+    #[serde(default)]
+    pub suggested_items: Vec<InvoiceItem>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -642,6 +759,35 @@ pub struct AdminInquiryUpdate {
 #[cfg(test)]
 mod money_tests {
     use super::*;
+
+    #[test]
+    fn price_list_defaults_labels_and_checks() {
+        let p = PriceList::default();
+        assert_eq!(p.banner(BannerSize::M), 3000);
+        assert_eq!(p.banner_range(), (1500, 6000));
+        assert_eq!(p.detail_label(), "+€10–20");
+        assert_eq!(price_label(1250), "€12.50");
+        assert_eq!(price_label(1500), "€15");
+        assert!(p.validate().is_empty());
+        let bad = PriceList {
+            detail_from_cents: 3000,
+            banner_cents: [1500, -1, 3000, 5000, 6000],
+            ..p.clone()
+        };
+        assert_eq!(bad.validate().len(), 2);
+        let items = p.suggested_items(OrderKind::Banner, Some(BannerSize::L), true);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].unit_price_cents, 5000);
+        assert_eq!(items[1].unit_price_cents, 1500);
+        assert!(
+            p.suggested_items(OrderKind::PaintedBall, None, false)
+                .is_empty()
+        );
+        // An older or partial saved list still reads.
+        let partial: PriceList = serde_json::from_str(r#"{"rush_fee_cents":2000}"#).unwrap();
+        assert_eq!(partial.rush_fee_cents, 2000);
+        assert_eq!(partial.banner_cents, p.banner_cents);
+    }
 
     #[test]
     fn euro_round_trip() {

@@ -17,6 +17,7 @@ pub struct MemoryState {
     pub inquiries: Vec<InquiryRow>,
     pub rate_limits: HashMap<(String, i64), u32>,
     pub blocked_days: Vec<String>,
+    pub settings: HashMap<String, String>,
     next_id: i64,
 }
 
@@ -182,6 +183,16 @@ impl Store for MemoryStore {
     }
     async fn unblock_day(&self, day: &str) -> StoreResult<()> {
         self.state.borrow_mut().blocked_days.retain(|d| d != day);
+        Ok(())
+    }
+    async fn setting(&self, key: &str) -> StoreResult<Option<String>> {
+        Ok(self.state.borrow().settings.get(key).cloned())
+    }
+    async fn set_setting(&self, key: &str, value: &str, _now: &str) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .settings
+            .insert(key.into(), value.into());
         Ok(())
     }
     async fn insert_token(

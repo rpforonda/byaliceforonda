@@ -1624,3 +1624,59 @@ async fn own_ball_orders_can_be_cancelled() {
     assert!(v.can_cancel);
     assert_eq!(v.photo_permission, Some(true));
 }
+
+#[tokio::test]
+async fn price_list_is_public_and_edited_by_the_admin() {
+    let env = TestEnv::new();
+    let get = |path: &str| ApiRequest::new("GET", path);
+    let read = |r: &ApiResponse| serde_json::from_slice::<PriceList>(&r.body).unwrap();
+    let r = env.call(get("/api/prices")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(read(&r), PriceList::default());
+
+    let put = |p: &PriceList| ApiRequest::new("PUT", "/api/admin/prices").json(p);
+    let new = PriceList {
+        banner_cents: [1800, 2200, 3500, 5500, 6500],
+        rush_fee_cents: 2000,
+        ..PriceList::default()
+    };
+    // Customers can't change prices.
+    assert_eq!(env.call(put(&new)).await.status, 403);
+    let bad = PriceList {
+        detail_from_cents: 5000,
+        ..new.clone()
+    };
+    assert_eq!(env.admin(put(&bad)).await.status, 400);
+    assert_eq!(
+        read(&env.call(get("/api/prices")).await),
+        PriceList::default()
+    );
+
+    let r = env.admin(put(&new)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(read(&env.call(get("/api/prices")).await), new);
+    assert_eq!(read(&env.admin(get("/api/admin/prices")).await), new);
+
+    // A banner order without prices gets lines from the list; once saved, none are offered.
+    let o = env.place().await;
+    let detail = |r: ApiResponse| serde_json::from_slice::<AdminOrderDetail>(&r.body).unwrap();
+    let d = detail(
+        env.admin(get(&format!("/api/admin/orders/{}", o.order_number)))
+            .await,
+    );
+    assert_eq!(d.suggested_items.len(), 1);
+    assert_eq!(d.suggested_items[0].unit_price_cents, 3500);
+    assert!(d.suggested_items[0].description.contains("size M"));
+    let d = detail(
+        env.admin(patch(
+            &o.order_number,
+            &AdminUpdate {
+                invoice_items: Some(d.suggested_items.clone()),
+                ..Default::default()
+            },
+        ))
+        .await,
+    );
+    assert!(d.suggested_items.is_empty());
+    assert_eq!(d.invoice_items[0].unit_price_cents, 3500);
+}

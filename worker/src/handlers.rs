@@ -16,6 +16,8 @@ use serde::de::DeserializeOwned;
 /// Largest JSON body the public and admin JSON endpoints read.
 pub const MAX_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_ADMIN_NOTES_CHARS: usize = 10_000;
+/// Settings key of the price list.
+const PRICE_LIST_KEY: &str = "price_list";
 pub const MAX_PROOF_NOTE_CHARS: usize = 500;
 /// Rows re-encrypted per rotate-keys call, so one call stays inside D1's per-invocation query
 /// limit on the free plan. Call again until every count is 0.
@@ -489,8 +491,28 @@ impl Ctx<'_> {
         })
     }
 
+    /// The saved price list, or the defaults when none is saved (or it can't be read).
+    async fn price_list(&self) -> R<PriceList> {
+        let saved = self
+            .store
+            .setting(PRICE_LIST_KEY)
+            .await
+            .map_err(store_err)?;
+        Ok(saved
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
     async fn admin_detail(&self, row: &OrderRow) -> R<AdminOrderDetail> {
         let o = &row.order;
+        let invoice_items = self.invoice_items(&o.pii)?;
+        let suggested_items = if invoice_items.is_empty() {
+            self.price_list()
+                .await?
+                .suggested_items(o.kind, o.banner_size, o.rush)
+        } else {
+            Vec::new()
+        };
         Ok(AdminOrderDetail {
             view: self.status_view(row).await?,
             name: self.dec(&o.pii.name_enc)?,
@@ -505,8 +527,9 @@ impl Ctx<'_> {
             payment: o.payment,
             admin_notes: self.dec(&o.pii.admin_notes_enc)?,
             photo_permission: o.photo_permission,
-            invoice_ready: self.config.seller.is_some() && !self.invoice_items(&o.pii)?.is_empty(),
-            invoice_items: self.invoice_items(&o.pii)?,
+            invoice_ready: self.config.seller.is_some() && !invoice_items.is_empty(),
+            invoice_items,
+            suggested_items,
             invoice_sent_at: row.invoice_sent_at.clone(),
             signature: self.signature(&o.pii)?,
             date_taken_by: if DATE_HOLDING.contains(&o.status) {
@@ -555,6 +578,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                 unavailable: ctx.unavailable_days().await?,
             },
         )),
+        ("GET", ["api", "prices"]) => Ok(json(200, &ctx.price_list().await?)),
         ("POST", ["api", "orders"]) => submit(ctx, req).await,
         ("POST", ["api", "orders", "status"]) => status(ctx, req).await,
         ("POST", ["api", "orders", "lookup"]) => lookup(ctx, req).await,
@@ -565,6 +589,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             _,
             ["api", "config"]
             | ["api", "availability"]
+            | ["api", "prices"]
             | ["api", "orders"]
             | ["api", "orders", "status" | "lookup" | "feedback"],
         )
@@ -1089,6 +1114,20 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
                     .map_err(store_err)?,
             ))
         }
+        ("GET", ["prices"]) => Ok(json(200, &ctx.price_list().await?)),
+        ("PUT", ["prices"]) if is_json() => {
+            let p: PriceList = parse_json(req)?;
+            let problems = p.validate();
+            if !problems.is_empty() {
+                return Err(error(400, &problems.join(" ")));
+            }
+            let v = serde_json::to_string(&p).map_err(|e| internal("json", e))?;
+            ctx.store
+                .set_setting(PRICE_LIST_KEY, &v, &ctx.now())
+                .await
+                .map_err(store_err)?;
+            Ok(json(200, &p))
+        }
         ("POST", ["rotate-keys"]) => rotate(ctx).await,
         ("GET", ["inquiries"]) => admin_list_inquiries(ctx, req).await,
         ("GET", ["inquiries", r]) => Ok(json(
@@ -1105,7 +1144,8 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
                 body: Vec::new(),
             })
         }
-        ("PATCH", ["orders", _] | ["inquiries", _])
+        ("PUT", ["prices"])
+        | ("PATCH", ["orders", _] | ["inquiries", _])
         | ("POST", ["orders", _, "messages"] | ["orders", _, "proofs"]) => Err(error(
             415,
             "Please send JSON (content-type: application/json).",

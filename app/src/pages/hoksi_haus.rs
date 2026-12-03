@@ -7,19 +7,21 @@ use crate::hoksi::{ADD_ONS, GALLERY, TURNAROUND_DAYS};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::MAX_3D_PRINT_COLORS;
+use orders::api::price_label;
 use orders::form::BannerSize;
 
 pub fn meta() -> PageMeta {
     PageMeta::new(
         "/hoksi-haus",
         "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Prints",
-        "Custom art to order: hand-painted banners for every kind of celebration in five sizes from €15, hand-painted balls and custom 3D prints. Request yours with the order form on this page.",
+        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls and custom 3D prints. Request yours with the order form on this page.",
     )
 }
 
 #[component]
 pub fn Page() -> impl IntoView {
     use_title(&meta());
+    let prices = crate::prices::use_prices();
 
     view! {
         <section class="text-[#3c1f08]">
@@ -91,7 +93,7 @@ pub fn Page() -> impl IntoView {
                                         <tr class="border-b border-[#3c1f08]/15 last:border-0">
                                             <th scope="row" class="py-2.5 font-black">{size.code()}</th>
                                             <td class="py-2.5">{size.dimensions()}</td>
-                                            <td class="py-2.5 text-right font-bold">{format!("€{}", size.price_eur())}</td>
+                                            <td class="py-2.5 text-right font-bold">{move || price_label(prices.get().banner(size))}</td>
                                         </tr>
                                     }
                                 })
@@ -104,10 +106,11 @@ pub fn Page() -> impl IntoView {
                         {ADD_ONS
                             .iter()
                             .map(|add_on| {
+                                let price = add_on.price;
                                 view! {
                                     <li class="flex justify-between gap-4">
                                         <span>{add_on.label}</span>
-                                        <span class="whitespace-nowrap font-bold">{add_on.price}</span>
+                                        <span class="whitespace-nowrap font-bold">{move || (price)(&prices.get())}</span>
                                     </li>
                                 }
                             })

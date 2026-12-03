@@ -31,7 +31,7 @@ impl OrderKind {
     }
 }
 
-/// Banner sizes and prices from the studio's price list.
+/// Banner sizes. Their prices are in [`crate::api::PriceList`], set on the admin page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BannerSize {
     XS,
@@ -56,15 +56,6 @@ impl BannerSize {
             BannerSize::M => "85 × 100 cm",
             BannerSize::L => "85 × 150 cm",
             BannerSize::XL => "85 × 175 cm",
-        }
-    }
-    pub fn price_eur(self) -> u32 {
-        match self {
-            BannerSize::XS => 15,
-            BannerSize::S => 20,
-            BannerSize::M => 30,
-            BannerSize::L => 50,
-            BannerSize::XL => 60,
         }
     }
     pub fn code(self) -> &'static str {

@@ -18,6 +18,7 @@ pub mod components;
 pub mod hoksi;
 pub mod layout;
 pub mod pages;
+pub mod prices;
 pub mod seo;
 
 use pages::*;
