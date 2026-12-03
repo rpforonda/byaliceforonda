@@ -484,7 +484,6 @@ impl Ctx<'_> {
             signed_at: row.signed_at.clone(),
             delivery: Some(o.delivery),
             photo_permission: o.photo_permission,
-            can_cancel: orders::agreement::can_cancel(o.kind, o.buy_ball),
             proofs: proofs
                 .into_iter()
                 .map(|p| {

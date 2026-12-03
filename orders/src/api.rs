@@ -509,9 +509,6 @@ pub struct OrderStatusView {
     pub delivery: Option<Delivery>,
     #[serde(default)]
     pub photo_permission: Option<bool>,
-    /// The customer supplies the ball to paint, so the order keeps a 14-day cancellation right.
-    #[serde(default)]
-    pub can_cancel: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

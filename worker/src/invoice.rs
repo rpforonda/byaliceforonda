@@ -706,13 +706,8 @@ fn agreement_pages(d: &mut Doc, inp: &InvoiceInput) {
     d.heading(ag::RETURNS_TITLE);
     d.para(MARGIN, F::Regular, 10.0, ag::RETURNS, TEXT_W);
 
-    if ag::can_cancel(inp.kind, inp.buy_ball) {
-        d.heading(ag::CANCELLATION_TITLE);
-        d.para(MARGIN, F::Regular, 10.0, ag::CANCELLATION, TEXT_W);
-    } else {
-        d.heading(ag::NO_WITHDRAWAL_TITLE);
-        d.para(MARGIN, F::Regular, 10.0, ag::NO_WITHDRAWAL, TEXT_W);
-    }
+    d.heading(ag::CANCELLATION_TITLE);
+    d.para(MARGIN, F::Regular, 10.0, ag::CANCELLATION, TEXT_W);
 
     d.heading(ag::PHOTO_TITLE);
     d.checkbox(inp.photo_permission == Some(true), ag::PHOTO_YES);

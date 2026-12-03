@@ -1530,7 +1530,6 @@ async fn approval_needs_a_signature_and_sends_the_invoice() {
     let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v.status, OrderStatus::InProgress);
     assert!(v.signed_at.is_some());
-    assert!(!v.can_cancel, "a banner can't be cancelled");
     assert!(
         !env.dump().contains("Samira Testperson\""),
         "signature stored in the clear"
@@ -1675,7 +1674,6 @@ async fn own_ball_orders_can_be_cancelled() {
     let c: OrderCreated = serde_json::from_slice(&r.body).unwrap();
     let v: OrderStatusView =
         serde_json::from_slice(&env.status(&c.status_token).await.body).unwrap();
-    assert!(v.can_cancel);
     assert_eq!(v.photo_permission, Some(true));
 }
 

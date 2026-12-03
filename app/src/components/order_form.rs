@@ -939,22 +939,8 @@ pub fn OrderForm() -> impl IntoView {
                 </fieldset>
 
                 <div class="hoksi-field hoksi-notice">
-                    {move || {
-                        let own_ball = kind.get() == Some(OrderKind::PaintedBall) && !buy_ball.get();
-                        if own_ball {
-                            view! {
-                                <p class="font-bold">{orders::agreement::CANCELLATION_TITLE}</p>
-                                <p class="text-sm">{orders::agreement::CANCELLATION}</p>
-                            }
-                            .into_any()
-                        } else {
-                            view! {
-                                <p class="font-bold">{orders::agreement::NO_WITHDRAWAL_TITLE}</p>
-                                <p class="text-sm">{orders::agreement::NO_WITHDRAWAL}</p>
-                            }
-                            .into_any()
-                        }
-                    }}
+                    <p class="font-bold">{orders::agreement::CANCELLATION_TITLE}</p>
+                    <p class="text-sm">{orders::agreement::CANCELLATION}</p>
                 </div>
 
                 // real visitors never see or fill this in; bots do

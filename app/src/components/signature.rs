@@ -70,11 +70,7 @@ pub fn AgreementText(order: OrderStatusView) -> impl IntoView {
     let picked_up = order.delivery == Some(Delivery::PickUp);
     let tick = |on: bool| if on { "☒" } else { "☐" };
     let photo = order.photo_permission;
-    let (return_title, return_text) = if order.can_cancel {
-        (ag::CANCELLATION_TITLE, ag::CANCELLATION)
-    } else {
-        (ag::NO_WITHDRAWAL_TITLE, ag::NO_WITHDRAWAL)
-    };
+    let (return_title, return_text) = (ag::CANCELLATION_TITLE, ag::CANCELLATION);
     view! {
         <div class="agreement-text">
             <h3>{ag::TITLE}</h3>

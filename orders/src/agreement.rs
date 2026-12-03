@@ -43,23 +43,12 @@ pub const RETURNS: &str = "Custom-made or personalized items may not be eligible
 exchange unless they arrive damaged or contain an error caused by Hoksi Haus. Any issues should \
 be reported within 7 days of receiving the order.";
 
-pub const NO_WITHDRAWAL_TITLE: &str = "No right of withdrawal";
-/// Required before the customer orders (Art. 246a § 1 (3) no. 1 EGBGB), so the order form shows
-/// it too.
-pub const NO_WITHDRAWAL: &str = "Every item is made to the customer's specifications or \
-personalized, so the customer cannot withdraw from (cancel) this contract (§ 312g (2) no. 1 BGB).";
-
-pub const CANCELLATION_TITLE: &str = "Cancellation right";
-/// Painting a ball the customer supplies is a contract for work, where the exception above
-/// doesn't apply (BGH I ZR 96/20), so those orders keep a cancellation right.
-pub const CANCELLATION: &str = "The customer supplies their own ball for this order, so the \
-customer may cancel this contract within 14 days after the date of the contract without penalty \
-or obligation. The contract must be cancelled by written notice to Hoksi Haus by email.";
-
-/// Whether this order keeps the 14-day cancellation right.
-pub fn can_cancel(kind: crate::form::OrderKind, buy_ball: bool) -> bool {
-    kind == crate::form::OrderKind::PaintedBall && !buy_ball
-}
+pub const CANCELLATION_TITLE: &str = "Cancellation rights";
+/// Every order keeps this right (Ro, Dec 3), as on the paper sales agreement. The order form
+/// shows it before ordering too.
+pub const CANCELLATION: &str = "The customer may cancel this contract within 14 days after the \
+date of the contract without penalty or obligation. The contract must be cancelled by written \
+notice to Hoksi Haus by email.";
 
 pub const PHOTO_TITLE: &str = "Photo and social media permission";
 pub const PHOTO_YES: &str = "Yes: I give Hoksi Haus permission to photograph my order and/or \
