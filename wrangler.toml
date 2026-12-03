@@ -1,12 +1,12 @@
 # Cloudflare Worker for catchupwithalice.com (free plan): static site from dist/ plus the
 # Hoksi Haus /api/* endpoints in Rust (worker/), storing orders and inquiries in D1.
 #
-#   npm run build                         # scripts/build.sh -> dist/
-#   npx wrangler d1 migrations apply catchupwithalice-orders --local   (or --remote)
-#   npx wrangler dev                      # local, with .dev.vars (copy .dev.vars.example)
-#   npx wrangler deploy
+#   bash scripts/build.sh                 # -> dist/ (no npm needed)
+#   (cd deploy && npm ci)                 # wrangler, pinned, for local dev and manual deploys
+#   deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-orders --local   (or --remote)
+#   deploy/node_modules/.bin/wrangler dev # local, with .dev.vars (copy .dev.vars.example)
 #
-# Secrets (never in this file; set with `npx wrangler secret put NAME`):
+# Secrets (never in this file; set with `wrangler secret put NAME`):
 #   TURNSTILE_SECRET_KEY  Turnstile widget secret
 #   PII_ENC_KEY           base64 of 32 random bytes (AES-256-GCM key for personal data)
 #   PII_ENC_KEY_ID        id stored with each ciphertext, default "1" (letters, digits, - _)

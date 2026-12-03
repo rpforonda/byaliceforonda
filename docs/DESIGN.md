@@ -85,9 +85,9 @@ approachable feel (`font-black`, `lowercase`, slight letter-spacing e.g. `tracki
   paper `#f2f1e9`, matching the original letter artwork. They're self-hosted like the others
   but imported only on `/about`.
 
-Fonts are **self-hosted via `@fontsource`** — Nunito (400/600/700) and Poppins (400) are
-imported in `+layout.svelte` and bundled from `node_modules` at build time (served as subset
-`.woff2` from the site's own origin). There are **no third-party font requests**, so no
+Fonts are **self-hosted** — the `@fontsource` `.woff2` subsets are committed under
+`public/fonts/` (with their OFL licences) and declared in `styles/fonts.css`, so the build
+needs no npm (served from the site's own origin). There are **no third-party font requests**, so no
 visitor IPs are sent to Google and the site stays cookieless — matching its privacy posture.
 The character names on the home page ask for `Inter`, which is not bundled, so they fall back
 to the system sans.

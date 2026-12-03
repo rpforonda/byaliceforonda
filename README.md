@@ -40,19 +40,21 @@ cosmic-dash/  The Cosmic Dash game (Rust, compiled into the site)
 - Rust (stable) with `rustup target add wasm32-unknown-unknown`
 - `cargo install wasm-bindgen-cli --version 0.2.130` (must match the pinned `wasm-bindgen`)
 - `cargo install worker-build`
-- Node 20+ (Tailwind and Wrangler): `npm ci`
+- Tailwind: none to install; `scripts/tailwind.sh` downloads its standalone CLI and checks it
+  against a pinned SHA-256
+- Node 20+, only to run Wrangler locally: `(cd deploy && npm ci)`
 - Optional: `wasm-opt` (Binaryen) on PATH shrinks the site's WASM
 
 ## Build, test, run locally
 
 ```sh
-npm ci
-npm run build        # scripts/build.sh -> dist/
-npm test             # cargo tests for orders/ and worker/ (no Cloudflare needed)
+bash scripts/build.sh                   # -> dist/
+cargo test --workspace --exclude app    # orders/ and worker/ (no Cloudflare needed)
 
-cp .dev.vars.example .dev.vars      # dev-only keys and Turnstile's always-pass test keys
-npx wrangler d1 migrations apply catchupwithalice-orders --local
-npx wrangler dev                    # site + API on http://localhost:8787
+(cd deploy && npm ci)                   # wrangler only, from deploy/package-lock.json
+cp .dev.vars.example .dev.vars          # dev-only keys and Turnstile's always-pass test keys
+deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-orders --local
+deploy/node_modules/.bin/wrangler dev   # site + API on http://localhost:8787
 ```
 
 The admin API refuses every call without a valid Access JWT, so `/admin` shows its "sign in

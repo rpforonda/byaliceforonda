@@ -31,7 +31,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - name: Decide what to build
@@ -46,7 +46,7 @@ jobs:
             changed="$(git diff --name-only "$base" "$GITHUB_SHA")"
             echo "Changed since $base:"; echo "$changed"
             shared='^(orders/|Cargo\.toml$|Cargo\.lock$|scripts/ensure-tools\.sh$|\.github/workflows/cloudflare-build\.yml$)'
-            grep -Eq "$shared|^(app/|cosmic-dash/|public/|styles/|scripts/build\.sh$|package(-lock)?\.json$)" <<< "$changed" || site=false
+            grep -Eq "$shared|^(app/|cosmic-dash/|public/|styles/|scripts/build\.sh$|scripts/tailwind\.sh$)" <<< "$changed" || site=false
             # The Worker embeds the Hoksi Haus logo from public/ in the invoice PDF.
             grep -Eq "$shared|^(worker/|public/assets/hoksi/hoksi-haus-logo\.svg$)" <<< "$changed" || worker=false
             mkdir -p "$RUNNER_TEMP/prev"
@@ -55,17 +55,11 @@ jobs:
           echo "site=$site worker=$worker"
           echo "site=$site" >> "$GITHUB_OUTPUT"
           echo "worker=$worker" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        if: steps.plan.outputs.site == 'true'
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-        if: steps.plan.outputs.site == 'true'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build tools (wasm-bindgen, worker-build)
         run: bash scripts/ensure-tools.sh
       - name: Tests
@@ -88,7 +82,7 @@ jobs:
           mkdir -p "$out/worker"
           cp -R dist "$out/dist"
           cp -R worker/build "$out/worker/build"
-          cp -R migrations migrations-analytics package.json package-lock.json "$out/"
+          cp -R migrations migrations-analytics deploy/package.json deploy/package-lock.json "$out/"
           # worker-build writes a .gitignore of "*" into worker/build; drop any so the output is committed.
           find "$out" -name .gitignore -delete
           # Same config without [build]: this branch already holds the built output.
