@@ -16,7 +16,7 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/",
         "Alice Foronda — Artist, Author & Content Creator",
-        "Alice Foronda is an artist, children's author and content creator. Brands can send a collaboration inquiry and find the media kit here, and the picture book Crosby's Cosmic Adventure is on Amazon.",
+        "Alice Foronda is an artist, children's author and content creator. Brands can send a collaboration inquiry here, and the picture book Crosby's Cosmic Adventure is on Amazon.",
     )
     .json_ld(json!({
         "@context": "https://schema.org",
@@ -73,7 +73,6 @@ fn hero_section() -> AnyView {
                     </p>
                     <div class="mt-6 flex flex-wrap items-center gap-3">
                         <a href="/collaborate" class="creator-button">"work with me"</a>
-                        <a href="/media-kit" class="creator-button-outline">"media kit"</a>
                     </div>
                     <p class="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-bold text-[#352f47]">
                         <a href=INSTAGRAM_URL target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-rose-700">

@@ -496,10 +496,6 @@ pub fn InquiryForm() -> impl IntoView {
                     "Your reference is " <strong class="font-black">{c.reference}</strong> "."
                     " Alice replies by email. Please mention the reference if you write again."
                 </p>
-                <p class="mt-4">
-                    "In the meantime, have a look at the "
-                    <a href="/media-kit" class="font-semibold underline underline-offset-2">"media kit"</a> "."
-                </p>
             </div>
         }
     };

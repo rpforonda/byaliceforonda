@@ -11,7 +11,7 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/collaborate",
         "Work with Alice Foronda | Brand Collaborations & Media Inquiries",
-        "Brands and media can reach Alice Foronda, artist, children's author and content creator, about social media content and collaborations. Send an inquiry or see the media kit.",
+        "Brands and media can reach Alice Foronda, artist, children's author and content creator, about social media content and collaborations. Send an inquiry.",
     )
     .json_ld(json!({
         "@context": "https://schema.org",
@@ -75,7 +75,6 @@ pub fn Page() -> impl IntoView {
                     </p>
                     <div class="mt-6 flex flex-wrap justify-center gap-3">
                         <a href="#inquiry" class="creator-button">"send an inquiry"</a>
-                        <a href="/media-kit" class="creator-button-outline">"media kit"</a>
                     </div>
                 </div>
 

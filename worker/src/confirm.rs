@@ -149,8 +149,6 @@ impl Confirmation {
                 "Thank you for getting in touch.\n\n\
                  Your reference is {reference}. Alice replies by email; \
                  please mention the reference if you write again.\n\n\
-                 Until then, the media kit is here:\n\
-                 {origin}/media-kit\n\n\
                  Catch up with Alice\n"
             ),
         }

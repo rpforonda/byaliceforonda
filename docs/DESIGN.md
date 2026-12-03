@@ -12,8 +12,8 @@ built, so it can be reproduced and extended consistently.
 > these differences: Svelte components are now Leptos components in `app/src/components/` and
 > `app/src/pages/`; page view transitions and responsive image `srcset` were not ported; the
 > Hoksi Haus Google Form link is replaced by the on-site order form, order status page and
-> `/admin`; and the site is being recentred on Alice's brand collaborations (`/collaborate`,
-> `/media-kit`) with the book and Hoksi Haus as their own pages. File paths below that point at
+> `/admin`; and the site is being recentred on Alice's brand collaborations (`/collaborate`)
+> with the book and Hoksi Haus as their own pages. File paths below that point at
 > `src/` refer to the SvelteKit version on `main`.
 
 ---

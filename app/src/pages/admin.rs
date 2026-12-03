@@ -702,7 +702,7 @@ fn Upload(d: DetailCtx) -> impl IntoView {
         let Some(bytes) = ready.get_untracked() else {
             // Keep a "couldn't read that image" message visible; otherwise say what's missing.
             if !picked.get_untracked() {
-                status.set("Choose an image first: tap Image above and pick a photo.".into());
+                status.set("Choose an image first: tap Choose image above.".into());
             } else if status.with_untracked(|s| s.is_empty()) {
                 status.set("That image isn't ready yet. Pick it again.".into());
             }
@@ -724,16 +724,22 @@ fn Upload(d: DetailCtx) -> impl IntoView {
     view! {
         <form class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4" on:submit=upload>
             <h4 class="font-black lowercase">"upload a proof"</h4>
-            <label for="proof-file" class="mt-2 block text-sm font-bold">"Image"</label>
+            // The native file field is easy to miss on a phone, so a button-styled label opens it.
             <input
                 id="proof-file"
                 node_ref=input
                 type="file"
                 accept="image/*"
-                class="mt-1 block w-full text-sm"
+                class="peer sr-only"
                 aria-describedby="proof-file-status"
                 on:change=on_file
             />
+            <label
+                for="proof-file"
+                class="hoksi-button compact mt-2 inline-block cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
+            >
+                {move || if picked.get() { "choose another image" } else { "choose image" }}
+            </label>
             <p id="proof-file-status" class="mt-2 text-sm font-semibold" role="status" aria-live="polite">
                 {move || status.get()}
             </p>

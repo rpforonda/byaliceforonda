@@ -1,5 +1,5 @@
-/* Alice's own pages: the home page, /collaborate and /media-kit (app/src/pages/home.rs,
-   collaborate.rs, media_kit.rs). Site palette: ink #352f47, text #4c465f, page #d7e6ff,
+/* Alice's own pages: the home page and /collaborate (app/src/pages/home.rs,
+   collaborate.rs). Site palette: ink #352f47, text #4c465f, page #d7e6ff,
    accent rose-600 #e11d48 (hover rose-700 #be123c). */
 
 .creator-card {
@@ -83,28 +83,6 @@
     text-box: trim-both cap alphabetic;
     padding-block: calc(var(--pad-y) - 2px + (1lh - 1cap) / 2);
   }
-}
-
-/* a part of the media kit that isn't filled in yet */
-.creator-placeholder {
-  border: 2px dashed rgba(53, 47, 71, 0.35);
-  border-radius: 1rem;
-  background-color: rgba(255, 255, 255, 0.6);
-  padding: 1rem 1.25rem;
-  color: #4c465f;
-}
-
-.creator-soon {
-  display: inline-block;
-  border-radius: 9999px;
-  background-color: #352f47;
-  padding: 0.2rem 0.6rem;
-  font-size: 0.6875rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  color: #fff;
-  vertical-align: middle;
 }
 
 @layer components {

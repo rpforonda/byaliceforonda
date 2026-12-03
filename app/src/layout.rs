@@ -3,11 +3,10 @@
 use leptos::prelude::*;
 
 /// The main nav, also listed in the footer. Freebies and Cosmic Dash are linked from /book.
-const NAV: [(&str, &str); 6] = [
+const NAV: [(&str, &str); 5] = [
     ("/", "home"),
     ("/about", "about"),
     ("/collaborate", "collaborate"),
-    ("/media-kit", "media kit"),
     ("/book", "book"),
     ("/hoksi-haus", "hoksi haus"),
 ];

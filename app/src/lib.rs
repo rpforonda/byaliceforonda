@@ -30,7 +30,6 @@ pub fn routes() -> Vec<seo::PageMeta> {
         home::meta(),
         about::meta(),
         collaborate::meta(),
-        media_kit::meta(),
         book::meta(),
         freebies::meta(),
         cosmic_dash::meta(),
@@ -51,7 +50,6 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/") view=home::Page />
                     <Route path=path!("/about") view=about::Page />
                     <Route path=path!("/collaborate") view=collaborate::Page />
-                    <Route path=path!("/media-kit") view=media_kit::Page />
                     <Route path=path!("/book") view=book::Page />
                     <Route path=path!("/freebies") view=freebies::Page />
                     <Route path=path!("/freebies/cosmic-dash") view=cosmic_dash::Page />
