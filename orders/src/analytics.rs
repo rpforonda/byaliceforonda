@@ -47,6 +47,9 @@ impl Platform {
     }
 }
 
+/// Largest insights export the admin page uploads (bytes).
+pub const MAX_IMPORT_BYTES: usize = 1_000_000;
+
 /// Days covered by the period figures (reach, views, interactions, engagement rate).
 pub const PERIOD_DAYS: u32 = 28;
 
@@ -60,7 +63,8 @@ pub mod metric {
     /// Instagram, Facebook: unique accounts reached in the last 28 days.
     pub const REACH_28D: &str = "reach_28d";
     /// Times content was shown or played in the last 28 days (Instagram, Facebook views;
-    /// TikTok: video views of videos posted in that time).
+    /// TikTok from the API: views of videos posted in that time; TikTok from an imported Studio
+    /// file: all video views in that time, as TikTok Studio counts them).
     pub const VIEWS_28D: &str = "views_28d";
     /// Likes, comments, shares, saves and replies in the last 28 days.
     pub const INTERACTIONS_28D: &str = "interactions_28d";
@@ -71,6 +75,10 @@ pub mod metric {
     pub const REACH_DAY: &str = "reach";
     pub const VIEWS_DAY: &str = "views";
     pub const FOLLOWER_CHANGE_DAY: &str = "follower_change";
+    /// New follows that day (not the follower total).
+    pub const FOLLOWS_DAY: &str = "follows";
+    pub const PROFILE_VISITS_DAY: &str = "profile_visits";
+    pub const INTERACTIONS_DAY: &str = "interactions";
 }
 
 /// What a figure is, for formatting.
@@ -96,6 +104,9 @@ pub fn metric_label(name: &str) -> &str {
         metric::REACH_DAY => "Reach per day",
         metric::VIEWS_DAY => "Views per day",
         metric::FOLLOWER_CHANGE_DAY => "Follower change per day",
+        metric::FOLLOWS_DAY => "New follows per day",
+        metric::PROFILE_VISITS_DAY => "Profile visits per day",
+        metric::INTERACTIONS_DAY => "Interactions per day",
         "engagement_rate" => "Engagement rate, 28 days",
         "likes" => "Likes",
         "reactions" => "Reactions",
@@ -112,6 +123,8 @@ pub fn post_metric_label(name: &str) -> &str {
     match name {
         "reach" => "Reach",
         "views" => "Views",
+        "follows" => "Follows",
+        "profile_visits" => "Profile visits",
         other => metric_label(other),
     }
 }
@@ -172,6 +185,55 @@ pub struct PublicPlatform {
 
 // ---- admin dashboard ---------------------------------------------------------------------------
 
+/// Figures typed in from a platform's insights screen, for what its exports leave out.
+/// Period figures are the platform's own 28-day totals ending on `day`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ManualFigures {
+    /// YYYY-MM-DD: the last day the figures cover.
+    pub day: String,
+    #[serde(default)]
+    pub username: String,
+    pub followers: Option<f64>,
+    pub reach_28d: Option<f64>,
+    pub views_28d: Option<f64>,
+    pub interactions_28d: Option<f64>,
+    pub accounts_engaged_28d: Option<f64>,
+}
+
+impl ManualFigures {
+    /// (stored metric name, value) for each figure given.
+    pub fn values(&self) -> Vec<(&'static str, f64)> {
+        [
+            (metric::FOLLOWERS, self.followers),
+            (metric::REACH_28D, self.reach_28d),
+            (metric::VIEWS_28D, self.views_28d),
+            (metric::INTERACTIONS_28D, self.interactions_28d),
+            (metric::ACCOUNTS_ENGAGED_28D, self.accounts_engaged_28d),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k, v?)))
+        .collect()
+    }
+}
+
+/// What an upload or typed entry stored, in words for the admin page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ImportResult {
+    /// "daily", "posts" or "manual"
+    pub kind: String,
+    /// First and last day covered (daily figures) or posted (posts).
+    pub from: String,
+    pub to: String,
+    pub days: u32,
+    pub posts: u32,
+    /// Labels of what was stored.
+    pub stored: Vec<String>,
+    /// Columns that weren't recognised and were left out.
+    pub skipped: Vec<String>,
+    pub notes: Vec<String>,
+    pub analytics: AdminAnalytics,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AdminAnalytics {
     pub platforms: Vec<AdminPlatform>,
@@ -180,7 +242,12 @@ pub struct AdminAnalytics {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminPlatform {
     pub platform: Platform,
+    /// Collected daily through the platform's API.
     pub connected: bool,
+    /// Figures came from uploaded exports or typed figures (no API connection); `last_sync_at`
+    /// is then the last import.
+    #[serde(default)]
+    pub imported: bool,
     /// The Worker has what it needs to start connecting this platform (its app id and secret).
     pub can_connect: bool,
     pub username: String,

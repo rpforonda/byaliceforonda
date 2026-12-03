@@ -13,6 +13,9 @@ pub struct D1Store {
     pub db: D1Database,
 }
 
+/// Rows per JSON-batched insert statement (each becomes one D1 query).
+const JSON_ROWS_PER_STATEMENT: usize = 200;
+
 fn err(e: impl std::fmt::Display) -> StoreError {
     let m = e.to_string();
     if m.contains("UNIQUE constraint failed") || m.contains("SQLITE_CONSTRAINT_UNIQUE") {
@@ -951,35 +954,71 @@ impl AnalyticsStore for D1Analytics {
             .collect())
     }
     async fn put_posts(&self, platform: Platform, posts: &[PostRow], now: &str) -> StoreResult<()> {
-        if posts.is_empty() {
-            return Ok(());
-        }
+        // One statement per chunk, the rows passed as one JSON value, so a large import stays
+        // within D1's per-request query limit.
         let stmts = posts
-            .iter()
-            .map(|p| {
-                let metrics: serde_json::Map<String, serde_json::Value> = p
-                    .metrics
+            .chunks(JSON_ROWS_PER_STATEMENT)
+            .map(|chunk| {
+                let rows: Vec<serde_json::Value> = chunk
                     .iter()
-                    .map(|(k, v)| (k.clone(), serde_json::json!(v)))
+                    .map(|p| {
+                        let metrics: serde_json::Map<String, serde_json::Value> = p
+                            .metrics
+                            .iter()
+                            .map(|(k, v)| (k.clone(), serde_json::json!(v)))
+                            .collect();
+                        serde_json::json!({
+                            "id": p.post_id,
+                            "kind": p.kind,
+                            "posted_at": p.posted_at,
+                            "permalink": p.permalink,
+                            "caption": p.caption,
+                            "metrics": metrics,
+                        })
+                    })
                     .collect();
                 self.stmt(
                     "INSERT OR REPLACE INTO analytics_posts \
                      (platform, post_id, kind, posted_at, permalink, caption, metrics_json, fetched_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     SELECT ?1, json_extract(j.value, '$.id'), json_extract(j.value, '$.kind'), \
+                     json_extract(j.value, '$.posted_at'), json_extract(j.value, '$.permalink'), \
+                     json_extract(j.value, '$.caption'), json(json_extract(j.value, '$.metrics')), ?2 \
+                     FROM json_each(?3) AS j",
                     &[
                         s(platform.key()),
-                        s(&p.post_id),
-                        s(&p.kind),
-                        s(&p.posted_at),
-                        s(&p.permalink),
-                        s(&p.caption),
-                        s(&serde_json::Value::Object(metrics).to_string()),
                         s(now),
+                        s(&serde_json::Value::Array(rows).to_string()),
                     ],
                 )
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        self.db.batch(stmts).await.map_err(err)?;
+        if !stmts.is_empty() {
+            self.db.batch(stmts).await.map_err(err)?;
+        }
+        Ok(())
+    }
+    async fn put_daily_rows(
+        &self,
+        platform: Platform,
+        rows: &[(String, String, f64)],
+        source: &str,
+        now: &str,
+    ) -> StoreResult<()> {
+        let stmts = rows
+            .chunks(JSON_ROWS_PER_STATEMENT * 5)
+            .map(|chunk| {
+                let json = serde_json::to_string(chunk).map_err(err)?;
+                self.stmt(
+                    "INSERT OR REPLACE INTO analytics_daily (platform, day, metric, value, source, fetched_at) \
+                     SELECT ?1, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), \
+                     json_extract(j.value, '$[2]'), ?2, ?3 FROM json_each(?4) AS j",
+                    &[s(platform.key()), s(source), s(now), s(&json)],
+                )
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        if !stmts.is_empty() {
+            self.db.batch(stmts).await.map_err(err)?;
+        }
         Ok(())
     }
     async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>> {

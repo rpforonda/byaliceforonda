@@ -7,7 +7,8 @@ use super::admin::Ctx;
 use crate::pages::order_status::{fmt_date, fmt_date_time};
 use leptos::prelude::*;
 use orders::analytics::{
-    AdminAnalytics, AdminPlatform, AudienceBreakdown, PostStats, Series, Stat, Unit,
+    AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, Platform, PostStats, Series,
+    Stat, Unit, metric_label,
 };
 
 /// 1234 → "1,234"; 0.0345 as a percent → "3.5%".
@@ -129,6 +130,14 @@ fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
             Some(t) => format!("Connected. Last collected {}.", fmt_date_time(t)),
             None => "Connected. Not collected yet.".to_string(),
         }
+    } else if p.imported {
+        match &p.last_sync_at {
+            Some(t) => format!(
+                "Figures from your uploads. Last added {}.",
+                fmt_date_time(t)
+            ),
+            None => "Figures from your uploads.".to_string(),
+        }
     } else if p.can_connect {
         "Not connected.".to_string()
     } else {
@@ -206,6 +215,7 @@ fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
             })}
             {(!p.top_posts.is_empty()).then(|| view! { <TopPosts posts=p.top_posts.clone() /> })}
             {(!p.audience.is_empty()).then(|| view! { <Audience audience=p.audience.clone() /> })}
+            <AddFigures a=a platform=platform />
         </section>
     }
 }
@@ -362,6 +372,179 @@ fn Audience(audience: Vec<AudienceBreakdown>) -> impl IntoView {
     }
 }
 
+/// Where each platform's export is, in the admin's words.
+fn export_help(p: Platform) -> &'static str {
+    match p {
+        Platform::Instagram | Platform::Facebook => {
+            "On a computer: Meta Business Suite › Insights › Export data, for this account. \
+             Upload each CSV as it downloads (one file per figure, and the content file for \
+             posts), without renaming or opening it in Excel first."
+        }
+        Platform::Tiktok => {
+            "On a computer: TikTok Studio › Analytics › Download data, as CSV. Upload the \
+             overview, followers and content files as they download."
+        }
+    }
+}
+
+/// "Stored Reach per day for 3 days, 29 November 2026 to 1 December 2026."
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+fn describe(r: &ImportResult) -> String {
+    let what = r.stored.join(", ");
+    let span = if r.from == r.to {
+        fmt_date(&r.from)
+    } else {
+        format!("{} to {}", fmt_date(&r.from), fmt_date(&r.to))
+    };
+    let mut out = match r.kind.as_str() {
+        "posts" => format!("Stored {} posts ({span}) with {what}.", r.posts),
+        "manual" => format!("Saved {what} for {span}."),
+        _ => format!("Stored {what} for {} days, {span}.", r.days),
+    };
+    if !r.skipped.is_empty() {
+        out.push_str(&format!(" Left out: {}.", r.skipped.join(", ")));
+    }
+    for n in &r.notes {
+        out.push(' ');
+        out.push_str(n);
+    }
+    out
+}
+
+/// Uploading a platform's own export, and typing the figures only its insights screen shows.
+#[component]
+fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
+    let key = platform.key();
+    let file_id = format!("import-{key}");
+    let status = RwSignal::new(String::new());
+    let input = NodeRef::<leptos::html::Input>::new();
+    let day = RwSignal::new(String::new());
+    let figures: Vec<(&'static str, RwSignal<String>)> = match platform {
+        Platform::Instagram => vec![
+            ("followers", RwSignal::new(String::new())),
+            ("reach_28d", RwSignal::new(String::new())),
+            ("views_28d", RwSignal::new(String::new())),
+            ("interactions_28d", RwSignal::new(String::new())),
+            ("accounts_engaged_28d", RwSignal::new(String::new())),
+        ],
+        Platform::Tiktok => vec![
+            ("followers", RwSignal::new(String::new())),
+            ("views_28d", RwSignal::new(String::new())),
+            ("interactions_28d", RwSignal::new(String::new())),
+        ],
+        Platform::Facebook => vec![
+            ("followers", RwSignal::new(String::new())),
+            ("reach_28d", RwSignal::new(String::new())),
+            ("views_28d", RwSignal::new(String::new())),
+            ("interactions_28d", RwSignal::new(String::new())),
+        ],
+    };
+    let fields = figures.clone();
+    let on_file = move |_ev: leptos::ev::Event| {
+        #[cfg(feature = "hydrate")]
+        {
+            let Some(file) = input.get().and_then(|i| i.files()).and_then(|f| f.get(0)) else {
+                return;
+            };
+            if let Some(i) = input.get() {
+                i.set_value("");
+            }
+            net::import_file(a, platform, file, status);
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (input, status);
+    };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let mut f = orders::analytics::ManualFigures {
+            day: day.get_untracked(),
+            ..Default::default()
+        };
+        for (k, s) in &fields {
+            let text: String = s
+                .get_untracked()
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            let v = text.parse::<f64>().ok();
+            match *k {
+                "followers" => f.followers = v,
+                "reach_28d" => f.reach_28d = v,
+                "views_28d" => f.views_28d = v,
+                "interactions_28d" => f.interactions_28d = v,
+                "accounts_engaged_28d" => f.accounts_engaged_28d = v,
+                _ => {}
+            }
+        }
+        if f.day.is_empty() {
+            status.set("Choose the last day the figures cover.".into());
+            return;
+        }
+        if f.values().is_empty() {
+            status.set("Type at least one figure.".into());
+            return;
+        }
+        #[cfg(feature = "hydrate")]
+        net::manual(a, platform, f, status);
+    };
+    view! {
+        <details class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4">
+            <summary class="cursor-pointer font-black lowercase">"add figures by hand"</summary>
+            <p class="mt-2 text-sm">{export_help(platform)}</p>
+            <input
+                id=file_id.clone()
+                node_ref=input
+                type="file"
+                accept=".csv,text/csv"
+                class="peer sr-only"
+                on:change=on_file
+            />
+            <label
+                for=file_id
+                class="hoksi-button compact mt-3 inline-block cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
+            >
+                "upload a CSV export"
+            </label>
+            <form class="mt-5" on:submit=save>
+                <p class="text-sm">
+                    "Figures the exports leave out, as the insights screen shows them with the range \
+                     set to the last 28 days. Leave any blank."
+                </p>
+                <div class="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+                    <label class="text-sm font-semibold">
+                        "last day of the 28"
+                        <input
+                            type="date"
+                            class="order-input mt-1"
+                            prop:value=move || day.get()
+                            on:input=move |ev| day.set(event_target_value(&ev))
+                        />
+                    </label>
+                    {figures
+                        .into_iter()
+                        .map(|(k, s)| view! {
+                            <label class="text-sm font-semibold">
+                                {metric_label(k).to_string()}
+                                <input
+                                    type="text"
+                                    inputmode="numeric"
+                                    class="order-input mt-1"
+                                    prop:value=move || s.get()
+                                    on:input=move |ev| s.set(event_target_value(&ev))
+                                />
+                            </label>
+                        })
+                        .collect_view()}
+                </div>
+                <button type="submit" class="hoksi-button compact mt-3" disabled=move || a.busy.get()>
+                    "save figures"
+                </button>
+            </form>
+            <p class="mt-3 text-sm font-semibold" role="status" aria-live="polite">{move || status.get()}</p>
+        </details>
+    }
+}
+
 #[cfg(feature = "hydrate")]
 mod net {
     use super::{ACtx, Load};
@@ -369,7 +552,7 @@ mod net {
     use gloo_net::http::Request;
     use leptos::prelude::*;
     use leptos::task::spawn_local;
-    use orders::analytics::{AdminAnalytics, ConnectUrl, Platform};
+    use orders::analytics::{AdminAnalytics, ConnectUrl, ImportResult, ManualFigures, Platform};
 
     const URL: &str = "/api/admin/analytics";
 
@@ -419,6 +602,55 @@ mod net {
                 Err(f) => Err(f),
             };
             after(a, r, "Disconnected.");
+        });
+    }
+
+    fn imported(
+        a: ACtx,
+        r: Result<ImportResult, crate::pages::admin::net::Fail>,
+        status: RwSignal<String>,
+    ) {
+        a.busy.set(false);
+        match r {
+            Ok(res) => {
+                status.set(super::describe(&res));
+                a.data.set(Load::Loaded(res.analytics));
+            }
+            Err(f) => {
+                if let Some(m) = handle(a.page, f) {
+                    status.set(m);
+                }
+            }
+        }
+    }
+
+    pub(super) fn import_file(a: ACtx, p: Platform, file: web_sys::File, status: RwSignal<String>) {
+        if file.size() > orders::analytics::MAX_IMPORT_BYTES as f64 {
+            status.set("The file is over 1 MB. Export a shorter date range.".into());
+            return;
+        }
+        a.busy.set(true);
+        status.set(format!("Reading {}…", file.name()));
+        spawn_local(async move {
+            let url = format!(
+                "{URL}/{}/import?name={}",
+                p.key(),
+                crate::pages::admin::net::encode(&file.name())
+            );
+            let req = Request::post(&url)
+                .header("content-type", "text/csv")
+                .body(file);
+            let r = run::<ImportResult>(req).await;
+            imported(a, r, status);
+        });
+    }
+
+    pub(super) fn manual(a: ACtx, p: Platform, f: ManualFigures, status: RwSignal<String>) {
+        a.busy.set(true);
+        spawn_local(async move {
+            let req = Request::post(&format!("{URL}/{}/manual", p.key())).json(&f);
+            let r = run::<ImportResult>(req).await;
+            imported(a, r, status);
         });
     }
 

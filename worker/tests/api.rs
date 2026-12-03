@@ -2373,3 +2373,194 @@ async fn facebook_needs_one_page() {
         a.platforms[2].last_error
     );
 }
+
+impl TestEnv {
+    async fn import(&self, platform: &str, name: &str, body: Vec<u8>) -> ApiResponse {
+        self.admin(
+            ApiRequest::new(
+                "POST",
+                &format!("/api/admin/analytics/{platform}/import?name={name}"),
+            )
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "text/csv")
+            .body(body),
+        )
+        .await
+    }
+}
+
+fn utf16_file(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in text.encode_utf16() {
+        bytes.extend(u.to_le_bytes());
+    }
+    bytes
+}
+
+/// The 28 days up to 1 December 2026 (the test clock's yesterday), oldest first.
+fn last_28_days() -> Vec<String> {
+    (0..28)
+        .rev()
+        .map(|back| {
+            let d = worker_api::analytics::import::days_from_civil(2026, 12, 1) - back;
+            worker_api::time::utc_date(d * 86_400_000)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn imports_exports_and_typed_figures_into_the_same_model() {
+    let env = TestEnv::new();
+
+    // Meta Business Suite: one UTF-16 file per figure, named after it.
+    let r = env
+        .import(
+            "instagram",
+            "Reach.csv",
+            utf16_file(
+                "sep=,\n\"Instagram reach\"\n\"Date\",\"Primary\"\n\"2026-11-29T00:00:00\",\"300\"\n\"2026-11-30T00:00:00\",\"320\"\n\"2026-12-01T00:00:00\",\"1,250\"\n",
+            ),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!((res.kind.as_str(), res.days), ("daily", 3));
+    assert_eq!(
+        (res.from.as_str(), res.to.as_str()),
+        ("2026-11-29", "2026-12-01")
+    );
+    assert_eq!(res.stored, vec!["Reach per day"]);
+    assert!(res.notes[0].contains("28-day reach"), "{:?}", res.notes);
+    let ig = &res.analytics.platforms[0];
+    assert!(ig.imported && !ig.connected);
+    let reach = ig.series.iter().find(|s| s.metric == "reach").unwrap();
+    assert_eq!(
+        reach.points.last(),
+        Some(&("2026-12-01".to_string(), 1250.0))
+    );
+    assert!(
+        ig.latest.iter().all(|s| s.key != "reach_28d"),
+        "daily reach must never be added up"
+    );
+
+    let mut csv = String::from("sep=,\n\"Content interactions\"\n\"Date\",\"Primary\"\n");
+    for d in last_28_days() {
+        csv.push_str(&format!("\"{d}T00:00:00\",\"10\"\n"));
+    }
+    let r = env
+        .import("instagram", "Content%20interactions.csv", utf16_file(&csv))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+
+    // The 28-day reach only shows on the insights screen, so it's typed in.
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/instagram/manual")
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(
+                    r#"{"day":"2026-12-01","username":"@aliceforonda","followers":1200,"reach_28d":5600}"#,
+                ),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let a = env.analytics().await;
+    let ig = &a.platforms[0];
+    let get = |k: &str| ig.latest.iter().find(|s| s.key == k).map(|s| s.value);
+    assert_eq!(ig.username, "aliceforonda");
+    assert_eq!(get("interactions_28d"), Some(280.0));
+    assert_eq!(get("reach_28d"), Some(5600.0));
+    assert_eq!(get("engagement_rate"), Some(0.05));
+
+    // TikTok Studio overview: dates without a year, interactions from likes, comments, shares.
+    let mut csv = String::from("Date,Video views,Profile views,Likes,Comments,Shares\n");
+    for d in last_28_days() {
+        let (m, day) = (&d[5..7], d[8..].trim_start_matches('0'));
+        let month = if m == "11" { "November" } else { "December" };
+        csv.push_str(&format!("\"{month} {day}\",100,4,5,2,1\n"));
+    }
+    let r = env.import("tiktok", "Overview.csv", csv.into_bytes()).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(res.days, 28);
+    let tt = &res.analytics.platforms[1];
+    let get = |k: &str| tt.latest.iter().find(|s| s.key == k).map(|s| s.value);
+    assert_eq!(get("views_28d"), Some(2800.0));
+    assert_eq!(get("interactions_28d"), Some(224.0));
+    assert_eq!(get("engagement_rate"), Some(0.08));
+    assert!(get("reach_28d").is_none());
+
+    // TikTok Studio content: the video's id comes from its link.
+    let r = env
+        .import(
+            "tiktok",
+            "Content.csv",
+            b"Video title,Video link,Post time,Total likes,Total comments,Total shares,Total views\n\
+              \"Painting a ball, part 2\",https://www.tiktok.com/@aliceforonda/video/7301234567890,Nov 20,\"1,200\",30,12,\"25,000\"\n"
+                .to_vec(),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    let post = &res.analytics.platforms[1].top_posts[0];
+    assert_eq!(post.post_id, "7301234567890");
+    assert_eq!(post.posted_at, "2026-11-20");
+    assert_eq!(post.caption, "Painting a ball, part 2");
+    let views = post.metrics.iter().find(|m| m.key == "views").unwrap();
+    assert_eq!((views.label.as_str(), views.value), ("Views", 25000.0));
+
+    // Meta's Facebook post file: reactions stay reactions, clicks are left out.
+    let r = env
+        .import(
+            "facebook",
+            "posts.csv",
+            b"Post ID,Page ID,Page name,Title,Publish time,Post type,Permalink,Views,Reach,\"Reactions, comments and shares\",Reactions,Comments,Shares,Total clicks,Link clicks\n\
+              page-1_9,page-1,Alice Foronda,New mural,11/28/2026 07:15,Photos,https://www.facebook.com/page-1/posts/9,900,400,30,20,6,4,12,3\n"
+                .to_vec(),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    assert!(
+        res.skipped.contains(&"Total clicks".to_string()),
+        "{:?}",
+        res.skipped
+    );
+    let fb = &res.analytics.platforms[2];
+    assert_eq!(fb.username, "Alice Foronda");
+    let keys: Vec<&str> = fb.top_posts[0]
+        .metrics
+        .iter()
+        .map(|m| m.key.as_str())
+        .collect();
+    assert!(
+        keys.contains(&"reactions") && keys.contains(&"total_interactions"),
+        "{keys:?}"
+    );
+    assert!(!keys.contains(&"likes"));
+
+    // Excel files and empty uploads are refused with a reason.
+    let r = env
+        .import("instagram", "x.xlsx", b"PK\x03\x04data".to_vec())
+        .await;
+    assert_eq!(r.status, 422);
+    assert!(String::from_utf8_lossy(&r.body).contains("CSV"));
+    let r = env.import("instagram", "x.csv", vec![]).await;
+    assert_eq!(r.status, 400);
+
+    // Imported figures reach the public stats; the daily collection leaves imports alone.
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    let stats: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(stats.platforms[0].stats[0].value, 1200.0);
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/sync")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        env.http.seen.borrow().is_empty(),
+        "imports aren't collected from the API"
+    );
+}

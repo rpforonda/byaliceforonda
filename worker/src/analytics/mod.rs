@@ -9,6 +9,7 @@
 //! collection, so the Worker deploys and runs the same with or without it.
 
 pub mod facebook;
+pub mod import;
 pub mod instagram;
 pub mod store;
 pub mod tiktok;
@@ -149,6 +150,8 @@ pub async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R
             Ok(json(200, &admin_view(ctx).await?))
         }
         ("POST", [p, "connect"]) => connect(ctx, platform(p)?).await,
+        ("POST", [p, "import"]) => import::upload(ctx, req, platform(p)?).await,
+        ("POST", [p, "manual"]) => import::manual(ctx, req, platform(p)?).await,
         ("GET", [p, "callback"]) => Ok(callback(ctx, req, platform(p)?).await),
         ("DELETE", [p]) => {
             let p = platform(p)?;
@@ -160,7 +163,7 @@ pub async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R
                 .map_err(store_err)?;
             Ok(json(200, &admin_view(ctx).await?))
         }
-        (_, [] | ["sync"] | [_, "connect" | "callback"] | [_]) => {
+        (_, [] | ["sync"] | [_, "connect" | "callback" | "import" | "manual"] | [_]) => {
             Err(error(405, "Method not allowed."))
         }
         _ => Err(error(404, "Not found.")),
@@ -881,15 +884,24 @@ fn latest(daily: &[DailyValue]) -> BTreeMap<&str, (&str, f64)> {
     out
 }
 
-/// The latest engagement rate, from the same day's interactions and reach (or views).
-fn rate(p: Platform, l: &BTreeMap<&str, (&str, f64)>) -> Option<Stat> {
-    let get = |k: &str| l.get(k).map(|x| x.1);
-    let r = engagement_rate(
-        p,
-        get(metric::INTERACTIONS_28D),
-        get(metric::REACH_28D),
-        get(metric::VIEWS_28D),
-    )?;
+/// The latest engagement rate, from one day's 28-day interactions and reach (or views): the
+/// latest day that has both, so figures from different days (an import and a typed figure) never
+/// mix.
+fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
+    let mut days: BTreeMap<&str, [Option<f64>; 3]> = BTreeMap::new();
+    for d in daily {
+        let i = match d.metric.as_str() {
+            metric::INTERACTIONS_28D => 0,
+            metric::REACH_28D => 1,
+            metric::VIEWS_28D => 2,
+            _ => continue,
+        };
+        days.entry(d.day.as_str()).or_default()[i] = Some(d.value);
+    }
+    let r = days
+        .values()
+        .rev()
+        .find_map(|[i, r, v]| engagement_rate(p, *i, *r, *v))?;
     Some(stat(
         "engagement_rate",
         r,
@@ -920,7 +932,7 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
             .iter()
             .filter_map(|k| l.get(k).map(|(_, v)| stat(k, *v, Unit::Count, "")))
             .collect();
-        stats.extend(rate(p, &l));
+        stats.extend(rate(p, &daily));
         let series = CHARTED
             .iter()
             .filter_map(|k| {
@@ -976,7 +988,8 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
         }
         platforms.push(AdminPlatform {
             platform: p,
-            connected: acct.is_some(),
+            connected: acct.is_some_and(|a| a.source == "api"),
+            imported: acct.is_some_and(|a| a.source == "import"),
             can_connect: can_connect(ctx, p),
             username: acct.map(|a| a.username.clone()).unwrap_or_default(),
             last_sync_at: acct.and_then(|a| a.last_sync_at.clone()),
@@ -1044,7 +1057,7 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
         if let Some((_, v)) = l.get(period) {
             stats.push(stat(period, *v, Unit::Count, ""));
         }
-        stats.extend(rate(p, &l));
+        stats.extend(rate(p, &daily));
         out.platforms.push(PublicPlatform {
             platform: p,
             username: accounts

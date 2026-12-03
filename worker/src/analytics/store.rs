@@ -56,6 +56,24 @@ pub trait AnalyticsStore {
         source: &str,
         now: &str,
     ) -> StoreResult<()>;
+    /// Stores many days' values at once: (day, metric, value). Replaces what's stored for the
+    /// same day and metric.
+    async fn put_daily_rows(
+        &self,
+        platform: Platform,
+        rows: &[(String, String, f64)],
+        source: &str,
+        now: &str,
+    ) -> StoreResult<()> {
+        let mut by_day: std::collections::BTreeMap<&str, Vec<(String, f64)>> = Default::default();
+        for (day, m, v) in rows {
+            by_day.entry(day).or_default().push((m.clone(), *v));
+        }
+        for (day, values) in by_day {
+            self.put_daily(platform, day, &values, source, now).await?;
+        }
+        Ok(())
+    }
     /// Every daily value on or after `from` (YYYY-MM-DD), oldest first.
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>>;
     /// Inserts or replaces posts (with their latest metrics).
