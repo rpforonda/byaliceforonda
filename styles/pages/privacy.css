@@ -8,7 +8,7 @@
   font-weight: 900;
   letter-spacing: 0.04em;
   text-transform: lowercase;
-  color: #352f47;
+  color: #3a1a14;
 }
 
 .privacy p,
@@ -29,16 +29,16 @@
 }
 
 .privacy strong {
-  color: #352f47;
+  color: #3a1a14;
 }
 
 .privacy a {
   font-weight: 600;
-  color: #352f47;
+  color: #3a1a14;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .privacy a:hover {
-  color: #d2234c;
+  color: #c8260a;
 }

@@ -62,11 +62,11 @@ const STEPS: [(&str, &str); 3] = [
 pub fn Page() -> impl IntoView {
     use_title(&meta());
     view! {
-        <section class="text-[#4c465f]">
+        <section class="text-[#5c3d33]">
             <div class="page-shell py-12 md:py-16">
                 <div class="mx-auto max-w-2xl text-center">
                     <p class="creator-eyebrow">"brands & media"</p>
-                    <h1 class="fluid-text-4xl-5xl mt-3 text-4xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-5xl">
+                    <h1 class="fluid-text-4xl-5xl mt-3 text-4xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-5xl">
                         "work with me"
                     </h1>
                     <p class="fluid-text-base-lg mt-4 text-base leading-relaxed md:text-lg">
@@ -78,7 +78,7 @@ pub fn Page() -> impl IntoView {
                     </div>
                 </div>
 
-                <h2 class="fluid-text-2xl-3xl mt-14 text-center text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
+                <h2 class="fluid-text-2xl-3xl mt-14 text-center text-2xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-3xl">
                     "what we could make"
                 </h2>
                 <ul class="mt-6 grid gap-4 md:grid-cols-3">
@@ -87,14 +87,14 @@ pub fn Page() -> impl IntoView {
                         .map(|idea| {
                             view! {
                                 <li class="creator-card p-5 md:p-6">
-                                    <h3 class="text-lg font-black lowercase text-[#352f47]">{idea.title}</h3>
+                                    <h3 class="text-lg font-black lowercase text-[#3a1a14]">{idea.title}</h3>
                                     <p class="mt-2">{idea.text}</p>
                                 </li>
                             }
                         })
                         .collect_view()}
                 </ul>
-                <p class="mt-5 text-center text-sm font-bold text-[#352f47]">
+                <p class="mt-5 text-center text-sm font-bold text-[#3a1a14]">
                     "See the channels: "
                     <a href=INSTAGRAM_URL target="_blank" rel="noopener noreferrer" class="underline underline-offset-4">
                         "Instagram @byaliceforonda"
@@ -105,7 +105,7 @@ pub fn Page() -> impl IntoView {
                     </a>
                 </p>
 
-                <h2 class="fluid-text-2xl-3xl mt-14 text-center text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
+                <h2 class="fluid-text-2xl-3xl mt-14 text-center text-2xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-3xl">
                     "how it works"
                 </h2>
                 <ol class="mx-auto mt-6 grid max-w-4xl gap-4 md:grid-cols-3">
@@ -116,12 +116,12 @@ pub fn Page() -> impl IntoView {
                             view! {
                                 <li class="creator-card p-5">
                                     <span
-                                        class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#352f47] font-black text-white"
+                                        class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#3a1a14] font-black text-white"
                                         aria-hidden="true"
                                     >
                                         {i + 1}
                                     </span>
-                                    <h3 class="mt-3 text-lg font-black lowercase text-[#352f47]">{*title}</h3>
+                                    <h3 class="mt-3 text-lg font-black lowercase text-[#3a1a14]">{*title}</h3>
                                     <p class="mt-1">{*text}</p>
                                 </li>
                             }
@@ -131,11 +131,11 @@ pub fn Page() -> impl IntoView {
             </div>
         </section>
 
-        <section id="inquiry" aria-labelledby="inquiry-heading" class="scroll-mt-6 text-[#4c465f] md:scroll-mt-[156px]">
+        <section id="inquiry" aria-labelledby="inquiry-heading" class="scroll-mt-6 text-[#5c3d33] md:scroll-mt-[156px]">
             <div class="page-shell pt-8 pb-16 md:pb-20">
                 <h2
                     id="inquiry-heading"
-                    class="fluid-text-2xl-3xl text-center text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl"
+                    class="fluid-text-2xl-3xl text-center text-2xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-3xl"
                 >
                     "media & collaboration inquiry"
                 </h2>

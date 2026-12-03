@@ -66,8 +66,8 @@ pub fn Shell(children: Children) -> impl IntoView {
     }
 
     view! {
-        <div class="min-h-screen bg-[#d7e6ff] text-gray-900 flex flex-col" style="font-family: 'Nunito', sans-serif;">
-            <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:left-4 focus:top-4 focus:rounded-md focus:bg-rose-600 focus:px-4 focus:py-2 focus:text-white focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-rose-600 focus:ring-offset-2">
+        <div class="min-h-screen bg-[#fbf7f2] text-[#3a1a14] flex flex-col" style="font-family: 'Nunito', sans-serif;">
+            <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:left-4 focus:top-4 focus:rounded-md focus:bg-[#c8260a] focus:px-4 focus:py-2 focus:text-white focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-[#c8260a] focus:ring-offset-2">
                 "Skip to main content"
             </a>
             <header class="relative md:fixed md:top-0 left-0 right-0 z-50">
@@ -76,13 +76,13 @@ pub fn Shell(children: Children) -> impl IntoView {
                         <div class="flex items-center justify-start md:justify-center gap-3">
                             <a href="/" class="header-logo-link flex w-fit select-none items-center gap-3 leading-none" aria-label="Alice Foronda, go to home">
                                 <img src="/assets/alice_logopink.jpg" alt="" width="128" height="128" class="block h-12 w-12 rounded-full md:h-16 md:w-16" />
-                                <span class="header-wordmark text-2xl text-[#352f47] md:text-3xl" aria-hidden="true">"Alice Foronda"</span>
+                                <span class="header-wordmark text-2xl text-[#3a1a14] md:text-3xl" aria-hidden="true">"Alice Foronda"</span>
                             </a>
                         </div>
                         <div class="flex flex-shrink-0 items-center gap-3 md:absolute md:right-6 md:top-1/2 md:-translate-y-1/2">
                             <div class="relative md:hidden">
                                 <button
-                                    class="inline-flex items-center rounded-md bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-rose-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-2 sm:px-3 sm:py-2 sm:text-sm"
+                                    class="inline-flex items-center rounded-md bg-[#c8260a] px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#a51f08] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#c8260a] focus-visible:ring-offset-2 sm:px-3 sm:py-2 sm:text-sm"
                                     type="button"
                                     on:click=move |_| set_menu_open.update(|o| *o = !*o)
                                     aria-expanded=move || if menu_open.get() { "true" } else { "false" }
@@ -93,9 +93,9 @@ pub fn Shell(children: Children) -> impl IntoView {
                                     <span class="trim-text">"Menu"</span>
                                 </button>
                                 <Show when=move || menu_open.get()>
-                                    <div id="mobile-menu" class="absolute right-0 mt-2 w-44 rounded-md border border-pink-200 bg-white py-2 text-gray-800 shadow-xl z-50" role="menu" node_ref=menu_panel>
+                                    <div id="mobile-menu" class="absolute right-0 mt-2 w-44 rounded-md border border-[#eadfd6] bg-white py-2 text-gray-800 shadow-xl z-50" role="menu" node_ref=menu_panel>
                                         {NAV.iter().map(|(href, label)| view! {
-                                            <a class="block px-4 py-2 text-sm font-semibold lowercase hover:bg-[#d7e6ff]" href=*href on:click=move |_| set_menu_open.set(false)>
+                                            <a class="block px-4 py-2 text-sm font-semibold lowercase hover:bg-[#fbf7f2]" href=*href on:click=move |_| set_menu_open.set(false)>
                                                 {*label}
                                             </a>
                                         }).collect_view()}
@@ -105,11 +105,11 @@ pub fn Shell(children: Children) -> impl IntoView {
                         </div>
                     </div>
                 </div>
-                <div class="bg-[#352f47] text-white">
+                <div class="bg-[#3a1a14] text-white">
                     <div class="page-shell">
                         <nav class="hidden justify-center gap-8 py-4 text-sm md:flex">
                             {NAV.iter().map(|(href, label)| view! {
-                                <a class="font-semibold lowercase tracking-[0.05em] transition hover:text-pink-200" href=*href>{*label}</a>
+                                <a class="font-semibold lowercase tracking-[0.05em] transition hover:text-[#fbe3e3]" href=*href>{*label}</a>
                             }).collect_view()}
                         </nav>
                     </div>
@@ -121,19 +121,19 @@ pub fn Shell(children: Children) -> impl IntoView {
                 {children()}
             </main>
             <footer class="relative left-0 right-0 overflow-hidden text-center text-sm">
-                <div class="relative h-24 bg-[#d7e6ff]">
-                    <div class="absolute inset-x-0 bottom-0 h-10 bg-[#c4d7f6]"></div>
+                <div class="relative h-24 bg-[#fbf7f2]">
+                    <div class="absolute inset-x-0 bottom-0 h-10 bg-[#f2e6db]"></div>
                     <div class="absolute left-1/2 bottom-[.1rem] z-20 -translate-x-1/2">
-                        <span class="inline-flex items-center justify-center rounded-full bg-[#c4d7f6] p-2">
+                        <span class="inline-flex items-center justify-center rounded-full bg-[#f2e6db] p-2">
                             <img src="/assets/alice_logopink.jpg" alt="Alice Foronda logo featuring the author" width="160" class="h-20 w-20 rounded-full object-cover" loading="lazy" />
                         </span>
                     </div>
                 </div>
-                <div class="relative border-t border-pink-200 bg-stone-800 text-white">
+                <div class="relative border-t border-[#eadfd6] bg-[#3a1a14] text-white">
                     <div class="flex justify-center pt-3 pb-4">
                         <img src="/assets/al_wordm_white.png" alt="Alice Foronda wordmark" width="320" class="h-6 w-auto md:h-8" loading="lazy" />
                     </div>
-                    <div class="page-shell flex flex-col items-center gap-3 pb-6 text-pink-200">
+                    <div class="page-shell flex flex-col items-center gap-3 pb-6 text-[#fbe3e3]">
                         <div class="flex items-center gap-4">
                             <a href="https://instagram.com/byaliceforonda" target="_blank" rel="noopener noreferrer" aria-label="Visit Alice Foronda on Instagram" class="flex h-10 w-10 items-center justify-center">
                                 <img src="/assets/whiteig.png" alt="Instagram" width="80" class="h-10 w-10 cursor-pointer object-contain" loading="lazy" />

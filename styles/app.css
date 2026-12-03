@@ -50,13 +50,13 @@
 
   /* Keyboard navigation focus styles */
   *:focus-visible {
-    outline: 2px solid #d2234c;
+    outline: 2px solid #c8260a;
     outline-offset: 2px;
   }
 
   button:focus-visible,
   a:focus-visible {
-    outline: 2px solid #d2234c;
+    outline: 2px solid #c8260a;
     outline-offset: 2px;
   }
 
@@ -65,7 +65,7 @@
   textarea:focus-visible,
   select:focus-visible {
     @apply ring-2 ring-offset-2;
-    --tw-ring-color: #d2234c;
+    --tw-ring-color: #c8260a;
   }
 
   img {
@@ -220,12 +220,12 @@ main > section:not(:only-of-type):not(:last-of-type) {
 
 /* a soft shadow along each sheet's top edge, cast onto the sheet it covers */
 main > section:not(:only-of-type) ~ section {
-  box-shadow: 0 -12px 28px rgba(53, 47, 71, 0.14);
+  box-shadow: 0 -12px 28px rgba(58, 26, 20, 0.14);
 }
 
 @layer base {
   main > section:not(:only-of-type) {
-    background-color: #d7e6ff;
+    background-color: #fbf7f2;
   }
 }
 

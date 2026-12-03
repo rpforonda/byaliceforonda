@@ -18,13 +18,13 @@ pub fn Page() -> impl IntoView {
     use_title(&meta());
     view! {
         <section class="page-shell flex flex-col items-center py-12 text-center md:py-16">
-            <a href="/freebies" class="self-start text-sm font-bold lowercase text-[#4c465f] hover:text-[#d2234c]">
+            <a href="/freebies" class="self-start text-sm font-bold lowercase text-[#5c3d33] hover:text-[#c8260a]">
                 "← all freebies"
             </a>
-            <h1 class="fluid-text-4xl-5xl mt-4 text-4xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-5xl">
+            <h1 class="fluid-text-4xl-5xl mt-4 text-4xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-5xl">
                 "crosby's cosmic dash"
             </h1>
-            <p class="mx-auto mt-2 mb-6 max-w-xl text-base text-[#4c465f]">
+            <p class="mx-auto mt-2 mb-6 max-w-xl text-base text-[#5c3d33]">
                 "Blast off with Crosby and friends! Pick your friend, then hop over moon rocks and space crystals, dodge shooting comets, and collect stars to power up a special move."
             </p>
             <div class="game-width">

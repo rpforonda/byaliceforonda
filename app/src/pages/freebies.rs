@@ -25,13 +25,13 @@ pub fn Page() -> impl IntoView {
     use_title(&meta());
     view! {
         <section class="page-shell flex min-h-[55vh] flex-col items-center justify-center py-16 text-center">
-            <h1 class="fluid-text-4xl-5xl text-4xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-5xl">
+            <h1 class="fluid-text-4xl-5xl text-4xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-5xl">
                 "freebies"
             </h1>
 
             <a
                 href="/freebies/cosmic-dash"
-                class="game-promo relative mt-8 block w-full max-w-xl overflow-hidden rounded-[1.25rem] border-4 border-white bg-gradient-to-b from-[#120f33] via-[#2b2466] to-[#4f3a8c] px-6 pt-6 text-center shadow-[0_10px_24px_rgba(53,47,71,0.22)]"
+                class="game-promo relative mt-8 block w-full max-w-xl overflow-hidden rounded-[1.25rem] border-4 border-white bg-gradient-to-b from-[#120f33] via-[#2b2466] to-[#4f3a8c] px-6 pt-6 text-center shadow-[0_10px_24px_rgba(58, 26, 20,0.22)]"
             >
                 <span aria-hidden="true" class="pointer-events-none absolute inset-0">
                     <span class="absolute left-[8%] top-[18%] text-[#f3d36f]">"★"</span>
@@ -49,7 +49,7 @@ pub fn Page() -> impl IntoView {
                 <span class="fluid-text-sm-base relative mx-auto mt-2 block max-w-sm text-sm text-[#fff6e3]/90 md:text-base">
                     "Run, jump and collect stars with Crosby, Carla and Tank, each with their own special move."
                 </span>
-                <span class="play-btn trim-text relative mt-4 inline-block rounded-full bg-[#d2234c] px-6 py-2 [--pad-y:0.5rem] text-sm font-bold lowercase text-white shadow-[0_6px_14px_rgba(210,35,76,0.4)]">
+                <span class="play-btn trim-text relative mt-4 inline-block rounded-full bg-[#c8260a] px-6 py-2 [--pad-y:0.5rem] text-sm font-bold lowercase text-white shadow-[0_6px_14px_rgba(210,35,76,0.4)]">
                     "play now ▶"
                 </span>
                 <span aria-hidden="true" class="relative -mx-6 mt-5 flex items-end justify-center gap-5">
@@ -63,7 +63,7 @@ pub fn Page() -> impl IntoView {
                 ></span>
             </a>
 
-            <h2 class="fluid-text-2xl-3xl mt-12 text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
+            <h2 class="fluid-text-2xl-3xl mt-12 text-2xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-3xl">
                 "coloring pages"
             </h2>
             <div class="mt-6 grid grid-cols-3 place-items-center coloring-grid">
@@ -72,7 +72,7 @@ pub fn Page() -> impl IntoView {
                     target="_blank"
                     rel="noopener noreferrer"
                     aria-label="Open Crosby Coloring Page PDF"
-                    class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(53,47,71,0.22)]"
+                    class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(58, 26, 20,0.22)]"
                 >
                     <img
                         src="/assets/crosby-coloring-page.png"
@@ -89,7 +89,7 @@ pub fn Page() -> impl IntoView {
                     target="_blank"
                     rel="noopener noreferrer"
                     aria-label="Open Tank Coloring Page PDF"
-                    class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(53,47,71,0.22)]"
+                    class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(58, 26, 20,0.22)]"
                 >
                     <img
                         src="/assets/tank-coloring-page.png"
@@ -106,7 +106,7 @@ pub fn Page() -> impl IntoView {
                     target="_blank"
                     rel="noopener noreferrer"
                     aria-label="Open Carla Coloring Page PDF"
-                    class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(53,47,71,0.22)]"
+                    class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(58, 26, 20,0.22)]"
                 >
                     <img
                         src="/assets/carla-coloring-page.png"
@@ -119,7 +119,7 @@ pub fn Page() -> impl IntoView {
                     />
                 </a>
             </div>
-            <p class="fluid-text-base-lg mt-4 max-w-2xl text-base text-[#4c465f] md:text-lg">
+            <p class="fluid-text-base-lg mt-4 max-w-2xl text-base text-[#5c3d33] md:text-lg">
                 "Free printable activities and bonus goodies are coming soon."
             </p>
         </section>

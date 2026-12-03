@@ -1,11 +1,12 @@
 /* Alice's own pages: the home page and /collaborate (app/src/pages/home.rs,
-   collaborate.rs). Site palette: ink #352f47, text #4c465f, page #d7e6ff,
-   accent rose-600 #e11d48 (hover rose-700 #be123c). */
+   collaborate.rs). Palette A, from the header logo: ink #3a1a14, text #5c3d33, page #fbf7f2,
+   blush #fbe3e3 behind the opening section only, accent vermilion #c8260a (hover #a51f08),
+   sage #4a5a40 for small labels. */
 
 .creator-card {
   border-radius: 1.25rem;
   background-color: #fff;
-  box-shadow: 0 12px 30px rgba(53, 47, 71, 0.12);
+  box-shadow: 0 12px 30px rgba(58, 26, 20, 0.12);
 }
 
 .creator-eyebrow {
@@ -13,7 +14,7 @@
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.16em;
-  color: #be123c;
+  color: #4a5a40;
 }
 
 .creator-button,
@@ -32,13 +33,13 @@
 }
 
 .creator-button {
-  background-color: #e11d48;
+  background-color: #c8260a;
   color: #fff;
   box-shadow: 0 8px 18px rgba(225, 29, 72, 0.3);
 }
 
 .creator-button:hover {
-  background-color: #be123c;
+  background-color: #a51f08;
 }
 
 .creator-button:disabled {
@@ -47,18 +48,18 @@
 }
 
 .creator-button:disabled:hover {
-  background-color: #e11d48;
+  background-color: #c8260a;
 }
 
 .creator-button-outline {
-  border: 2px solid #352f47;
-  color: #352f47;
+  border: 2px solid #3a1a14;
+  color: #3a1a14;
   /* the border takes 2px of the padding, so both buttons are the same height */
   padding: calc(var(--pad-y) - 2px) calc(1.75rem - 2px);
 }
 
 .creator-button-outline:hover {
-  background-color: #352f47;
+  background-color: #3a1a14;
   color: #fff;
 }
 
@@ -69,7 +70,7 @@
 
 .creator-button-outline[aria-disabled="true"]:hover {
   background-color: transparent;
-  color: #352f47;
+  color: #3a1a14;
 }
 
 /* the same trim as .trim-text (app.css), here because this padding would win over it */
@@ -102,7 +103,7 @@
   .creator-label {
     display: block;
     font-weight: 800;
-    color: #352f47;
+    color: #3a1a14;
   }
 
   .creator-optional {
@@ -119,15 +120,15 @@
     display: block;
     width: 100%;
     margin-top: 0.375rem;
-    border: 2px solid rgba(53, 47, 71, 0.45);
+    border: 2px solid rgba(58, 26, 20, 0.45);
     border-radius: 0.75rem;
     background-color: #fff;
     padding: 0.5rem 0.75rem;
-    color: #352f47;
+    color: #3a1a14;
   }
 
   .creator-input:hover {
-    border-color: #352f47;
+    border-color: #3a1a14;
   }
 
   .creator-input[aria-invalid="true"] {
@@ -147,7 +148,7 @@
     border-radius: 0.75rem;
     background-color: #fff;
     padding: 0.75rem 1rem;
-    color: #352f47;
+    color: #3a1a14;
   }
 
   /* the honeypot: off screen, out of the tab order and hidden from screen readers */

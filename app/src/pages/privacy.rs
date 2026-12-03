@@ -21,8 +21,8 @@ pub fn Page() -> impl IntoView {
     use_title(&meta());
     view! {
         <section class="page-shell py-12 md:py-16">
-            <div class="privacy mx-auto max-w-2xl text-[#4c465f]">
-                <h1 class="fluid-text-4xl-5xl text-center text-4xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-5xl">
+            <div class="privacy mx-auto max-w-2xl text-[#5c3d33]">
+                <h1 class="fluid-text-4xl-5xl text-center text-4xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-5xl">
                     "privacy"
                 </h1>
                 // Update to the switch-over date when catchupwithalice.com moves to this site.

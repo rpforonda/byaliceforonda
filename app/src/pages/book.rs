@@ -122,12 +122,12 @@ pub fn Page() -> impl IntoView {
 /// The free coloring pages and Crosby's Cosmic Dash, linked from here rather than the main nav.
 fn freebies_block() -> AnyView {
     view! {
-        <div class="relative w-full bg-[#d7e6ff]">
+        <div class="relative w-full bg-[#fbf7f2]">
             <div class="page-shell flex flex-col items-center gap-4 py-12 text-center md:py-16">
-                <h2 class="fluid-text-2xl-3xl text-2xl font-black lowercase tracking-[0.04em] text-[#352f47] md:text-3xl">
+                <h2 class="fluid-text-2xl-3xl text-2xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-3xl">
                     "freebies for young readers"
                 </h2>
-                <p class="max-w-xl text-[#4c465f]">
+                <p class="max-w-xl text-[#5c3d33]">
                     "Printable Crosby, Carla and Tank coloring pages, and Crosby’s Cosmic Dash, a free browser \
                      game starring all three friends."
                 </p>

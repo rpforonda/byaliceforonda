@@ -25,7 +25,7 @@
   max-width: calc(100vw - 2rem);
   max-height: calc(100svh - var(--header, 0px) - 2rem);
   border-radius: 1rem;
-  box-shadow: 0 18px 40px rgba(53, 47, 71, 0.25);
+  box-shadow: 0 18px 40px rgba(58, 26, 20, 0.25);
 }
 
 /* On phones a natural-size photo is too small to pin: it sits at the top of the page instead,

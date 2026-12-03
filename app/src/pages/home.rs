@@ -49,19 +49,19 @@ pub fn Page() -> impl IntoView {
 /// Alice, the work, and the way in for brands.
 fn hero_section() -> AnyView {
     view! {
-        <section class="relative w-full bg-[#d7e6ff] text-[#4c465f]">
+        <section class="relative w-full bg-[#fbe3e3] text-[#5c3d33]">
             <div class="page-shell grid items-center gap-8 py-10 md:py-14 lg:grid-cols-[1.1fr_1fr] lg:gap-12">
                 <img
                     src="/assets/charime.jpeg"
                     width="1086"
                     height="724"
                     alt="Alice Foronda sitting on a stool in a bright studio"
-                    class="w-full h-auto rounded-3xl object-cover shadow-[0_18px_40px_rgba(53,47,71,0.25)]"
+                    class="w-full h-auto rounded-3xl object-cover shadow-[0_18px_40px_rgba(58, 26, 20,0.25)]"
                     fetchpriority="high"
                 />
                 <div>
                     <p class="creator-eyebrow">"artist · author · content creator"</p>
-                    <h1 class="script-heading fluid-text-4xl-5xl mt-3 text-4xl text-[#352f47] md:text-5xl">
+                    <h1 class="script-heading fluid-text-4xl-5xl mt-3 text-4xl text-[#3a1a14] md:text-5xl">
                         "Hi, I’m Alice."
                     </h1>
                     // TODO(copy): Alice's own words about the content Alice makes and the brands
@@ -74,14 +74,14 @@ fn hero_section() -> AnyView {
                     <div class="mt-6 flex flex-wrap items-center gap-3">
                         <a href="/collaborate" class="creator-button">"work with me"</a>
                     </div>
-                    <p class="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-bold text-[#352f47]">
-                        <a href=INSTAGRAM_URL target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-rose-700">
+                    <p class="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-bold text-[#3a1a14]">
+                        <a href=INSTAGRAM_URL target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-[#c8260a]">
                             "Instagram @byaliceforonda"
                         </a>
-                        <a href=TIKTOK_URL target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-rose-700">
+                        <a href=TIKTOK_URL target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-[#c8260a]">
                             "TikTok @catchupwithalice"
                         </a>
-                        <a href="/about" class="underline underline-offset-4 hover:text-rose-700">"More about me"</a>
+                        <a href="/about" class="underline underline-offset-4 hover:text-[#c8260a]">"More about me"</a>
                     </p>
                 </div>
             </div>
@@ -93,7 +93,7 @@ fn hero_section() -> AnyView {
 /// The book as a product: cover, one line, Amazon.
 fn book_section() -> AnyView {
     view! {
-        <section aria-labelledby="home-book-heading" class="relative w-full bg-[#352f47] text-white">
+        <section aria-labelledby="home-book-heading" class="relative w-full bg-[#3a1a14] text-white">
             <div class="page-shell grid items-center gap-8 py-12 md:grid-cols-2 md:py-16">
                 <a href="/book" class="mx-auto block w-full max-w-sm" aria-label="More about Crosby's Cosmic Adventure">
                     <img
@@ -106,7 +106,7 @@ fn book_section() -> AnyView {
                     />
                 </a>
                 <div class="text-center md:text-left">
-                    <p class="creator-eyebrow !text-pink-200">"the picture book"</p>
+                    <p class="creator-eyebrow !text-[#fbe3e3]">"the picture book"</p>
                     <h2 id="home-book-heading" class="fluid-text-3xl-4xl mt-3 text-3xl font-black md:text-4xl">
                         "Crosby’s Cosmic Adventure"
                     </h2>
@@ -115,7 +115,7 @@ fn book_section() -> AnyView {
                     </p>
                     <BuyButtons class="mt-6 md:justify-start" />
                     <p class="mt-5">
-                        <a href="/book" class="font-bold underline underline-offset-4 hover:text-pink-200">
+                        <a href="/book" class="font-bold underline underline-offset-4 hover:text-[#fbe3e3]">
                             "Meet Crosby, Carla and Tank"
                         </a>
                     </p>

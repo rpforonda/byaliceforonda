@@ -34,7 +34,7 @@ pub fn BuyButtons(
                 href=AMAZON_URL
                 target="_blank"
                 rel="noopener noreferrer"
-                class="inline-flex items-center gap-2 rounded-full bg-rose-600 px-8 py-3 text-lg font-black uppercase tracking-widest text-white shadow-lg transition hover:bg-rose-700 active:scale-95"
+                class="inline-flex items-center gap-2 rounded-full bg-[#c8260a] px-8 py-3 text-lg font-black uppercase tracking-widest text-white shadow-lg transition hover:bg-[#a51f08] active:scale-95"
             >
                 {star()}
                 <span class="trim-text">"buy on amazon"</span>

@@ -489,7 +489,7 @@ pub fn InquiryForm() -> impl IntoView {
     let done = move |c: InquiryCreated| {
         view! {
             <div class="creator-card p-5 md:p-8">
-                <h3 id="inquiry-done-heading" tabindex="-1" class="text-xl font-black lowercase text-[#352f47]">
+                <h3 id="inquiry-done-heading" tabindex="-1" class="text-xl font-black lowercase text-[#3a1a14]">
                     "inquiry sent, thank you!"
                 </h3>
                 <p class="mt-3">
