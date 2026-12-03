@@ -655,15 +655,19 @@ fn Upload(d: DetailCtx) -> impl IntoView {
     let status = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
     let input = NodeRef::<leptos::html::Input>::new();
+    // A file is chosen (it may still be shrinking or have failed to load).
+    let picked = RwSignal::new(false);
 
     let on_file = move |_ev: leptos::ev::Event| {
         ready.set(None);
+        picked.set(false);
         #[cfg(feature = "hydrate")]
         {
             let Some(file) = input.get().and_then(|i| i.files()).and_then(|f| f.get(0)) else {
                 status.set(String::new());
                 return;
             };
+            picked.set(true);
             status.set("Shrinking the image…".into());
             leptos::task::spawn_local(async move {
                 match shrink::to_jpeg(file).await {
@@ -695,12 +699,18 @@ fn Upload(d: DetailCtx) -> impl IntoView {
     let upload = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(bytes) = ready.get_untracked() else {
-            status.set("Choose an image first.".into());
+            // Keep a "couldn't read that image" message visible; otherwise say what's missing.
+            if !picked.get_untracked() {
+                status.set("Choose an image first: tap Image above and pick a photo.".into());
+            } else if status.with_untracked(|s| s.is_empty()) {
+                status.set("That image isn't ready yet. Pick it again.".into());
+            }
             return;
         };
         #[cfg(feature = "hydrate")]
         net::upload(d, bytes, note.get_untracked(), status, move || {
             ready.set(None);
+            picked.set(false);
             note.set(String::new());
             if let Some(i) = input.get_untracked() {
                 i.set_value("");
@@ -738,7 +748,7 @@ fn Upload(d: DetailCtx) -> impl IntoView {
             <button
                 type="submit"
                 class="hoksi-button compact mt-3"
-                prop:disabled=move || d.busy.get() || ready.with(|r| r.is_none())
+                prop:disabled=move || d.busy.get() || status.with(|s| s.starts_with("Shrinking"))
             >
                 "upload proof"
             </button>
