@@ -409,8 +409,14 @@ impl<'a> Resend<'a> {
 
 impl Mailer for Resend<'_> {
     fn confirm(&self, to: &str, c: Confirmation) {
-        let body =
-            confirm::confirmation_body(&self.from, to, self.reply_to.as_deref(), &c, &self.origin);
+        let body = confirm::confirmation_body(
+            &self.from,
+            to,
+            self.reply_to.as_deref(),
+            self.notify_to.as_deref(),
+            &c,
+            &self.origin,
+        );
         let what = match &c {
             Confirmation::Order { order_number, .. } => format!("confirmation {order_number}"),
             Confirmation::Inquiry { reference } => format!("confirmation {reference}"),

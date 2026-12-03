@@ -163,6 +163,9 @@ struct ResendEmail<'a> {
     to: [&'a str; 1],
     subject: String,
     text: String,
+    /// A hidden copy, used only for the studio's copy of an invoice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bcc: Option<[&'a str; 1]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reply_to: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -193,6 +196,7 @@ pub fn resend_body(
         subject,
         text,
         sender_name,
+        None,
         vec![],
     )
 }
@@ -204,34 +208,45 @@ pub fn resend_body_with(
     subject: String,
     text: String,
     sender_name: &str,
+    bcc: Option<&str>,
     attachments: Vec<Attachment>,
 ) -> String {
+    let bcc = bcc
+        .and_then(safe_recipient)
+        .filter(|b| !b.eq_ignore_ascii_case(to.trim()))
+        .map(|b| [b]);
     let body = ResendEmail {
         from: format!("{sender_name} <{}>", from_address.trim()),
         to: [to],
         subject,
         text,
+        bcc,
         reply_to,
         attachments,
     };
     serde_json::to_string(&body).unwrap_or_default()
 }
 
-/// The JSON body for one confirmation.
+/// The JSON body for one confirmation. `studio_copy` (NOTIFY_TO) gets a hidden copy of an
+/// invoice, so the studio keeps every invoice it sends; other confirmations ignore it.
 pub fn confirmation_body(
     from_address: &str,
     to: &str,
     reply_to: Option<&str>,
+    studio_copy: Option<&str>,
     c: &Confirmation,
     origin: &str,
 ) -> String {
     use base64::Engine as _;
-    let attachments = match c {
-        Confirmation::Invoice { order_number, pdf } => vec![Attachment {
-            filename: format!("Invoice-{order_number}.pdf"),
-            content: base64::engine::general_purpose::STANDARD.encode(pdf),
-        }],
-        _ => vec![],
+    let (attachments, bcc) = match c {
+        Confirmation::Invoice { order_number, pdf } => (
+            vec![Attachment {
+                filename: format!("Invoice-{order_number}.pdf"),
+                content: base64::engine::general_purpose::STANDARD.encode(pdf),
+            }],
+            studio_copy,
+        ),
+        _ => (vec![], None),
     };
     resend_body_with(
         from_address,
@@ -240,6 +255,7 @@ pub fn confirmation_body(
         c.subject(),
         c.text(origin),
         c.sender_name(),
+        bcc,
         attachments,
     )
 }
@@ -297,12 +313,27 @@ mod tests {
             "a@b.co",
             "s@e.co",
             None,
+            Some("studio@e.co"),
             &inv,
             "https://e",
         ))
         .unwrap();
         assert_eq!(v["attachments"][0]["filename"], "Invoice-HH-1.pdf");
         assert_eq!(v["attachments"][0]["content"], "JVBERg==");
+        assert_eq!(v["bcc"][0], "studio@e.co");
+        assert_eq!(v["to"][0], "s@e.co");
+        // No copy to the customer's own address twice, and none for other mail.
+        let same = confirmation_body("a@b.co", "s@e.co", None, Some("S@e.co"), &inv, "https://e");
+        assert!(!same.contains("bcc"));
+        let other = confirmation_body(
+            "a@b.co",
+            "s@e.co",
+            None,
+            Some("studio@e.co"),
+            &two,
+            "https://e",
+        );
+        assert!(!other.contains("bcc"));
     }
 
     #[test]
@@ -328,6 +359,7 @@ mod tests {
             "hello@send.example.com",
             "sam@example.com",
             Some("ro@example.com"),
+            Some("studio@example.com"),
             &c,
             "https://e",
         );
@@ -337,7 +369,8 @@ mod tests {
         assert_eq!(v["to"].as_array().unwrap().len(), 1);
         assert_eq!(v["reply_to"], "ro@example.com");
         assert_eq!(v["subject"], "We received your inquiry IQ-1");
-        let none = confirmation_body("a@b.co", "sam@example.com", None, &c, "https://e");
+        assert!(v.get("bcc").is_none());
+        let none = confirmation_body("a@b.co", "sam@example.com", None, None, &c, "https://e");
         assert!(!none.contains("reply_to"));
     }
 }

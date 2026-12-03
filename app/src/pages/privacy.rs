@@ -133,7 +133,9 @@ pub fn Page() -> impl IntoView {
                         " when you approve a proof, you sign the sales agreement by drawing or typing your \
                          signature. Your signature, the name you type and the time are stored encrypted with \
                          the order. They're printed on the signed agreement that comes with your invoice, a PDF \
-                         emailed to you through Resend with the prices Hoksi Haus set."
+                         emailed to you through Resend with the prices Hoksi Haus set. Hoksi Haus gets a \
+                         copy of every invoice by email and keeps it for its records, as German tax law \
+                         requires."
                     </li>
                     <li>
                         <strong>"Your status link:"</strong>
