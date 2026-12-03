@@ -60,6 +60,9 @@ pub struct Config {
     /// The seller details printed on invoices; `None` when SELLER_NAME, SELLER_ADDRESS or
     /// SELLER_IBAN is missing (invoices then wait, and the admin is told).
     pub seller: Option<crate::invoice::Seller>,
+    /// The Meta app for Instagram analytics; `None` without INSTAGRAM_APP_ID and the
+    /// INSTAGRAM_APP_SECRET secret (the dashboard then can't connect Instagram).
+    pub instagram: Option<crate::analytics::instagram::App>,
 }
 
 pub struct Ctx<'a> {
@@ -71,9 +74,14 @@ pub struct Ctx<'a> {
     pub config: &'a Config,
     pub notifier: &'a dyn Notifier,
     pub mailer: &'a dyn Mailer,
+    /// The analytics database; `None` without the ANALYTICS_DB binding.
+    pub analytics: Option<&'a dyn crate::analytics::store::AnalyticsStore>,
+    pub http: &'a dyn crate::analytics::HttpClient,
+    /// The site's origin as the request saw it ("" in the cron).
+    pub origin: &'a str,
 }
 
-type R<T> = Result<T, ApiResponse>;
+pub(crate) type R<T> = Result<T, ApiResponse>;
 
 // ---- responses ------------------------------------------------------------------------------
 
@@ -137,7 +145,7 @@ fn image(content_type: &str, data: Vec<u8>) -> ApiResponse {
     }
 }
 
-fn internal(what: &str, e: impl std::fmt::Display) -> ApiResponse {
+pub(crate) fn internal(what: &str, e: impl std::fmt::Display) -> ApiResponse {
     log(&format!("{what}: {e}"));
     error(
         500,
@@ -145,7 +153,7 @@ fn internal(what: &str, e: impl std::fmt::Display) -> ApiResponse {
     )
 }
 
-fn log(msg: &str) {
+pub(crate) fn log(msg: &str) {
     #[cfg(target_arch = "wasm32")]
     worker::console_error!("{msg}");
     #[cfg(not(target_arch = "wasm32"))]
@@ -171,12 +179,12 @@ fn client_ip(req: &ApiRequest) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn store_err(e: StoreError) -> ApiResponse {
+pub(crate) fn store_err(e: StoreError) -> ApiResponse {
     internal("store", e)
 }
 
 impl Ctx<'_> {
-    fn now(&self) -> String {
+    pub(crate) fn now(&self) -> String {
         rfc3339(self.clock.now_ms())
     }
 
@@ -225,7 +233,7 @@ impl Ctx<'_> {
         Ok(image(&meta.content_type, self.dec_bytes(&data)?))
     }
 
-    fn keys(&self) -> R<(&Keyring, &[u8])> {
+    pub(crate) fn keys(&self) -> R<(&Keyring, &[u8])> {
         match (&self.config.keyring, &self.config.hmac_key) {
             (Some(k), Some(h)) => Ok((k, h.as_slice())),
             _ => {
@@ -235,14 +243,14 @@ impl Ctx<'_> {
         }
     }
 
-    fn enc(&self, s: &str) -> R<String> {
+    pub(crate) fn enc(&self, s: &str) -> R<String> {
         self.keys()?
             .0
             .encrypt(s)
             .map_err(|e| internal("encrypt", e))
     }
 
-    fn dec(&self, s: &str) -> R<String> {
+    pub(crate) fn dec(&self, s: &str) -> R<String> {
         self.keys()?
             .0
             .decrypt(s)
@@ -579,6 +587,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             },
         )),
         ("GET", ["api", "prices"]) => Ok(json(200, &ctx.price_list().await?)),
+        ("GET", ["api", "stats"]) => crate::analytics::public(ctx).await,
         ("POST", ["api", "orders"]) => submit(ctx, req).await,
         ("POST", ["api", "orders", "status"]) => status(ctx, req).await,
         ("POST", ["api", "orders", "lookup"]) => lookup(ctx, req).await,
@@ -590,6 +599,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             ["api", "config"]
             | ["api", "availability"]
             | ["api", "prices"]
+            | ["api", "stats"]
             | ["api", "orders"]
             | ["api", "orders", "status" | "lookup" | "feedback"],
         )
@@ -1038,6 +1048,7 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
         })
     };
     match (m, segs) {
+        (_, ["analytics", rest @ ..]) => crate::analytics::admin(ctx, req, m, rest).await,
         ("GET", ["orders"]) => admin_list(ctx, req).await,
         ("GET", ["orders", n]) => Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?)),
         ("PATCH", ["orders", n]) if is_json() => admin_update(ctx, req, n).await,

@@ -5,7 +5,9 @@ use crate::store::*;
 use async_trait::async_trait;
 use orders::api::{InquiryStatus, OrderStatus, ProofState};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
+use orders::analytics::Platform;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default, Debug)]
 pub struct MemoryState {
@@ -18,7 +20,18 @@ pub struct MemoryState {
     pub rate_limits: HashMap<(String, i64), u32>,
     pub blocked_days: Vec<String>,
     pub settings: HashMap<String, String>,
+    pub analytics: AnalyticsMemory,
     next_id: i64,
+}
+
+#[derive(Default, Debug)]
+pub struct AnalyticsMemory {
+    pub accounts: Vec<AccountRow>,
+    /// (platform, day, metric) → value
+    pub daily: BTreeMap<(&'static str, String, String), f64>,
+    pub posts: Vec<(Platform, PostRow)>,
+    pub audience: Vec<(Platform, String, String, f64)>,
+    pub settings: HashMap<String, String>,
 }
 
 #[derive(Default, Debug)]
@@ -472,6 +485,122 @@ impl Store for MemoryStore {
             .borrow_mut()
             .rate_limits
             .retain(|(_, w), _| *w >= before);
+        Ok(())
+    }
+}
+
+#[async_trait(?Send)]
+impl AnalyticsStore for MemoryStore {
+    async fn analytics_accounts(&self) -> StoreResult<Vec<AccountRow>> {
+        Ok(self.state.borrow().analytics.accounts.clone())
+    }
+    async fn put_analytics_account(&self, row: &AccountRow) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        s.analytics.accounts.retain(|a| a.platform != row.platform);
+        s.analytics.accounts.push(row.clone());
+        Ok(())
+    }
+    async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()> {
+        self.state.borrow_mut().analytics.accounts.retain(|a| a.platform != platform);
+        Ok(())
+    }
+    async fn set_analytics_sync(&self, platform: Platform, at: &str, error: &str) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        if let Some(a) = s.analytics.accounts.iter_mut().find(|a| a.platform == platform) {
+            a.last_sync_at = Some(at.into());
+            a.last_error = error.into();
+        }
+        Ok(())
+    }
+    async fn put_daily(
+        &self,
+        platform: Platform,
+        day: &str,
+        values: &[(String, f64)],
+        _source: &str,
+        _now: &str,
+    ) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        for (m, v) in values {
+            s.analytics.daily.insert((platform.key(), day.into(), m.clone()), *v);
+        }
+        Ok(())
+    }
+    async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>> {
+        Ok(self
+            .state
+            .borrow()
+            .analytics
+            .daily
+            .iter()
+            .filter(|((p, d, _), _)| *p == platform.key() && d.as_str() >= from)
+            .map(|((_, d, m), v)| DailyValue {
+                day: d.clone(),
+                metric: m.clone(),
+                value: *v,
+            })
+            .collect())
+    }
+    async fn put_posts(&self, platform: Platform, posts: &[PostRow], _now: &str) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        for p in posts {
+            s.analytics
+                .posts
+                .retain(|(pl, q)| !(*pl == platform && q.post_id == p.post_id));
+            s.analytics.posts.push((platform, p.clone()));
+        }
+        Ok(())
+    }
+    async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>> {
+        let mut v: Vec<PostRow> = self
+            .state
+            .borrow()
+            .analytics
+            .posts
+            .iter()
+            .filter(|(pl, p)| *pl == platform && p.posted_at.as_str() >= from)
+            .map(|(_, p)| p.clone())
+            .collect();
+        v.sort_by(|a, b| b.posted_at.cmp(&a.posted_at));
+        Ok(v)
+    }
+    async fn put_audience(
+        &self,
+        platform: Platform,
+        _day: &str,
+        rows: &[(String, String, f64)],
+    ) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        s.analytics.audience.retain(|(p, ..)| *p != platform);
+        for (b, k, v) in rows {
+            s.analytics.audience.push((platform, b.clone(), k.clone(), *v));
+        }
+        Ok(())
+    }
+    async fn audience(&self, platform: Platform) -> StoreResult<Vec<(String, String, f64)>> {
+        Ok(self
+            .state
+            .borrow()
+            .analytics
+            .audience
+            .iter()
+            .filter(|(p, ..)| *p == platform)
+            .map(|(_, b, k, v)| (b.clone(), k.clone(), *v))
+            .collect())
+    }
+    async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>> {
+        Ok(self.state.borrow().analytics.settings.get(key).cloned())
+    }
+    async fn set_analytics_setting(&self, key: &str, value: &str, _now: &str) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .analytics
+            .settings
+            .insert(key.into(), value.into());
+        Ok(())
+    }
+    async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
+        self.state.borrow_mut().analytics.settings.remove(key);
         Ok(())
     }
 }

@@ -83,6 +83,44 @@ struct TestEnv {
     config: Config,
     notices: Recorder,
     mails: MailRecorder,
+    http: FakeHttp,
+}
+
+/// Answers requests whose URL (and form) contains every needle of a route; records each URL.
+#[derive(Default)]
+struct FakeHttp {
+    routes: std::cell::RefCell<Vec<(Vec<&'static str>, u16, String)>>,
+    seen: std::cell::RefCell<Vec<String>>,
+}
+
+impl FakeHttp {
+    fn on(&self, needles: &[&'static str], status: u16, body: Value) {
+        self.routes
+            .borrow_mut()
+            .push((needles.to_vec(), status, body.to_string()));
+    }
+}
+
+#[async_trait(?Send)]
+impl worker_api::analytics::HttpClient for FakeHttp {
+    async fn send(
+        &self,
+        method: &str,
+        url: &str,
+        form: Option<&[(&str, &str)]>,
+    ) -> Result<(u16, String), String> {
+        let full = match form {
+            Some(f) => format!("{method} {url} {}", worker_api::analytics::enc_query(f)),
+            None => format!("{method} {url}"),
+        };
+        self.seen.borrow_mut().push(full.clone());
+        self.routes
+            .borrow()
+            .iter()
+            .find(|(needles, _, _)| needles.iter().all(|n| full.contains(n)))
+            .map(|(_, status, body)| (*status, body.clone()))
+            .ok_or_else(|| format!("no fake for {full}"))
+    }
 }
 
 #[derive(Default)]
@@ -144,9 +182,11 @@ impl TestEnv {
                 access_aud: Some(AUD.into()),
                 access_team_domain: Some(TEAM.into()),
                 seller: None,
+                instagram: None,
             },
             notices: Recorder::default(),
             mails: MailRecorder::default(),
+            http: FakeHttp::default(),
         }
     }
     async fn call(&self, req: ApiRequest) -> ApiResponse {
@@ -159,14 +199,19 @@ impl TestEnv {
             config: &self.config,
             notifier: &self.notices,
             mailer: &self.mails,
+            analytics: Some(&self.store),
+            http: &self.http,
+            origin: "https://site.test",
         };
+        let public_cache = req.method == "GET" && req.path == "/api/stats";
         let res = handlers::handle(&ctx, &req.header("cf-connecting-ip", "203.0.113.7")).await;
         assert_eq!(res.get_header("x-content-type-options"), Some("nosniff"));
-        assert!(
-            res.get_header("cache-control")
-                .unwrap()
-                .contains("no-store")
-        );
+        let cache = res.get_header("cache-control").unwrap();
+        if public_cache {
+            assert_eq!(cache, "public, max-age=600");
+        } else {
+            assert!(cache.contains("no-store"));
+        }
         res
     }
     async fn admin(&self, req: ApiRequest) -> ApiResponse {
@@ -200,6 +245,9 @@ impl TestEnv {
             config: &self.config,
             notifier: &self.notices,
             mailer: &self.mails,
+            analytics: Some(&self.store),
+            http: &self.http,
+            origin: "https://site.test",
         };
         handlers::purge(&ctx).await.unwrap()
     }
@@ -1679,4 +1727,247 @@ async fn price_list_is_public_and_edited_by_the_admin() {
     );
     assert!(d.suggested_items.is_empty());
     assert_eq!(d.invoice_items[0].unit_price_cents, 3500);
+}
+
+
+// ---- analytics -------------------------------------------------------------------------------
+
+const IG_USER: &str = "17841400000000001";
+
+fn fake_instagram(http: &FakeHttp) {
+    http.on(
+        &["POST https://api.instagram.com/oauth/access_token", "&code=abc"],
+        200,
+        json!({ "access_token": "short-token", "user_id": 17841400000000001u64 }),
+    );
+    http.on(
+        &["https://graph.instagram.com/access_token?", "grant_type=ig_exchange_token", "access_token=short-token"],
+        200,
+        json!({ "access_token": "long-token", "token_type": "bearer", "expires_in": 5_184_000 }),
+    );
+    http.on(
+        &["/v26.0/me?", "fields=user_id"],
+        200,
+        json!({ "user_id": IG_USER, "username": "alice.draws", "followers_count": 1200, "follows_count": 300, "media_count": 45 }),
+    );
+    http.on(
+        &["/insights?", "metric=reach%2Cviews%2Ctotal_interactions%2Caccounts_engaged", "metric_type=total_value"],
+        200,
+        json!({ "data": [
+            { "name": "reach", "period": "day", "total_value": { "value": 5000 } },
+            { "name": "views", "period": "day", "total_value": { "value": 20000 } },
+            { "name": "total_interactions", "period": "day", "total_value": { "value": 400 } },
+            { "name": "accounts_engaged", "period": "day", "total_value": { "value": 350 } }
+        ]}),
+    );
+    http.on(
+        &["/insights?", "metric=reach%2Cviews&"],
+        200,
+        json!({ "data": [
+            { "name": "reach", "total_value": { "value": 310 } },
+            { "name": "views", "total_value": { "value": 950 } }
+        ]}),
+    );
+    http.on(
+        &["/insights?", "follower_demographics", "breakdown=age"],
+        200,
+        json!({ "data": [{ "name": "follower_demographics", "total_value": { "breakdowns": [{
+            "dimension_keys": ["age"],
+            "results": [
+                { "dimension_values": ["18-24"], "value": 300 },
+                { "dimension_values": ["25-34"], "value": 900 }
+            ]
+        }]}}]}),
+    );
+    http.on(&["/insights?", "follower_demographics"], 200, json!({ "data": [] }));
+    http.on(
+        &["/v26.0/me/media?"],
+        200,
+        json!({ "data": [
+            { "id": "m1", "media_type": "IMAGE", "permalink": "https://www.instagram.com/p/one/", "timestamp": "2026-11-30T10:00:00+0000", "caption": "First", "like_count": 40, "comments_count": 2 },
+            { "id": "m2", "media_type": "VIDEO", "permalink": "https://www.instagram.com/reel/two/", "timestamp": "2026-11-28T10:00:00+0000", "caption": "Second", "like_count": 90, "comments_count": 9 }
+        ]}),
+    );
+    http.on(
+        &["/v26.0/m1/insights?"],
+        200,
+        json!({ "data": [{ "name": "reach", "values": [{ "value": 800 }] }, { "name": "likes", "values": [{ "value": 40 }] }] }),
+    );
+    http.on(
+        &["/v26.0/m2/insights?"],
+        200,
+        json!({ "data": [{ "name": "reach", "values": [{ "value": 2500 }] }, { "name": "views", "values": [{ "value": 7000 }] }] }),
+    );
+}
+
+fn instagram_app() -> Option<worker_api::analytics::instagram::App> {
+    Some(worker_api::analytics::instagram::App {
+        app_id: "1234".into(),
+        app_secret: "app-secret".into(),
+    })
+}
+
+impl TestEnv {
+    async fn analytics(&self) -> orders::analytics::AdminAnalytics {
+        let r = self.admin(ApiRequest::new("GET", "/api/admin/analytics")).await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        serde_json::from_slice(&r.body).unwrap()
+    }
+    async fn connect(&self) -> String {
+        let r = self
+            .admin(
+                ApiRequest::new("POST", "/api/admin/analytics/instagram/connect")
+                    .header("sec-fetch-site", "same-origin"),
+            )
+            .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let url = r.json_value()["url"].as_str().unwrap().to_string();
+        assert!(url.starts_with("https://www.instagram.com/oauth/authorize?client_id=1234&"));
+        assert!(url.contains(
+            "redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fadmin%2Fanalytics%2Finstagram%2Fcallback"
+        ));
+        assert!(url.contains("scope=instagram_business_basic%2Cinstagram_business_manage_insights"));
+        url.split("state=").nth(1).unwrap().to_string()
+    }
+    async fn callback(&self, query: &str) -> ApiResponse {
+        let r = self
+            .admin(ApiRequest::new(
+                "GET",
+                &format!("/api/admin/analytics/instagram/callback?{query}"),
+            ))
+            .await;
+        assert_eq!(r.status, 303);
+        r
+    }
+}
+
+#[tokio::test]
+async fn analytics_needs_the_instagram_app_before_connecting() {
+    let env = TestEnv::new();
+    let a = env.analytics().await;
+    assert_eq!(a.platforms.len(), 3);
+    assert!(a.platforms.iter().all(|p| !p.connected && !p.can_connect));
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/instagram/connect")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 409);
+    // Nobody outside Access gets in.
+    let r = env.call(ApiRequest::new("GET", "/api/admin/analytics")).await;
+    assert_eq!(r.status, 403);
+    // The public figures are empty, not an error.
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json_value()["platforms"], json!([]));
+    assert_eq!(r.json_value()["combined_followers"], Value::Null);
+}
+
+#[tokio::test]
+async fn instagram_connects_collects_and_feeds_both_views() {
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    fake_instagram(&env.http);
+
+    // A wrong state is refused and the reason shows on the dashboard.
+    env.connect().await;
+    let r = env.callback("code=abc&state=nope").await;
+    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=failed"));
+    let ig = env.analytics().await.platforms[0].clone();
+    assert!(!ig.connected && ig.can_connect);
+    assert!(ig.last_error.contains("expired or didn't match"), "{}", ig.last_error);
+
+    let state = env.connect().await;
+    let r = env.callback(&format!("code=abc%23_&state={state}")).await;
+    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=instagram"));
+    // The state works once.
+    let r = env.callback(&format!("code=abc&state={state}")).await;
+    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=failed"));
+    // The token is stored encrypted, and never appears in the stored rows otherwise.
+    assert!(!env.dump().contains("long-token"));
+    assert!(!env.dump().contains("app-secret"));
+    // The app secret goes only to Instagram's token endpoints.
+    for u in env.http.seen.borrow().iter() {
+        if u.contains("app-secret") {
+            assert!(u.contains("api.instagram.com/oauth/access_token") || u.contains("graph.instagram.com/access_token?"), "{u}");
+        }
+    }
+
+    let a = env.analytics().await;
+    let ig = &a.platforms[0];
+    assert_eq!(ig.platform, orders::analytics::Platform::Instagram);
+    assert!(ig.connected);
+    assert_eq!(ig.username, "alice.draws");
+    assert_eq!(ig.last_error, "");
+    let get = |k: &str| ig.latest.iter().find(|s| s.key == k).map(|s| s.value);
+    assert_eq!(get("followers"), Some(1200.0));
+    assert_eq!(get("reach_28d"), Some(5000.0));
+    assert_eq!(get("views_28d"), Some(20000.0));
+    assert_eq!(get("engagement_rate"), Some(0.08));
+    let reach = ig.series.iter().find(|s| s.metric == "reach").unwrap();
+    assert_eq!(reach.points, vec![("2026-12-01".to_string(), 310.0)]);
+    assert_eq!(ig.top_posts[0].post_id, "m2");
+    assert_eq!(ig.top_posts.len(), 2);
+    assert_eq!(ig.audience[0].breakdown, "age");
+    assert_eq!(ig.audience[0].buckets[0], ("25-34".to_string(), 0.75));
+    assert!(!a.platforms[1].connected && !a.platforms[2].connected);
+
+    // Brands see followers, reach and engagement rate, never views added to reach.
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    let s: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(s.combined_followers, Some(1200));
+    assert_eq!(s.as_of.as_deref(), Some("2026-12-02"));
+    let keys: Vec<&str> = s.platforms[0].stats.iter().map(|x| x.key.as_str()).collect();
+    assert_eq!(keys, ["followers", "reach_28d", "engagement_rate"]);
+    assert_eq!(s.platforms[0].username, "alice.draws");
+
+    // Disconnecting forgets the token; the numbers stay.
+    let r = env
+        .admin(
+            ApiRequest::new("DELETE", "/api/admin/analytics/instagram")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let a: orders::analytics::AdminAnalytics = serde_json::from_slice(&r.body).unwrap();
+    assert!(!a.platforms[0].connected);
+    assert!(a.platforms[0].latest.iter().any(|s| s.key == "followers"));
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/sync")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+}
+
+#[tokio::test]
+async fn instagram_problems_are_kept_per_platform() {
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    fake_instagram(&env.http);
+    let state = env.connect().await;
+    env.callback(&format!("code=abc&state={state}")).await;
+    // The token is revoked: the next collection records why, and earlier numbers stay.
+    env.http.routes.borrow_mut().insert(
+        0,
+        (
+            vec!["/v26.0/me?"],
+            400,
+            json!({ "error": { "message": "Error validating access token", "type": "OAuthException", "code": 190 } }).to_string(),
+        ),
+    );
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/sync")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let a: orders::analytics::AdminAnalytics = serde_json::from_slice(&r.body).unwrap();
+    assert!(a.platforms[0].connected);
+    assert!(a.platforms[0].last_error.contains("Connect Instagram again"), "{}", a.platforms[0].last_error);
+    assert_eq!(a.platforms[0].last_sync_at.as_deref(), Some("2026-12-02T09:00:00Z"));
+    assert!(a.platforms[0].latest.iter().any(|s| s.key == "followers"));
 }

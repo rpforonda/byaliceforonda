@@ -8,6 +8,7 @@
 //! - [`api`]: the JSON the Worker's `/api/*` endpoints take and return.
 
 pub mod agreement;
+pub mod analytics;
 pub mod api;
 pub mod form;
 

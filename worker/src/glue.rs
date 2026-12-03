@@ -9,10 +9,14 @@
 //! Invoice seller details (secrets, never in the repo): SELLER_NAME, SELLER_ADDRESS (lines
 //! separated by commas), SELLER_IBAN, and optionally SELLER_PHONE, SELLER_EMAIL, SELLER_BIC,
 //! SELLER_TAX_NOTE.
+//! Analytics: binding ANALYTICS_DB (its own D1 database), var INSTAGRAM_APP_ID, secret
+//! INSTAGRAM_APP_SECRET.
 
 use crate::access::{JwksCache, JwksSource};
 use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
-use crate::d1::D1Store;
+use crate::analytics::HttpClient;
+use crate::analytics::store::AnalyticsStore;
+use crate::d1::{D1Analytics, D1Store};
 use crate::handlers::{self, Config, Ctx};
 use crate::http::{ApiRequest, ApiResponse};
 use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
@@ -138,6 +142,54 @@ fn config(env: &Env) -> Config {
         access_aud: env_str(env, "ACCESS_AUD"),
         access_team_domain: env_str(env, "ACCESS_TEAM_DOMAIN"),
         seller: seller(env),
+        instagram: match (
+            env_str(env, "INSTAGRAM_APP_ID"),
+            env_str(env, "INSTAGRAM_APP_SECRET"),
+        ) {
+            (Some(app_id), Some(app_secret)) => Some(crate::analytics::instagram::App {
+                app_id,
+                app_secret,
+            }),
+            _ => None,
+        },
+    }
+}
+
+/// The analytics database, when the ANALYTICS_DB binding exists.
+fn analytics_db(env: &Env) -> Option<D1Analytics> {
+    env.d1("ANALYTICS_DB").ok().map(|db| D1Analytics { db })
+}
+
+/// Outbound HTTPS for the analytics platforms (Fetch API).
+struct FetchHttp;
+
+#[async_trait(?Send)]
+impl HttpClient for FetchHttp {
+    async fn send(
+        &self,
+        method: &str,
+        url: &str,
+        form: Option<&[(&str, &str)]>,
+    ) -> std::result::Result<(u16, String), String> {
+        let result = async {
+            let mut init = RequestInit::new();
+            if let Some(form) = form {
+                let headers = Headers::new();
+                headers.set("content-type", "application/x-www-form-urlencoded")?;
+                init.with_method(Method::Post)
+                    .with_headers(headers)
+                    .with_body(Some(JsValue::from_str(&crate::analytics::enc_query(form))));
+            } else {
+                init.with_method(if method == "POST" { Method::Post } else { Method::Get });
+            }
+            let req = Request::new_with_init(url, &init)?;
+            let mut resp = Fetch::Request(req).send().await?;
+            let status = resp.status_code();
+            Ok::<_, worker::Error>((status, resp.text().await?))
+        }
+        .await;
+        // The URL can carry a token, so it never goes into the error.
+        result.map_err(|_| "The request didn't go through.".to_string())
     }
 }
 
@@ -218,6 +270,7 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         secret: env_str(&env, "TURNSTILE_SECRET_KEY"),
     };
     let cache = JWKS.with(Rc::clone);
+    let adb = analytics_db(&env);
     let origin = url.origin().ascii_serialization();
     let resend = Resend::from_env(&env, &wctx, &origin);
     let email = EmailNotifier::from_env(&env, &wctx, &origin);
@@ -245,13 +298,18 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         config: &cfg,
         notifier,
         mailer,
+        analytics: adb.as_ref().map(|a| a as &dyn AnalyticsStore),
+        http: &FetchHttp,
+        origin: &origin,
     };
     to_response(handlers::handle(&ctx, &api_req).await)
 }
 
-/// Daily clean-up (cron in wrangler.toml): retention deletes and expired links.
+/// Daily cron (wrangler.toml): retention deletes and expired links, then the analytics
+/// snapshot when the analytics database is bound.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _sctx: ScheduleContext) {
+    let adb = analytics_db(&env);
     let result = async {
         let cfg = config(&env);
         let store = D1Store { db: env.d1("DB")? };
@@ -266,10 +324,17 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _sctx: ScheduleContext) {
             config: &cfg,
             notifier: &NoopNotifier,
             mailer: &NoopMailer,
+            analytics: adb.as_ref().map(|a| a as &dyn AnalyticsStore),
+            http: &FetchHttp,
+            origin: "",
         };
-        handlers::purge(&ctx)
+        let purged = handlers::purge(&ctx)
             .await
-            .map_err(|e| worker::Error::RustError(format!("{e:?}")))
+            .map_err(|e| worker::Error::RustError(format!("{e:?}")));
+        if ctx.analytics.is_some() && crate::analytics::sync_all(&ctx).await.is_err() {
+            console_error!("analytics: collection failed");
+        }
+        purged
     }
     .await;
     match result {
