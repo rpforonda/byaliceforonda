@@ -1,5 +1,5 @@
 //! `/admin`: the studio's order list and order details, the collaboration inquiries
-//! (`admin_inquiries.rs`), and encryption key rotation.
+//! (`admin_inquiries.rs`), creator analytics (`admin_analytics.rs`), and encryption key rotation.
 //!
 //! Cloudflare Access protects `/admin` and `/api/admin/*` at the edge; this page only calls the
 //! admin API (the Access cookie goes along same-origin). Any 401/403 shows the sign-in note and
@@ -11,6 +11,7 @@ use crate::components::calendar::{
 };
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::SignatureShown;
+use crate::pages::admin_analytics::AnalyticsPanel;
 use crate::pages::admin_inquiries::{InquiriesPanel, KeyRotation};
 use crate::pages::order_status::{
     MessageList, fmt_date, fmt_date_time, order_rows, proof_state_class,
@@ -39,6 +40,7 @@ pub(crate) const DENIED: &str =
 pub enum Tab {
     Orders,
     Inquiries,
+    Analytics,
 }
 
 /// Short status names for the studio.
@@ -144,6 +146,17 @@ pub fn Page() -> impl IntoView {
         reload: RwSignal::new(0),
     };
 
+    // Back from connecting a platform (`/admin/?view=analytics`): open that tab.
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let search = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .unwrap_or_default();
+        if search.contains("view=analytics") {
+            ctx.tab.set(Tab::Analytics);
+        }
+    });
+
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         if ctx.tab.get() != Tab::Orders {
@@ -175,6 +188,7 @@ pub fn Page() -> impl IntoView {
                             <div class="mx-auto mt-6 max-w-4xl">
                                 {move || match ctx.tab.get() {
                                     Tab::Inquiries => view! { <InquiriesPanel ctx=ctx /> }.into_any(),
+                                    Tab::Analytics => view! { <AnalyticsPanel ctx=ctx /> }.into_any(),
                                     Tab::Orders => match ctx.selected.get() {
                                         Some(number) => view! { <Detail ctx=ctx number=number /> }.into_any(),
                                         None => view! { <OrderList ctx=ctx /> }.into_any(),
@@ -210,6 +224,7 @@ fn TabSwitch(ctx: Ctx) -> impl IntoView {
         <div class="mt-4 flex justify-center gap-2" role="group" aria-label="Show">
             {tab(Tab::Orders, "orders")}
             {tab(Tab::Inquiries, "inquiries")}
+            {tab(Tab::Analytics, "analytics")}
         </div>
     }
 }

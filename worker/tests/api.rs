@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use orders::api::*;
-use worker_api::crypto::Keyring;
 use orders::form::*;
 use rsa::pkcs1v15::SigningKey;
 use rsa::signature::{SignatureEncoding, Signer};
@@ -15,6 +14,7 @@ use sha2::Sha256;
 use std::sync::OnceLock;
 use worker_api::access::{JwksCache, JwksSource};
 use worker_api::confirm::{Confirmation, Mailer};
+use worker_api::crypto::Keyring;
 use worker_api::handlers::{self, Config, Ctx};
 use worker_api::http::{ApiRequest, ApiResponse};
 use worker_api::memory::MemoryStore;
@@ -103,16 +103,20 @@ impl FakeHttp {
 
 #[async_trait(?Send)]
 impl worker_api::analytics::HttpClient for FakeHttp {
-    async fn send(
+    async fn request(
         &self,
-        method: &str,
-        url: &str,
-        form: Option<&[(&str, &str)]>,
+        r: worker_api::analytics::HttpRequest<'_>,
     ) -> Result<(u16, String), String> {
-        let full = match form {
-            Some(f) => format!("{method} {url} {}", worker_api::analytics::enc_query(f)),
-            None => format!("{method} {url}"),
-        };
+        use worker_api::analytics::Body;
+        let mut full = format!("{} {}", r.method, r.url);
+        match &r.body {
+            Body::None => {}
+            Body::Form(f) => full.push_str(&format!(" {}", worker_api::analytics::enc_query(f))),
+            Body::Json(j) => full.push_str(&format!(" {j}")),
+        }
+        if let Some(t) = r.bearer {
+            full.push_str(&format!(" bearer={t}"));
+        }
         self.seen.borrow_mut().push(full.clone());
         self.routes
             .borrow()
@@ -183,6 +187,8 @@ impl TestEnv {
                 access_team_domain: Some(TEAM.into()),
                 seller: None,
                 instagram: None,
+                tiktok: None,
+                facebook: None,
             },
             notices: Recorder::default(),
             mails: MailRecorder::default(),
@@ -1729,19 +1735,25 @@ async fn price_list_is_public_and_edited_by_the_admin() {
     assert_eq!(d.invoice_items[0].unit_price_cents, 3500);
 }
 
-
 // ---- analytics -------------------------------------------------------------------------------
 
 const IG_USER: &str = "17841400000000001";
 
 fn fake_instagram(http: &FakeHttp) {
     http.on(
-        &["POST https://api.instagram.com/oauth/access_token", "&code=abc"],
+        &[
+            "POST https://api.instagram.com/oauth/access_token",
+            "&code=abc",
+        ],
         200,
         json!({ "access_token": "short-token", "user_id": 17841400000000001u64 }),
     );
     http.on(
-        &["https://graph.instagram.com/access_token?", "grant_type=ig_exchange_token", "access_token=short-token"],
+        &[
+            "https://graph.instagram.com/access_token?",
+            "grant_type=ig_exchange_token",
+            "access_token=short-token",
+        ],
         200,
         json!({ "access_token": "long-token", "token_type": "bearer", "expires_in": 5_184_000 }),
     );
@@ -1751,7 +1763,11 @@ fn fake_instagram(http: &FakeHttp) {
         json!({ "user_id": IG_USER, "username": "alice.draws", "followers_count": 1200, "follows_count": 300, "media_count": 45 }),
     );
     http.on(
-        &["/insights?", "metric=reach%2Cviews%2Ctotal_interactions%2Caccounts_engaged", "metric_type=total_value"],
+        &[
+            "/insights?",
+            "metric=reach%2Cviews%2Ctotal_interactions%2Caccounts_engaged",
+            "metric_type=total_value",
+        ],
         200,
         json!({ "data": [
             { "name": "reach", "period": "day", "total_value": { "value": 5000 } },
@@ -1779,7 +1795,11 @@ fn fake_instagram(http: &FakeHttp) {
             ]
         }]}}]}),
     );
-    http.on(&["/insights?", "follower_demographics"], 200, json!({ "data": [] }));
+    http.on(
+        &["/insights?", "follower_demographics"],
+        200,
+        json!({ "data": [] }),
+    );
     http.on(
         &["/v26.0/me/media?"],
         200,
@@ -1809,7 +1829,9 @@ fn instagram_app() -> Option<worker_api::analytics::instagram::App> {
 
 impl TestEnv {
     async fn analytics(&self) -> orders::analytics::AdminAnalytics {
-        let r = self.admin(ApiRequest::new("GET", "/api/admin/analytics")).await;
+        let r = self
+            .admin(ApiRequest::new("GET", "/api/admin/analytics"))
+            .await;
         assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
         serde_json::from_slice(&r.body).unwrap()
     }
@@ -1826,7 +1848,9 @@ impl TestEnv {
         assert!(url.contains(
             "redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fadmin%2Fanalytics%2Finstagram%2Fcallback"
         ));
-        assert!(url.contains("scope=instagram_business_basic%2Cinstagram_business_manage_insights"));
+        assert!(
+            url.contains("scope=instagram_business_basic%2Cinstagram_business_manage_insights")
+        );
         url.split("state=").nth(1).unwrap().to_string()
     }
     async fn callback(&self, query: &str) -> ApiResponse {
@@ -1855,7 +1879,9 @@ async fn analytics_needs_the_instagram_app_before_connecting() {
         .await;
     assert_eq!(r.status, 409);
     // Nobody outside Access gets in.
-    let r = env.call(ApiRequest::new("GET", "/api/admin/analytics")).await;
+    let r = env
+        .call(ApiRequest::new("GET", "/api/admin/analytics"))
+        .await;
     assert_eq!(r.status, 403);
     // The public figures are empty, not an error.
     let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
@@ -1873,24 +1899,41 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     // A wrong state is refused and the reason shows on the dashboard.
     env.connect().await;
     let r = env.callback("code=abc&state=nope").await;
-    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=failed"));
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=failed&platform=instagram")
+    );
     let ig = env.analytics().await.platforms[0].clone();
     assert!(!ig.connected && ig.can_connect);
-    assert!(ig.last_error.contains("expired or didn't match"), "{}", ig.last_error);
+    assert!(
+        ig.last_error.contains("expired or didn't match"),
+        "{}",
+        ig.last_error
+    );
 
     let state = env.connect().await;
     let r = env.callback(&format!("code=abc%23_&state={state}")).await;
-    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=instagram"));
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=instagram")
+    );
     // The state works once.
     let r = env.callback(&format!("code=abc&state={state}")).await;
-    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=failed"));
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=failed&platform=instagram")
+    );
     // The token is stored encrypted, and never appears in the stored rows otherwise.
     assert!(!env.dump().contains("long-token"));
     assert!(!env.dump().contains("app-secret"));
     // The app secret goes only to Instagram's token endpoints.
     for u in env.http.seen.borrow().iter() {
         if u.contains("app-secret") {
-            assert!(u.contains("api.instagram.com/oauth/access_token") || u.contains("graph.instagram.com/access_token?"), "{u}");
+            assert!(
+                u.contains("api.instagram.com/oauth/access_token")
+                    || u.contains("graph.instagram.com/access_token?"),
+                "{u}"
+            );
         }
     }
 
@@ -1909,6 +1952,7 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     assert_eq!(reach.points, vec![("2026-12-01".to_string(), 310.0)]);
     assert_eq!(ig.top_posts[0].post_id, "m2");
     assert_eq!(ig.top_posts.len(), 2);
+    assert_eq!(ig.top_posts[0].metrics[0].label, "Reach");
     assert_eq!(ig.audience[0].breakdown, "age");
     assert_eq!(ig.audience[0].buckets[0], ("25-34".to_string(), 0.75));
     assert!(!a.platforms[1].connected && !a.platforms[2].connected);
@@ -1918,7 +1962,11 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     let s: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(s.combined_followers, Some(1200));
     assert_eq!(s.as_of.as_deref(), Some("2026-12-02"));
-    let keys: Vec<&str> = s.platforms[0].stats.iter().map(|x| x.key.as_str()).collect();
+    let keys: Vec<&str> = s.platforms[0]
+        .stats
+        .iter()
+        .map(|x| x.key.as_str())
+        .collect();
     assert_eq!(keys, ["followers", "reach_28d", "engagement_rate"]);
     assert_eq!(s.platforms[0].username, "alice.draws");
 
@@ -1967,7 +2015,363 @@ async fn instagram_problems_are_kept_per_platform() {
     assert_eq!(r.status, 200);
     let a: orders::analytics::AdminAnalytics = serde_json::from_slice(&r.body).unwrap();
     assert!(a.platforms[0].connected);
-    assert!(a.platforms[0].last_error.contains("Connect Instagram again"), "{}", a.platforms[0].last_error);
-    assert_eq!(a.platforms[0].last_sync_at.as_deref(), Some("2026-12-02T09:00:00Z"));
+    assert!(
+        a.platforms[0]
+            .last_error
+            .contains("Connect Instagram again"),
+        "{}",
+        a.platforms[0].last_error
+    );
+    assert_eq!(
+        a.platforms[0].last_sync_at.as_deref(),
+        Some("2026-12-02T09:00:00Z")
+    );
     assert!(a.platforms[0].latest.iter().any(|s| s.key == "followers"));
+}
+
+fn fake_tiktok(http: &FakeHttp) {
+    http.on(
+        &["POST https://open.tiktokapis.com/v2/oauth/token/", "grant_type=authorization_code", "code=tt-code"],
+        200,
+        // Under an hour left, so the first collection renews it.
+        json!({ "access_token": "tt-access", "expires_in": 1800, "refresh_token": "tt-refresh", "refresh_expires_in": 31_536_000, "open_id": "oid-1", "scope": "user.info.basic", "token_type": "Bearer" }),
+    );
+    http.on(
+        &["POST https://open.tiktokapis.com/v2/oauth/token/", "grant_type=refresh_token", "refresh_token=tt-refresh"],
+        200,
+        json!({ "access_token": "tt-access-2", "expires_in": 86_400, "refresh_token": "tt-refresh-2", "refresh_expires_in": 31_536_000, "open_id": "oid-1" }),
+    );
+    http.on(
+        &["GET https://open.tiktokapis.com/v2/user/info/?fields="],
+        200,
+        json!({ "data": { "user": { "open_id": "oid-1", "username": "alice.paints", "follower_count": 3000, "following_count": 120, "likes_count": 90000, "video_count": 60 } }, "error": { "code": "ok", "message": "" } }),
+    );
+    http.on(
+        &["POST https://open.tiktokapis.com/v2/video/list/?fields=", "{\"max_count\":20}"],
+        200,
+        json!({ "data": { "videos": [
+            // 2 and 10 days old: in the 28 days.
+            { "id": "v1", "create_time": 1_796_029_200i64, "share_url": "https://www.tiktok.com/@alice.paints/video/v1", "video_description": "Painting", "view_count": 10000, "like_count": 800, "comment_count": 40, "share_count": 60 },
+            { "id": "v2", "create_time": 1_795_338_000i64, "share_url": "https://www.tiktok.com/@alice.paints/video/v2", "video_description": "Sketch", "view_count": 5000, "like_count": 300, "comment_count": 20, "share_count": 30 }
+        ], "cursor": 123, "has_more": true }, "error": { "code": "ok", "message": "" } }),
+    );
+    http.on(
+        &["POST https://open.tiktokapis.com/v2/video/list/?fields=", "\"cursor\":123"],
+        200,
+        json!({ "data": { "videos": [
+            // 40 days old: kept as a post, not in the 28-day figures.
+            { "id": "v3", "create_time": 1_792_746_000i64, "share_url": "https://www.tiktok.com/@alice.paints/video/v3", "video_description": "Old", "view_count": 50000, "like_count": 4000, "comment_count": 100, "share_count": 200 },
+            // Older than 90 days: ends the reading.
+            { "id": "v4", "create_time": 1_786_000_000i64, "share_url": "https://www.tiktok.com/@alice.paints/video/v4", "view_count": 1, "like_count": 1, "comment_count": 0, "share_count": 0 }
+        ], "cursor": 456, "has_more": true }, "error": { "code": "ok", "message": "" } }),
+    );
+}
+
+#[tokio::test]
+async fn tiktok_connects_collects_and_never_adds_views_to_reach() {
+    let mut env = TestEnv::new();
+    env.config.tiktok = Some(worker_api::analytics::tiktok::App {
+        client_key: "ck-1".into(),
+        client_secret: "tt-secret".into(),
+    });
+    fake_tiktok(&env.http);
+    let a = env.analytics().await;
+    assert!(a.platforms[1].can_connect && !a.platforms[0].can_connect);
+
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/tiktok/connect")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let url = r.json_value()["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("https://www.tiktok.com/v2/auth/authorize/?client_key=ck-1&"));
+    assert!(
+        url.contains("scope=user.info.basic%2Cuser.info.profile%2Cuser.info.stats%2Cvideo.list")
+    );
+    assert!(url.contains(
+        "redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fadmin%2Fanalytics%2Ftiktok%2Fcallback"
+    ));
+    let state = url.split("state=").nth(1).unwrap().to_string();
+
+    // Declining on TikTok shows on the TikTok card.
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/analytics/tiktok/callback?error=access_denied&state={state}"),
+        ))
+        .await;
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=failed&platform=tiktok")
+    );
+    let a = env.analytics().await;
+    assert!(
+        a.platforms[1]
+            .last_error
+            .contains("TikTok access wasn't allowed"),
+        "{}",
+        a.platforms[1].last_error
+    );
+    assert_eq!(a.platforms[0].last_error, "");
+
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/tiktok/connect")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    let url = r.json_value()["url"].as_str().unwrap().to_string();
+    let state = url.split("state=").nth(1).unwrap().to_string();
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/analytics/tiktok/callback?code=tt-code&state={state}"),
+        ))
+        .await;
+    assert_eq!(r.status, 303);
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=tiktok")
+    );
+
+    // The short-lived token was renewed and the new one used; none are stored readable.
+    let seen = env.http.seen.borrow().clone();
+    assert!(seen.iter().any(|u| u.contains("grant_type=refresh_token")));
+    assert!(
+        seen.iter()
+            .rfind(|u| u.contains("/user/info/"))
+            .unwrap()
+            .ends_with("bearer=tt-access-2")
+    );
+    assert!(
+        seen.iter()
+            .filter(|u| u.contains("/video/list/"))
+            .all(|u| u.ends_with("bearer=tt-access-2"))
+    );
+    assert!(
+        seen.iter()
+            .all(|u| !u.contains("tt-secret") || u.contains("/v2/oauth/token/"))
+    );
+    let dump = env.dump();
+    assert!(
+        !dump.contains("tt-access") && !dump.contains("tt-refresh") && !dump.contains("tt-secret")
+    );
+
+    let a = env.analytics().await;
+    let tt = &a.platforms[1];
+    assert_eq!(tt.platform, orders::analytics::Platform::Tiktok);
+    assert!(tt.connected);
+    assert_eq!(tt.username, "alice.paints");
+    assert_eq!(tt.last_error, "");
+    let get = |k: &str| tt.latest.iter().find(|s| s.key == k).map(|s| s.value);
+    assert_eq!(get("followers"), Some(3000.0));
+    assert_eq!(get("likes_total"), Some(90000.0));
+    assert_eq!(get("views_28d"), Some(15000.0));
+    assert_eq!(get("interactions_28d"), Some(1250.0));
+    assert_eq!(get("reach_28d"), None);
+    assert_eq!(get("engagement_rate"), Some(1250.0 / 15000.0));
+    let ids: Vec<&str> = tt.top_posts.iter().map(|p| p.post_id.as_str()).collect();
+    assert_eq!(ids, ["v3", "v1", "v2"]);
+    assert_eq!(tt.top_posts[1].posted_at, "2026-11-30T09:00:00Z");
+
+    // Public: TikTok's views stay labelled as views; nothing is called reach.
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    let s: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    let keys: Vec<&str> = s.platforms[0]
+        .stats
+        .iter()
+        .map(|x| x.key.as_str())
+        .collect();
+    assert_eq!(keys, ["followers", "views_28d", "engagement_rate"]);
+    assert!(!String::from_utf8_lossy(&r.body).contains("reach"));
+}
+
+fn fake_facebook(http: &FakeHttp) {
+    http.on(
+        &[
+            "GET https://graph.facebook.com/v26.0/oauth/access_token?",
+            "code=fb-code",
+        ],
+        200,
+        json!({ "access_token": "fb-short", "token_type": "bearer", "expires_in": 3600 }),
+    );
+    http.on(
+        &[
+            "GET https://graph.facebook.com/v26.0/oauth/access_token?",
+            "grant_type=fb_exchange_token",
+            "fb_exchange_token=fb-short",
+        ],
+        200,
+        json!({ "access_token": "fb-long", "token_type": "bearer", "expires_in": 5_184_000 }),
+    );
+    http.on(
+        &["/v26.0/me/accounts?", "access_token=fb-long"],
+        200,
+        json!({ "data": [{ "id": "page-1", "name": "Alice Foronda Art", "access_token": "fb-page-token" }] }),
+    );
+    http.on(
+        &["/v26.0/page-1?", "fields=id%2Cname%2Cusername%2Cfollowers_count", "access_token=fb-page-token"],
+        200,
+        json!({ "id": "page-1", "name": "Alice Foronda Art", "username": "aliceforondaart", "followers_count": 800 }),
+    );
+    http.on(
+        &["/v26.0/page-1/insights?", "period=days_28"],
+        200,
+        json!({ "data": [
+            { "name": "page_total_media_view_unique", "period": "days_28", "values": [{ "value": 1500, "end_time": "2026-12-01T08:00:00+0000" }, { "value": 2000, "end_time": "2026-12-02T08:00:00+0000" }] },
+            { "name": "page_media_view", "period": "days_28", "values": [{ "value": 6000 }] },
+            { "name": "page_post_engagements", "period": "days_28", "values": [{ "value": 100 }] }
+        ]}),
+    );
+    http.on(
+        &["/v26.0/page-1/insights?", "period=day"],
+        200,
+        json!({ "data": [
+            { "name": "page_total_media_view_unique", "period": "day", "values": [{ "value": 70 }] },
+            { "name": "page_media_view", "period": "day", "values": [{ "value": 210 }] }
+        ]}),
+    );
+    http.on(
+        &["/v26.0/page-1/posts?"],
+        200,
+        json!({ "data": [
+            { "id": "page-1_9", "created_time": "2026-11-29T12:00:00+0000", "permalink_url": "https://www.facebook.com/aliceforondaart/posts/9", "message": "New banner", "shares": { "count": 3 },
+              "reactions": { "data": [], "summary": { "total_count": 45 } }, "comments": { "data": [], "summary": { "total_count": 6 } } }
+        ]}),
+    );
+    http.on(
+        &["/v26.0/page-1_9/insights?"],
+        200,
+        json!({ "data": [
+            { "name": "post_total_media_view_unique", "period": "lifetime", "values": [{ "value": 900 }] },
+            { "name": "post_media_view", "period": "lifetime", "values": [{ "value": 1300 }] }
+        ]}),
+    );
+}
+
+#[tokio::test]
+async fn facebook_page_connects_and_collects() {
+    let mut env = TestEnv::new();
+    env.config.facebook = Some(worker_api::analytics::facebook::App {
+        app_id: "fb-app".into(),
+        app_secret: "fb-secret".into(),
+        config_id: Some("cfg-1".into()),
+        page_id: None,
+    });
+    fake_facebook(&env.http);
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/facebook/connect")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let url = r.json_value()["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("https://www.facebook.com/v26.0/dialog/oauth?client_id=fb-app&"));
+    assert!(url.contains("config_id=cfg-1") && !url.contains("scope="));
+    assert!(url.contains(
+        "redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fadmin%2Fanalytics%2Ffacebook%2Fcallback"
+    ));
+    let state = url
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_string();
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/analytics/facebook/callback?code=fb-code&state={state}"),
+        ))
+        .await;
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=facebook")
+    );
+    let dump = env.dump();
+    assert!(
+        !dump.contains("fb-page-token") && !dump.contains("fb-long") && !dump.contains("fb-secret")
+    );
+    for u in env.http.seen.borrow().iter() {
+        if u.contains("fb-secret") {
+            assert!(u.contains("/oauth/access_token?"), "{u}");
+        }
+    }
+
+    let a = env.analytics().await;
+    let fb = &a.platforms[2];
+    assert!(fb.connected, "{}", fb.last_error);
+    assert_eq!(fb.last_error, "");
+    assert_eq!(fb.username, "aliceforondaart");
+    let get = |k: &str| fb.latest.iter().find(|s| s.key == k).map(|s| s.value);
+    assert_eq!(get("followers"), Some(800.0));
+    assert_eq!(get("reach_28d"), Some(2000.0));
+    assert_eq!(get("views_28d"), Some(6000.0));
+    assert_eq!(get("engagement_rate"), Some(0.05));
+    assert_eq!(fb.top_posts[0].post_id, "page-1_9");
+    let labels: Vec<&str> = fb.top_posts[0]
+        .metrics
+        .iter()
+        .map(|m| m.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Reach", "Views", "Reactions", "Comments", "Shares"]
+    );
+    let reach = fb.series.iter().find(|s| s.metric == "reach").unwrap();
+    assert_eq!(reach.points, vec![("2026-12-01".to_string(), 70.0)]);
+}
+
+#[tokio::test]
+async fn facebook_needs_one_page() {
+    let mut env = TestEnv::new();
+    env.config.facebook = Some(worker_api::analytics::facebook::App {
+        app_id: "fb-app".into(),
+        app_secret: "fb-secret".into(),
+        config_id: None,
+        page_id: None,
+    });
+    env.http.on(
+        &["/v26.0/me/accounts?"],
+        200,
+        json!({ "data": [{ "id": "a", "access_token": "x" }, { "id": "b", "access_token": "y" }] }),
+    );
+    fake_facebook(&env.http);
+    let r = env
+        .admin(
+            ApiRequest::new("POST", "/api/admin/analytics/facebook/connect")
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await;
+    let url = r.json_value()["url"].as_str().unwrap().to_string();
+    assert!(url.contains("scope=pages_show_list%2Cpages_read_engagement%2Cread_insights"));
+    let state = url
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_string();
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/analytics/facebook/callback?code=fb-code&state={state}"),
+        ))
+        .await;
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=failed&platform=facebook")
+    );
+    let a = env.analytics().await;
+    assert!(!a.platforms[2].connected);
+    assert!(
+        a.platforms[2].last_error.contains("Several Pages"),
+        "{}",
+        a.platforms[2].last_error
+    );
 }

@@ -1,12 +1,12 @@
 //! In-memory [`Store`] for tests and native runs. Mirrors the D1 schema's behaviour (unique
 //! order numbers, newest-first lists).
 
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
 use crate::store::*;
 use async_trait::async_trait;
+use orders::analytics::Platform;
 use orders::api::{InquiryStatus, OrderStatus, ProofState};
 use std::cell::RefCell;
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
-use orders::analytics::Platform;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default, Debug)]
@@ -501,12 +501,26 @@ impl AnalyticsStore for MemoryStore {
         Ok(())
     }
     async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()> {
-        self.state.borrow_mut().analytics.accounts.retain(|a| a.platform != platform);
+        self.state
+            .borrow_mut()
+            .analytics
+            .accounts
+            .retain(|a| a.platform != platform);
         Ok(())
     }
-    async fn set_analytics_sync(&self, platform: Platform, at: &str, error: &str) -> StoreResult<()> {
+    async fn set_analytics_sync(
+        &self,
+        platform: Platform,
+        at: &str,
+        error: &str,
+    ) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
-        if let Some(a) = s.analytics.accounts.iter_mut().find(|a| a.platform == platform) {
+        if let Some(a) = s
+            .analytics
+            .accounts
+            .iter_mut()
+            .find(|a| a.platform == platform)
+        {
             a.last_sync_at = Some(at.into());
             a.last_error = error.into();
         }
@@ -522,7 +536,9 @@ impl AnalyticsStore for MemoryStore {
     ) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
         for (m, v) in values {
-            s.analytics.daily.insert((platform.key(), day.into(), m.clone()), *v);
+            s.analytics
+                .daily
+                .insert((platform.key(), day.into(), m.clone()), *v);
         }
         Ok(())
     }
@@ -541,7 +557,12 @@ impl AnalyticsStore for MemoryStore {
             })
             .collect())
     }
-    async fn put_posts(&self, platform: Platform, posts: &[PostRow], _now: &str) -> StoreResult<()> {
+    async fn put_posts(
+        &self,
+        platform: Platform,
+        posts: &[PostRow],
+        _now: &str,
+    ) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
         for p in posts {
             s.analytics
@@ -573,7 +594,9 @@ impl AnalyticsStore for MemoryStore {
         let mut s = self.state.borrow_mut();
         s.analytics.audience.retain(|(p, ..)| *p != platform);
         for (b, k, v) in rows {
-            s.analytics.audience.push((platform, b.clone(), k.clone(), *v));
+            s.analytics
+                .audience
+                .push((platform, b.clone(), k.clone(), *v));
         }
         Ok(())
     }

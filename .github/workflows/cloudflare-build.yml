@@ -88,7 +88,7 @@ jobs:
           mkdir -p "$out/worker"
           cp -R dist "$out/dist"
           cp -R worker/build "$out/worker/build"
-          cp -R migrations package.json package-lock.json "$out/"
+          cp -R migrations migrations-analytics package.json package-lock.json "$out/"
           # worker-build writes a .gitignore of "*" into worker/build; drop any so the output is committed.
           find "$out" -name .gitignore -delete
           # Same config without [build]: this branch already holds the built output.

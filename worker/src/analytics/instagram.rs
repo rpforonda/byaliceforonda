@@ -18,8 +18,9 @@ pub const SCOPES: &str = "instagram_business_basic,instagram_business_manage_ins
 const GRAPH: &str = "https://graph.instagram.com";
 
 /// How many recent posts get their insights read per collection. Each is one request, and a
-/// free-plan Worker invocation may make 50.
-pub const MAX_MEDIA_INSIGHTS: usize = 20;
+/// free-plan Worker invocation may make 50 in all: Instagram uses up to 8 + 15, TikTok up to 7,
+/// Facebook up to 4 + 12.
+pub const MAX_MEDIA_INSIGHTS: usize = 15;
 
 #[derive(Debug, Clone)]
 pub struct App {

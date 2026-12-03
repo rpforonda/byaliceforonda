@@ -8,8 +8,10 @@
 //! Without the `ANALYTICS_DB` binding every analytics endpoint answers 503 and the cron skips
 //! collection, so the Worker deploys and runs the same with or without it.
 
+pub mod facebook;
 pub mod instagram;
 pub mod store;
+pub mod tiktok;
 
 use crate::crypto;
 use crate::handlers::{Ctx, R, error, internal, json, log, store_err};
@@ -20,29 +22,51 @@ use orders::analytics::*;
 use std::collections::BTreeMap;
 use store::*;
 
+/// What goes out: a GET, or a POST with a form or JSON, optionally with a bearer token.
+pub struct HttpRequest<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub bearer: Option<&'a str>,
+    pub body: Body<'a>,
+}
+
+pub enum Body<'a> {
+    None,
+    /// application/x-www-form-urlencoded
+    Form(&'a [(&'a str, &'a str)]),
+    /// application/json
+    Json(String),
+}
+
 /// Outbound HTTPS, so the platform clients run natively in tests with a fake.
 #[async_trait(?Send)]
 pub trait HttpClient {
-    /// A GET, or a POST with an urlencoded form. Answers (status, body).
+    /// Answers (status, body). Errors are short and never carry the URL (it can hold a token).
+    async fn request(&self, r: HttpRequest<'_>) -> Result<(u16, String), String>;
+
+    /// A GET, or a POST with an urlencoded form.
     async fn send(
         &self,
         method: &str,
         url: &str,
         form: Option<&[(&str, &str)]>,
-    ) -> Result<(u16, String), String>;
+    ) -> Result<(u16, String), String> {
+        self.request(HttpRequest {
+            method,
+            url,
+            bearer: None,
+            body: form.map_or(Body::None, Body::Form),
+        })
+        .await
+    }
 }
 
-/// Refuses every request (the cron's stand-in when nothing is connected, and some tests).
+/// Refuses every request (some tests).
 pub struct NoHttp;
 
 #[async_trait(?Send)]
 impl HttpClient for NoHttp {
-    async fn send(
-        &self,
-        _: &str,
-        _: &str,
-        _: Option<&[(&str, &str)]>,
-    ) -> Result<(u16, String), String> {
+    async fn request(&self, _: HttpRequest<'_>) -> Result<(u16, String), String> {
         Err("no network here".into())
     }
 }
@@ -70,12 +94,8 @@ pub fn enc_query(pairs: &[(&str, &str)]) -> String {
     out
 }
 
-pub const CALLBACK_PATH: &str = "/api/admin/analytics/instagram/callback";
 /// Where the browser lands after connecting (the admin page's analytics tab).
 const ADMIN_PAGE: &str = "/admin/";
-const IG_TOKEN: &str = "instagram_token";
-const IG_STATE: &str = "instagram_oauth_state";
-const IG_CONNECT_ERROR: &str = "instagram_connect_error";
 const STATE_TTL_MS: i64 = 15 * 60 * 1000;
 const DAY_MS: i64 = 86_400_000;
 /// How far back the dashboard reads.
@@ -112,7 +132,8 @@ fn db<'a>(ctx: &'a Ctx<'_>) -> R<&'a dyn AnalyticsStore> {
 fn can_connect(ctx: &Ctx<'_>, p: Platform) -> bool {
     match p {
         Platform::Instagram => ctx.config.instagram.is_some(),
-        Platform::Tiktok | Platform::Facebook => false,
+        Platform::Tiktok => ctx.config.tiktok.is_some(),
+        Platform::Facebook => ctx.config.facebook.is_some(),
     }
 }
 
@@ -120,27 +141,26 @@ fn can_connect(ctx: &Ctx<'_>, p: Platform) -> bool {
 
 /// `/api/admin/analytics/...` (Access has already been checked).
 pub async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<ApiResponse> {
+    let platform = |key: &str| Platform::from_key(key).ok_or_else(|| error(404, "Not found."));
     match (m, segs) {
         ("GET", []) => Ok(json(200, &admin_view(ctx).await?)),
         ("POST", ["sync"]) => {
             sync_all(ctx).await?;
             Ok(json(200, &admin_view(ctx).await?))
         }
-        ("POST", ["instagram", "connect"]) => connect(ctx).await,
-        ("GET", ["instagram", "callback"]) => Ok(callback(ctx, req).await),
+        ("POST", [p, "connect"]) => connect(ctx, platform(p)?).await,
+        ("GET", [p, "callback"]) => Ok(callback(ctx, req, platform(p)?).await),
         ("DELETE", [p]) => {
-            let p = Platform::from_key(p).ok_or_else(|| error(404, "Not found."))?;
+            let p = platform(p)?;
             let store = db(ctx)?;
             store.delete_analytics_account(p).await.map_err(store_err)?;
-            if p == Platform::Instagram {
-                store
-                    .delete_analytics_setting(IG_TOKEN)
-                    .await
-                    .map_err(store_err)?;
-            }
+            store
+                .delete_analytics_setting(&key(p, "token"))
+                .await
+                .map_err(store_err)?;
             Ok(json(200, &admin_view(ctx).await?))
         }
-        (_, [] | ["sync"] | ["instagram", "connect" | "callback"] | [_]) => {
+        (_, [] | ["sync"] | [_, "connect" | "callback"] | [_]) => {
             Err(error(405, "Method not allowed."))
         }
         _ => Err(error(404, "Not found.")),
@@ -162,27 +182,47 @@ pub async fn public(ctx: &Ctx<'_>) -> R<ApiResponse> {
     Ok(res)
 }
 
-async fn connect(ctx: &Ctx<'_>) -> R<ApiResponse> {
-    let app = ctx.config.instagram.as_ref().ok_or_else(|| {
-        error(
-            409,
-            "Set INSTAGRAM_APP_ID and the INSTAGRAM_APP_SECRET secret first.",
-        )
-    })?;
+/// Settings key for one platform's connection state: "instagram_token", "tiktok_oauth_state"...
+fn key(p: Platform, what: &str) -> String {
+    format!("{}_{what}", p.key())
+}
+
+pub fn callback_path(p: Platform) -> String {
+    format!("/api/admin/analytics/{}/callback", p.key())
+}
+
+fn missing_app(p: Platform) -> &'static str {
+    match p {
+        Platform::Instagram => "Set INSTAGRAM_APP_ID and the INSTAGRAM_APP_SECRET secret first.",
+        Platform::Tiktok => "Set TIKTOK_CLIENT_KEY and the TIKTOK_CLIENT_SECRET secret first.",
+        Platform::Facebook => "Set FACEBOOK_APP_ID and the FACEBOOK_APP_SECRET secret first.",
+    }
+}
+
+async fn connect(ctx: &Ctx<'_>, p: Platform) -> R<ApiResponse> {
+    if !can_connect(ctx, p) {
+        return Err(error(409, missing_app(p)));
+    }
     let store = db(ctx)?;
     let state = crypto::hex(&crypto::random_bytes::<16>().map_err(|e| internal("random", e))?);
     let now = ctx.clock.now_ms();
     store
-        .set_analytics_setting(IG_STATE, &format!("{state}|{now}"), &rfc3339(now))
+        .set_analytics_setting(
+            &key(p, "oauth_state"),
+            &format!("{state}|{now}"),
+            &rfc3339(now),
+        )
         .await
         .map_err(store_err)?;
-    let redirect = format!("{}{CALLBACK_PATH}", ctx.origin);
-    Ok(json(
-        200,
-        &ConnectUrl {
-            url: instagram::authorize_url(app, &redirect, &state),
-        },
-    ))
+    let redirect = format!("{}{}", ctx.origin, callback_path(p));
+    let c = ctx.config;
+    let url = match (p, &c.instagram, &c.tiktok, &c.facebook) {
+        (Platform::Instagram, Some(app), _, _) => instagram::authorize_url(app, &redirect, &state),
+        (Platform::Tiktok, _, Some(app), _) => tiktok::authorize_url(app, &redirect, &state),
+        (Platform::Facebook, _, _, Some(app)) => facebook::authorize_url(app, &redirect, &state),
+        _ => return Err(error(409, missing_app(p))),
+    };
+    Ok(json(200, &ConnectUrl { url }))
 }
 
 fn redirect(to: &str) -> ApiResponse {
@@ -191,46 +231,48 @@ fn redirect(to: &str) -> ApiResponse {
     res
 }
 
-/// Instagram sends the browser back here. Always redirects to the admin page; a problem is
-/// shown there.
-async fn callback(ctx: &Ctx<'_>, req: &ApiRequest) -> ApiResponse {
+/// The platform sends the browser back here. Always redirects to the admin page; a problem is
+/// shown there on the platform's card.
+async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
     let done = format!("{ADMIN_PAGE}?view=analytics");
-    match finish_connect(ctx, req).await {
+    match finish_connect(ctx, req, p).await {
         Ok(()) => {
             if let Some(s) = ctx.analytics {
-                let _ = s.delete_analytics_setting(IG_CONNECT_ERROR).await;
+                let _ = s.delete_analytics_setting(&key(p, "connect_error")).await;
             }
-            redirect(&format!("{done}&connected=instagram"))
+            redirect(&format!("{done}&connected={}", p.key()))
         }
         Err(msg) => {
-            log(&format!("instagram connect: {msg}"));
+            log(&format!("{} connect: {msg}", p.key()));
             if let Some(s) = ctx.analytics {
                 let _ = s
-                    .set_analytics_setting(IG_CONNECT_ERROR, &msg, &ctx.now())
+                    .set_analytics_setting(&key(p, "connect_error"), &msg, &ctx.now())
                     .await;
             }
-            redirect(&format!("{done}&connected=failed"))
+            redirect(&format!("{done}&connected=failed&platform={}", p.key()))
         }
     }
 }
 
-async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest) -> Result<(), String> {
+async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<(), String> {
     let store = ctx
         .analytics
         .ok_or("The analytics database isn't connected.")?;
-    let app = ctx
-        .config
-        .instagram
-        .as_ref()
-        .ok_or("INSTAGRAM_APP_ID or INSTAGRAM_APP_SECRET is missing.")?;
+    if !can_connect(ctx, p) {
+        return Err(missing_app(p).into());
+    }
+    let state_key = key(p, "oauth_state");
     let saved = store
-        .analytics_setting(IG_STATE)
+        .analytics_setting(&state_key)
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let _ = store.delete_analytics_setting(IG_STATE).await;
+    let _ = store.delete_analytics_setting(&state_key).await;
     if req.query_param("error").is_some() {
-        return Err("Instagram access wasn't allowed. Connect again and choose Allow.".into());
+        return Err(format!(
+            "{} access wasn't allowed. Connect again and choose Allow.",
+            p.label()
+        ));
     }
     let (state, at) = saved
         .split_once('|')
@@ -247,23 +289,48 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest) -> Result<(), String> {
     let code = req
         .query_param("code")
         .filter(|c| !c.is_empty())
-        .ok_or("Instagram sent no code.")?;
+        .ok_or_else(|| format!("{} sent no code.", p.label()))?;
     // Instagram appends "#_" to the code in some redirects.
     let code = code.trim_end_matches("#_");
-    let redirect = format!("{}{CALLBACK_PATH}", ctx.origin);
-    let (token, user_id) = instagram::exchange_code(ctx.http, app, &redirect, code, now).await?;
-    save_token(ctx, &token).await?;
-    let profile = instagram::profile(ctx.http, &token.access_token).await?;
-    let id = if profile.user_id.is_empty() {
-        user_id
-    } else {
-        profile.user_id.clone()
+    let redirect = format!("{}{}", ctx.origin, callback_path(p));
+    let c = ctx.config;
+    let (account_id, username) = match (p, &c.instagram, &c.tiktok, &c.facebook) {
+        (Platform::Instagram, Some(app), _, _) => {
+            let (token, user_id) =
+                instagram::exchange_code(ctx.http, app, &redirect, code, now).await?;
+            save_secret(ctx, p, &ig_token_json(&token)).await?;
+            let profile = instagram::profile(ctx.http, &token.access_token).await?;
+            let id = if profile.user_id.is_empty() {
+                user_id
+            } else {
+                profile.user_id
+            };
+            (id, profile.username)
+        }
+        (Platform::Tiktok, _, Some(app), _) => {
+            let token = tiktok::exchange_code(ctx.http, app, &redirect, code, now).await?;
+            save_secret(ctx, p, &tt_token_json(&token)).await?;
+            let profile = tiktok::profile(ctx.http, &token.access_token).await?;
+            (token.open_id, profile.username)
+        }
+        (Platform::Facebook, _, _, Some(app)) => {
+            let token = facebook::exchange_code(ctx.http, app, &redirect, code).await?;
+            save_secret(ctx, p, &fb_token_json(&token)).await?;
+            let page = facebook::page(ctx.http, &token).await?;
+            let name = if page.username.is_empty() {
+                token.name
+            } else {
+                page.username
+            };
+            (token.page_id, name)
+        }
+        _ => return Err(missing_app(p).into()),
     };
     store
         .put_analytics_account(&AccountRow {
-            platform: Platform::Instagram,
-            account_id: id,
-            username: profile.username,
+            platform: p,
+            account_id,
+            username,
             source: "api".into(),
             connected_at: rfc3339(now),
             last_sync_at: None,
@@ -271,13 +338,13 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest) -> Result<(), String> {
         })
         .await
         .map_err(|e| e.to_string())?;
-    sync_platform(ctx, store, Platform::Instagram).await;
+    sync_platform(ctx, store, p).await;
     Ok(())
 }
 
-// ---- tokens ------------------------------------------------------------------------------------
+// ---- tokens: stored encrypted with the personal-data key ---------------------------------------
 
-async fn save_token(ctx: &Ctx<'_>, t: &instagram::Token) -> Result<(), String> {
+async fn save_secret(ctx: &Ctx<'_>, p: Platform, v: &serde_json::Value) -> Result<(), String> {
     let store = ctx
         .analytics
         .ok_or("The analytics database isn't connected.")?;
@@ -286,25 +353,20 @@ async fn save_token(ctx: &Ctx<'_>, t: &instagram::Token) -> Result<(), String> {
         .keyring
         .as_ref()
         .ok_or("PII_ENC_KEY is missing.")?;
-    let plain = serde_json::json!({
-        "t": t.access_token,
-        "exp": t.expires_at,
-        "got": t.obtained_at,
-    })
-    .to_string();
-    let enc = keyring.encrypt(&plain).map_err(|e| e.to_string())?;
+    let enc = keyring.encrypt(&v.to_string()).map_err(|e| e.to_string())?;
     store
-        .set_analytics_setting(IG_TOKEN, &enc, &rfc3339(t.obtained_at))
+        .set_analytics_setting(&key(p, "token"), &enc, &ctx.now())
         .await
         .map_err(|e| e.to_string())
 }
 
-async fn load_token(
+async fn load_secret(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
-) -> Result<Option<instagram::Token>, String> {
+    p: Platform,
+) -> Result<Option<serde_json::Value>, String> {
     let Some(enc) = store
-        .analytics_setting(IG_TOKEN)
+        .analytics_setting(&key(p, "token"))
         .await
         .map_err(|e| e.to_string())?
     else {
@@ -316,12 +378,50 @@ async fn load_token(
         .as_ref()
         .ok_or("PII_ENC_KEY is missing.")?;
     let plain = keyring.decrypt(&enc).map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_str(&plain).map_err(|e| e.to_string())?;
-    Ok(Some(instagram::Token {
+    serde_json::from_str(&plain)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn ig_token_json(t: &instagram::Token) -> serde_json::Value {
+    serde_json::json!({ "t": t.access_token, "exp": t.expires_at, "got": t.obtained_at })
+}
+
+fn ig_token(v: &serde_json::Value) -> instagram::Token {
+    instagram::Token {
         access_token: v["t"].as_str().unwrap_or_default().to_string(),
         expires_at: v["exp"].as_i64().unwrap_or(0),
         obtained_at: v["got"].as_i64().unwrap_or(0),
-    }))
+    }
+}
+
+fn fb_token_json(t: &facebook::PageToken) -> serde_json::Value {
+    serde_json::json!({ "t": t.access_token, "id": t.page_id, "name": t.name })
+}
+
+fn fb_token(v: &serde_json::Value) -> facebook::PageToken {
+    facebook::PageToken {
+        access_token: v["t"].as_str().unwrap_or_default().to_string(),
+        page_id: v["id"].as_str().unwrap_or_default().to_string(),
+        name: v["name"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn tt_token_json(t: &tiktok::Token) -> serde_json::Value {
+    serde_json::json!({
+        "t": t.access_token, "exp": t.expires_at,
+        "r": t.refresh_token, "rexp": t.refresh_expires_at, "id": t.open_id,
+    })
+}
+
+fn tt_token(v: &serde_json::Value) -> tiktok::Token {
+    tiktok::Token {
+        access_token: v["t"].as_str().unwrap_or_default().to_string(),
+        expires_at: v["exp"].as_i64().unwrap_or(0),
+        refresh_token: v["r"].as_str().unwrap_or_default().to_string(),
+        refresh_expires_at: v["rexp"].as_i64().unwrap_or(0),
+        open_id: v["id"].as_str().unwrap_or_default().to_string(),
+    }
 }
 
 // ---- collection --------------------------------------------------------------------------------
@@ -342,9 +442,8 @@ async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
     let now = ctx.clock.now_ms();
     let result = match p {
         Platform::Instagram => sync_instagram(ctx, store, now).await,
-        Platform::Tiktok | Platform::Facebook => {
-            Err(format!("{} collection isn't built yet.", p.label()))
-        }
+        Platform::Tiktok => sync_tiktok(ctx, store, now).await,
+        Platform::Facebook => sync_facebook(ctx, store, now).await,
     };
     let problem = match result {
         Ok(warnings) => warnings.join(" "),
@@ -367,8 +466,9 @@ async fn sync_instagram(
     now: i64,
 ) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
-    let mut token = load_token(ctx, store)
+    let mut token = load_secret(ctx, store, Platform::Instagram)
         .await?
+        .map(|v| ig_token(&v))
         .ok_or("Instagram isn't connected. Connect it on the admin page.")?;
     if token.expires_at <= now {
         return Err("Instagram's sign-in expired. Connect Instagram again.".into());
@@ -376,7 +476,7 @@ async fn sync_instagram(
     if instagram::wants_refresh(&token, now) {
         match instagram::refresh(ctx.http, &token, now).await {
             Ok(t) => {
-                save_token(ctx, &t).await?;
+                save_secret(ctx, Platform::Instagram, &ig_token_json(&t)).await?;
                 token = t;
             }
             Err(e) => warnings.push(format!("Couldn't renew Instagram's sign-in: {e}")),
@@ -522,6 +622,244 @@ async fn sync_instagram(
     Ok(warnings)
 }
 
+/// TikTok gives account totals and per-video lifetime counts; the 28-day figures are the sums over
+/// videos posted in the last 28 days.
+async fn sync_tiktok(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    now: i64,
+) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+    let app = ctx
+        .config
+        .tiktok
+        .as_ref()
+        .ok_or("Set TIKTOK_CLIENT_KEY and the TIKTOK_CLIENT_SECRET secret first.")?;
+    let mut token = load_secret(ctx, store, Platform::Tiktok)
+        .await?
+        .map(|v| tt_token(&v))
+        .ok_or("TikTok isn't connected. Connect it on the admin page.")?;
+    // Access tokens last a day, so the daily collection nearly always renews first.
+    if token.expires_at - now < 3_600_000 {
+        if token.refresh_expires_at <= now {
+            return Err("TikTok's sign-in expired. Connect TikTok again.".into());
+        }
+        token = tiktok::refresh(ctx.http, app, &token, now).await?;
+        save_secret(ctx, Platform::Tiktok, &tt_token_json(&token)).await?;
+    }
+    let t = token.access_token.as_str();
+    let http = ctx.http;
+    let profile = tiktok::profile(http, t).await?;
+    let today = utc_date(now);
+    let stamp = rfc3339(now);
+
+    let mut vals: Vec<(String, f64)> = [
+        (metric::FOLLOWERS, profile.followers),
+        (metric::FOLLOWING, profile.following),
+        (metric::POSTS, profile.videos),
+        (metric::LIKES_TOTAL, profile.likes),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| Some((k.to_string(), v?)))
+    .collect();
+
+    let secs = now / 1000;
+    let history_since = secs - HISTORY_DAYS * 86_400;
+    let period_since = secs - i64::from(PERIOD_DAYS) * 86_400;
+    match tiktok::videos_since(http, t, history_since).await {
+        Ok(videos) => {
+            let recent = videos.iter().filter(|v| v.create_time >= period_since);
+            let (mut views, mut inter) = (0.0, 0.0);
+            for v in recent {
+                views += v.views.unwrap_or(0.0);
+                inter +=
+                    v.likes.unwrap_or(0.0) + v.comments.unwrap_or(0.0) + v.shares.unwrap_or(0.0);
+            }
+            vals.push((metric::VIEWS_28D.into(), views));
+            vals.push((metric::INTERACTIONS_28D.into(), inter));
+            let posts: Vec<PostRow> = videos
+                .into_iter()
+                .map(|v| PostRow {
+                    post_id: v.id,
+                    kind: "video".into(),
+                    posted_at: rfc3339(v.create_time * 1000),
+                    permalink: v.share_url,
+                    caption: v.description,
+                    metrics: [
+                        ("views", v.views),
+                        ("likes", v.likes),
+                        ("comments", v.comments),
+                        ("shares", v.shares),
+                    ]
+                    .into_iter()
+                    .filter_map(|(k, x)| Some((k.to_string(), x?)))
+                    .collect(),
+                })
+                .collect();
+            store
+                .put_posts(Platform::Tiktok, &posts, &stamp)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Err(e) => warnings.push(format!("Videos: {e}")),
+    }
+    store
+        .put_daily(Platform::Tiktok, &today, &vals, "api", &stamp)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !profile.username.is_empty()
+        && let Some(mut acct) = store
+            .analytics_accounts()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|a| a.platform == Platform::Tiktok)
+        && acct.username != profile.username
+    {
+        acct.username = profile.username;
+        store
+            .put_analytics_account(&acct)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(warnings)
+}
+
+/// Facebook Page: followers, 28-day viewers, views and engagements, yesterday's viewers and
+/// views for the charts, and recent posts.
+async fn sync_facebook(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    now: i64,
+) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+    let token = load_secret(ctx, store, Platform::Facebook)
+        .await?
+        .map(|v| fb_token(&v))
+        .ok_or("Facebook isn't connected. Connect it on the admin page.")?;
+    let http = ctx.http;
+    let page = facebook::page(http, &token).await?;
+    let today = utc_date(now);
+    let stamp = rfc3339(now);
+    let mut vals: Vec<(String, f64)> = page
+        .followers
+        .map(|f| (metric::FOLLOWERS.to_string(), f))
+        .into_iter()
+        .collect();
+
+    let until = now / 1000;
+    let day_start = until.div_euclid(86_400) * 86_400;
+    match facebook::page_insights(
+        http,
+        &token,
+        "page_total_media_view_unique,page_media_view,page_post_engagements",
+        "days_28",
+        day_start - 86_400,
+        day_start,
+    )
+    .await
+    {
+        Ok(totals) => vals.extend(totals.into_iter().filter_map(|(k, v)| {
+            let m = match k.as_str() {
+                "page_total_media_view_unique" => metric::REACH_28D,
+                "page_media_view" => metric::VIEWS_28D,
+                "page_post_engagements" => metric::INTERACTIONS_28D,
+                _ => return None,
+            };
+            Some((m.to_string(), v))
+        })),
+        Err(e) => warnings.push(format!("28-day figures: {e}")),
+    }
+    store
+        .put_daily(Platform::Facebook, &today, &vals, "api", &stamp)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let yesterday = utc_date((day_start - 86_400) * 1000);
+    match facebook::page_insights(
+        http,
+        &token,
+        "page_total_media_view_unique,page_media_view",
+        "day",
+        day_start - 86_400,
+        day_start,
+    )
+    .await
+    {
+        Ok(day) => {
+            let day: Vec<(String, f64)> = day
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let m = match k.as_str() {
+                        "page_total_media_view_unique" => metric::REACH_DAY,
+                        "page_media_view" => metric::VIEWS_DAY,
+                        _ => return None,
+                    };
+                    Some((m.to_string(), v))
+                })
+                .collect();
+            store
+                .put_daily(Platform::Facebook, &yesterday, &day, "api", &stamp)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Err(e) => warnings.push(format!("Daily viewers: {e}")),
+    }
+
+    match facebook::recent_posts(http, &token, 25).await {
+        Ok(list) => {
+            let mut posts = Vec::with_capacity(list.len());
+            let mut insight_error = None;
+            for (i, p) in list.into_iter().enumerate() {
+                let mut metrics: Vec<(String, f64)> = Vec::new();
+                if i < facebook::MAX_POST_INSIGHTS && insight_error.is_none() {
+                    match facebook::post_insights(http, &token, &p.id).await {
+                        Ok(v) => metrics = v,
+                        Err(e) => insight_error = Some(e),
+                    }
+                }
+                metrics.extend(p.reactions.map(|v| ("reactions".to_string(), v)));
+                metrics.extend(p.comments.map(|v| ("comments".to_string(), v)));
+                metrics.extend(p.shares.map(|v| ("shares".to_string(), v)));
+                posts.push(PostRow {
+                    post_id: p.id,
+                    kind: "post".into(),
+                    posted_at: p.created_time,
+                    permalink: p.permalink,
+                    caption: p.message,
+                    metrics,
+                });
+            }
+            if let Some(e) = insight_error {
+                warnings.push(format!("Post insights: {e}"));
+            }
+            store
+                .put_posts(Platform::Facebook, &posts, &stamp)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Err(e) => warnings.push(format!("Recent posts: {e}")),
+    }
+
+    if !page.username.is_empty()
+        && let Some(mut acct) = store
+            .analytics_accounts()
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|a| a.platform == Platform::Facebook)
+        && acct.username != page.username
+    {
+        acct.username = page.username;
+        store
+            .put_analytics_account(&acct)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(warnings)
+}
+
 // ---- views -------------------------------------------------------------------------------------
 
 fn stat(key: &str, value: f64, unit: Unit, note: &str) -> Stat {
@@ -573,11 +911,6 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
     let now = ctx.clock.now_ms();
     let from = utc_date(now - HISTORY_DAYS * DAY_MS);
     let accounts = store.analytics_accounts().await.map_err(store_err)?;
-    let connect_error = store
-        .analytics_setting(IG_CONNECT_ERROR)
-        .await
-        .map_err(store_err)?
-        .unwrap_or_default();
     let mut platforms = Vec::new();
     for p in Platform::ALL {
         let acct = accounts.iter().find(|a| a.platform == p);
@@ -625,14 +958,21 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
                 metrics: post
                     .metrics
                     .iter()
-                    .map(|(k, v)| stat(k, *v, Unit::Count, ""))
+                    .map(|(k, v)| Stat {
+                        label: post_metric_label(k).into(),
+                        ..stat(k, *v, Unit::Count, "")
+                    })
                     .collect(),
             })
             .collect();
         let audience = audience_view(store.audience(p).await.map_err(store_err)?);
         let mut last_error = acct.map(|a| a.last_error.clone()).unwrap_or_default();
-        if acct.is_none() && p == Platform::Instagram {
-            last_error = connect_error.clone();
+        if acct.is_none() {
+            last_error = store
+                .analytics_setting(&key(p, "connect_error"))
+                .await
+                .map_err(store_err)?
+                .unwrap_or_default();
         }
         platforms.push(AdminPlatform {
             platform: p,

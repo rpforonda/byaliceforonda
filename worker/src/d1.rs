@@ -2,8 +2,8 @@
 
 use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
 use crate::store::*;
-use orders::analytics::Platform;
 use async_trait::async_trait;
+use orders::analytics::Platform;
 use orders::api::{Author, InquiryStatus, OrderStatus};
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
@@ -821,10 +821,23 @@ impl D1Analytics {
         self.stmt(sql, args)?.run().await.map_err(err)?;
         Ok(())
     }
-    async fn all<T: for<'a> Deserialize<'a>>(&self, sql: &str, args: &[JsValue]) -> StoreResult<Vec<T>> {
-        self.stmt(sql, args)?.all().await.map_err(err)?.results::<T>().map_err(err)
+    async fn all<T: for<'a> Deserialize<'a>>(
+        &self,
+        sql: &str,
+        args: &[JsValue],
+    ) -> StoreResult<Vec<T>> {
+        self.stmt(sql, args)?
+            .all()
+            .await
+            .map_err(err)?
+            .results::<T>()
+            .map_err(err)
     }
-    async fn first<T: for<'a> Deserialize<'a>>(&self, sql: &str, args: &[JsValue]) -> StoreResult<Option<T>> {
+    async fn first<T: for<'a> Deserialize<'a>>(
+        &self,
+        sql: &str,
+        args: &[JsValue],
+    ) -> StoreResult<Option<T>> {
         self.stmt(sql, args)?.first::<T>(None).await.map_err(err)
     }
 }
@@ -878,7 +891,12 @@ impl AnalyticsStore for D1Analytics {
         )
         .await
     }
-    async fn set_analytics_sync(&self, platform: Platform, at: &str, error: &str) -> StoreResult<()> {
+    async fn set_analytics_sync(
+        &self,
+        platform: Platform,
+        at: &str,
+        error: &str,
+    ) -> StoreResult<()> {
         self.run(
             "UPDATE analytics_accounts SET last_sync_at = ?2, last_error = ?3 WHERE platform = ?1",
             &[s(platform.key()), s(at), s(error)],
@@ -980,11 +998,13 @@ impl AnalyticsStore for D1Analytics {
                 posted_at: r.posted_at,
                 permalink: r.permalink,
                 caption: r.caption,
-                metrics: serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&r.metrics_json)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|(k, v)| Some((k, v.as_f64()?)))
-                    .collect(),
+                metrics: serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+                    &r.metrics_json,
+                )
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(k, v)| Some((k, v.as_f64()?)))
+                .collect(),
             })
             .collect())
     }
@@ -1022,7 +1042,10 @@ impl AnalyticsStore for D1Analytics {
                 &[s(platform.key())],
             )
             .await?;
-        Ok(rows.into_iter().map(|r| (r.breakdown, r.bucket, r.value)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.breakdown, r.bucket, r.value))
+            .collect())
     }
     async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>> {
         #[derive(Deserialize)]
@@ -1030,7 +1053,10 @@ impl AnalyticsStore for D1Analytics {
             value: String,
         }
         let row: Option<Value> = self
-            .first("SELECT value FROM analytics_settings WHERE key = ?1", &[s(key)])
+            .first(
+                "SELECT value FROM analytics_settings WHERE key = ?1",
+                &[s(key)],
+            )
             .await?;
         Ok(row.map(|r| r.value))
     }
@@ -1043,6 +1069,7 @@ impl AnalyticsStore for D1Analytics {
         .await
     }
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
-        self.run("DELETE FROM analytics_settings WHERE key = ?1", &[s(key)]).await
+        self.run("DELETE FROM analytics_settings WHERE key = ?1", &[s(key)])
+            .await
     }
 }

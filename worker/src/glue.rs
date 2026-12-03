@@ -10,12 +10,14 @@
 //! separated by commas), SELLER_IBAN, and optionally SELLER_PHONE, SELLER_EMAIL, SELLER_BIC,
 //! SELLER_TAX_NOTE.
 //! Analytics: binding ANALYTICS_DB (its own D1 database), var INSTAGRAM_APP_ID, secret
-//! INSTAGRAM_APP_SECRET.
+//! INSTAGRAM_APP_SECRET, var TIKTOK_CLIENT_KEY, secret TIKTOK_CLIENT_SECRET, vars FACEBOOK_APP_ID,
+//! FACEBOOK_CONFIG_ID (optional), FACEBOOK_PAGE_ID (optional), secret FACEBOOK_APP_SECRET.
 
 use crate::access::{JwksCache, JwksSource};
-use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
 use crate::analytics::HttpClient;
 use crate::analytics::store::AnalyticsStore;
+use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
+use crate::crypto::{Keyring, decode_key};
 use crate::d1::{D1Analytics, D1Store};
 use crate::handlers::{self, Config, Ctx};
 use crate::http::{ApiRequest, ApiResponse};
@@ -23,7 +25,6 @@ use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
 use crate::time::Clock;
 use crate::turnstile::{self, Turnstile};
 use async_trait::async_trait;
-use crate::crypto::{Keyring, decode_key};
 use std::rc::Rc;
 use worker::email::{EmailMessage, SendEmail};
 use worker::wasm_bindgen::JsValue;
@@ -146,9 +147,30 @@ fn config(env: &Env) -> Config {
             env_str(env, "INSTAGRAM_APP_ID"),
             env_str(env, "INSTAGRAM_APP_SECRET"),
         ) {
-            (Some(app_id), Some(app_secret)) => Some(crate::analytics::instagram::App {
+            (Some(app_id), Some(app_secret)) => {
+                Some(crate::analytics::instagram::App { app_id, app_secret })
+            }
+            _ => None,
+        },
+        tiktok: match (
+            env_str(env, "TIKTOK_CLIENT_KEY"),
+            env_str(env, "TIKTOK_CLIENT_SECRET"),
+        ) {
+            (Some(client_key), Some(client_secret)) => Some(crate::analytics::tiktok::App {
+                client_key,
+                client_secret,
+            }),
+            _ => None,
+        },
+        facebook: match (
+            env_str(env, "FACEBOOK_APP_ID"),
+            env_str(env, "FACEBOOK_APP_SECRET"),
+        ) {
+            (Some(app_id), Some(app_secret)) => Some(crate::analytics::facebook::App {
                 app_id,
                 app_secret,
+                config_id: env_str(env, "FACEBOOK_CONFIG_ID"),
+                page_id: env_str(env, "FACEBOOK_PAGE_ID"),
             }),
             _ => None,
         },
@@ -165,24 +187,35 @@ struct FetchHttp;
 
 #[async_trait(?Send)]
 impl HttpClient for FetchHttp {
-    async fn send(
+    async fn request(
         &self,
-        method: &str,
-        url: &str,
-        form: Option<&[(&str, &str)]>,
+        r: crate::analytics::HttpRequest<'_>,
     ) -> std::result::Result<(u16, String), String> {
+        use crate::analytics::Body;
         let result = async {
             let mut init = RequestInit::new();
-            if let Some(form) = form {
-                let headers = Headers::new();
-                headers.set("content-type", "application/x-www-form-urlencoded")?;
-                init.with_method(Method::Post)
-                    .with_headers(headers)
-                    .with_body(Some(JsValue::from_str(&crate::analytics::enc_query(form))));
-            } else {
-                init.with_method(if method == "POST" { Method::Post } else { Method::Get });
+            let headers = Headers::new();
+            if let Some(t) = r.bearer {
+                headers.set("authorization", &format!("Bearer {t}"))?;
             }
-            let req = Request::new_with_init(url, &init)?;
+            init.with_method(if r.method == "POST" {
+                Method::Post
+            } else {
+                Method::Get
+            });
+            match &r.body {
+                Body::None => {}
+                Body::Form(form) => {
+                    headers.set("content-type", "application/x-www-form-urlencoded")?;
+                    init.with_body(Some(JsValue::from_str(&crate::analytics::enc_query(form))));
+                }
+                Body::Json(json) => {
+                    headers.set("content-type", "application/json; charset=UTF-8")?;
+                    init.with_body(Some(JsValue::from_str(json)));
+                }
+            }
+            init.with_headers(headers);
+            let req = Request::new_with_init(r.url, &init)?;
             let mut resp = Fetch::Request(req).send().await?;
             let status = resp.status_code();
             Ok::<_, worker::Error>((status, resp.text().await?))

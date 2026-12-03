@@ -2,13 +2,13 @@
 
 use crate::access::{self, JwksCache, JwksSource};
 use crate::confirm::{Confirmation, Mailer};
+use crate::crypto::{self, Keyring};
 use crate::http::{ApiRequest, ApiResponse};
 use crate::notify::{FeedbackKind, Notice, Notifier};
 use crate::store::*;
 use crate::time::{Clock, rfc3339, utc_date};
 use crate::turnstile::Turnstile;
 use orders::api::*;
-use crate::crypto::{self, Keyring};
 use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -63,6 +63,8 @@ pub struct Config {
     /// The Meta app for Instagram analytics; `None` without INSTAGRAM_APP_ID and the
     /// INSTAGRAM_APP_SECRET secret (the dashboard then can't connect Instagram).
     pub instagram: Option<crate::analytics::instagram::App>,
+    pub tiktok: Option<crate::analytics::tiktok::App>,
+    pub facebook: Option<crate::analytics::facebook::App>,
 }
 
 pub struct Ctx<'a> {

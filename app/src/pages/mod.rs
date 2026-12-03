@@ -1,5 +1,6 @@
 pub mod about;
 pub mod admin;
+pub mod admin_analytics;
 pub mod admin_inquiries;
 pub mod book;
 pub mod collaborate;

@@ -98,11 +98,21 @@ pub fn metric_label(name: &str) -> &str {
         metric::FOLLOWER_CHANGE_DAY => "Follower change per day",
         "engagement_rate" => "Engagement rate, 28 days",
         "likes" => "Likes",
+        "reactions" => "Reactions",
         "comments" => "Comments",
         "shares" => "Shares",
         "saved" => "Saves",
         "total_interactions" => "Interactions",
         _ => name,
+    }
+}
+
+/// A single post's figure: its lifetime count, so no period in the label.
+pub fn post_metric_label(name: &str) -> &str {
+    match name {
+        "reach" => "Reach",
+        "views" => "Views",
+        other => metric_label(other),
     }
 }
 
