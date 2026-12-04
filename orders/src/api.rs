@@ -496,6 +496,62 @@ impl PriceList {
     }
 }
 
+/// One work photo in the Hoksi Haus gallery, as `/api/gallery` lists it. `src` is either a
+/// photo that ships with the site (`/assets/hoksi/gallery/...`) or one uploaded on the admin
+/// page (`/api/gallery/{id}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GalleryPhoto {
+    pub src: String,
+    /// Not shown; labels the photo's button and full-size view for screen readers.
+    pub title: String,
+    /// What the photo shows, for screen readers.
+    pub alt: String,
+    /// Pixel size (its shape sets the photo's width in the carousel).
+    pub width: u32,
+    pub height: u32,
+}
+
+pub const MAX_GALLERY_PHOTOS: usize = 40;
+pub const MAX_GALLERY_TITLE_CHARS: usize = 80;
+pub const MAX_GALLERY_ALT_CHARS: usize = 600;
+
+impl GalleryPhoto {
+    /// What's wrong with the photo's text and size (not its `src`, which the Worker checks).
+    pub fn problems(&self, n: usize) -> Vec<String> {
+        let mut e = Vec::new();
+        let title = self.title.trim();
+        if title.is_empty() || title.chars().count() > MAX_GALLERY_TITLE_CHARS {
+            e.push(format!(
+                "Photo {n}: give it a title of up to {MAX_GALLERY_TITLE_CHARS} characters."
+            ));
+        }
+        let alt = self.alt.trim();
+        if alt.is_empty() || alt.chars().count() > MAX_GALLERY_ALT_CHARS {
+            e.push(format!(
+                "Photo {n}: describe it in up to {MAX_GALLERY_ALT_CHARS} characters, for people who can't see it."
+            ));
+        }
+        if !(1..=8000).contains(&self.width) || !(1..=8000).contains(&self.height) {
+            e.push(format!("Photo {n}: its size looks wrong."));
+        }
+        e
+    }
+}
+
+/// A new gallery photo's image, from the admin page (shrunk to a JPEG in the browser).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GalleryUpload {
+    pub content_type: String,
+    /// Base64.
+    pub data: String,
+}
+
+/// Where an uploaded gallery image is served.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GalleryImageCreated {
+    pub src: String,
+}
+
 /// "€15", or "€12.50" with cents (the site's English price style).
 pub fn price_label(cents: i64) -> String {
     let sign = if cents < 0 { "-" } else { "" };

@@ -13,6 +13,11 @@ wasm-bindgen = "=0.2.130"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# No unsafe Rust in this repo's own code (dependencies may use it). If a case ever truly needs
+# it, allow it on that one item with a comment on why it's sound.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [profile.release]
 opt-level = "s"
 lto = true

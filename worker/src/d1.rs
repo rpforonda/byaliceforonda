@@ -432,6 +432,70 @@ impl Store for D1Store {
             .await?;
         Ok(row.map(|r| r.value))
     }
+    async fn insert_gallery_image(
+        &self,
+        created_at: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> StoreResult<i64> {
+        let bytes = js_sys::Uint8Array::from(data);
+        self.insert_returning_id(
+            "INSERT INTO gallery_images (created_at, content_type, size, data) \
+             VALUES (?1, ?2, ?3, ?4) RETURNING id",
+            &[
+                s(created_at),
+                s(content_type),
+                n(data.len() as i64),
+                bytes.buffer().into(),
+            ],
+        )
+        .await
+    }
+    async fn gallery_image(&self, id: i64) -> StoreResult<Option<(String, Vec<u8>)>> {
+        #[derive(Deserialize)]
+        struct Meta {
+            content_type: String,
+        }
+        let Some(meta) = self
+            .first::<Meta>(
+                "SELECT content_type FROM gallery_images WHERE id = ?1",
+                &[n(id)],
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        // The BLOB as one JS value, as in proof_data.
+        let stmt = self.stmt("SELECT data FROM gallery_images WHERE id = ?1", &[n(id)])?;
+        let promise = stmt
+            .inner()
+            .first(Some("data"))
+            .map_err(|e| StoreError::Other(format!("{e:?}")))?;
+        let v = JsFuture::from(promise)
+            .await
+            .map_err(|e| StoreError::Other(format!("{e:?}")))?;
+        if v.is_null() || v.is_undefined() {
+            return Ok(None);
+        }
+        Ok(Some((
+            meta.content_type,
+            js_sys::Uint8Array::new(&v).to_vec(),
+        )))
+    }
+    async fn gallery_image_ids(&self) -> StoreResult<Vec<i64>> {
+        #[derive(Deserialize)]
+        struct Id {
+            id: i64,
+        }
+        let rows: Vec<Id> = self
+            .all("SELECT id FROM gallery_images ORDER BY id", &[])
+            .await?;
+        Ok(rows.into_iter().map(|r| r.id).collect())
+    }
+    async fn delete_gallery_image(&self, id: i64) -> StoreResult<()> {
+        self.run("DELETE FROM gallery_images WHERE id = ?1", &[n(id)])
+            .await
+    }
     async fn set_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()> {
         self.run(
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3) \

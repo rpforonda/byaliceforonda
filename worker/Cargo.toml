@@ -8,6 +8,9 @@ description = "Cloudflare Worker: serves the built site and the /api order endpo
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 orders = { path = "../orders" }
 # Personal data encryption and keyed hashes (crypto.rs)

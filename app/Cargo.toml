@@ -12,6 +12,9 @@ crate-type = ["cdylib", "rlib"]
 name = "prerender"
 required-features = ["ssr"]
 
+[lints]
+workspace = true
+
 [dependencies]
 leptos = "0.8"
 leptos_router = "0.8"

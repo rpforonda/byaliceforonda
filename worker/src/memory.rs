@@ -20,6 +20,8 @@ pub struct MemoryState {
     pub rate_limits: HashMap<(String, i64), u32>,
     pub blocked_days: Vec<String>,
     pub settings: HashMap<String, String>,
+    /// id → (content type, bytes)
+    pub gallery: BTreeMap<i64, (String, Vec<u8>)>,
     pub analytics: AnalyticsMemory,
     next_id: i64,
 }
@@ -200,6 +202,29 @@ impl Store for MemoryStore {
     }
     async fn setting(&self, key: &str) -> StoreResult<Option<String>> {
         Ok(self.state.borrow().settings.get(key).cloned())
+    }
+    async fn insert_gallery_image(
+        &self,
+        _created_at: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> StoreResult<i64> {
+        let id = self.next_id();
+        self.state
+            .borrow_mut()
+            .gallery
+            .insert(id, (content_type.into(), data.to_vec()));
+        Ok(id)
+    }
+    async fn gallery_image(&self, id: i64) -> StoreResult<Option<(String, Vec<u8>)>> {
+        Ok(self.state.borrow().gallery.get(&id).cloned())
+    }
+    async fn gallery_image_ids(&self) -> StoreResult<Vec<i64>> {
+        Ok(self.state.borrow().gallery.keys().copied().collect())
+    }
+    async fn delete_gallery_image(&self, id: i64) -> StoreResult<()> {
+        self.state.borrow_mut().gallery.remove(&id);
+        Ok(())
     }
     async fn set_setting(&self, key: &str, value: &str, _now: &str) -> StoreResult<()> {
         self.state

@@ -216,6 +216,17 @@ pub trait Store {
     async fn unblock_day(&self, day: &str) -> StoreResult<()>;
     /// A studio setting saved on the admin page, if any.
     async fn setting(&self, key: &str) -> StoreResult<Option<String>>;
+    /// Stores an uploaded gallery image and returns its id.
+    async fn insert_gallery_image(
+        &self,
+        created_at: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> StoreResult<i64>;
+    /// A gallery image's content type and bytes.
+    async fn gallery_image(&self, id: i64) -> StoreResult<Option<(String, Vec<u8>)>>;
+    async fn gallery_image_ids(&self) -> StoreResult<Vec<i64>>;
+    async fn delete_gallery_image(&self, id: i64) -> StoreResult<()>;
     async fn set_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()>;
 
     async fn insert_token(
