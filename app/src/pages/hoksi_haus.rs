@@ -3,10 +3,11 @@
 
 use crate::components::mail_link::MailLink;
 use crate::components::order_form::OrderForm;
-use crate::hoksi::{ADD_ONS, GALLERY, TURNAROUND_DAYS};
+use crate::hoksi::{ADD_ONS, TURNAROUND_DAYS, photo_id, photo_ratio, use_gallery};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::MAX_3D_PRINT_COLORS;
+use orders::api::GalleryPhoto;
 use orders::api::price_label;
 use orders::form::{BannerSize, PrintTier};
 
@@ -22,6 +23,7 @@ pub fn meta() -> PageMeta {
 pub fn Page() -> impl IntoView {
     use_title(&meta());
     let prices = crate::prices::use_prices();
+    let gallery = use_gallery();
 
     view! {
         <section class="text-[#3c1f08]">
@@ -54,15 +56,18 @@ pub fn Page() -> impl IntoView {
                 >
                     "recent work"
                 </h2>
-                {if GALLERY.is_empty() {
-                    view! {
-                        <p class="hoksi-card mx-auto mt-6 max-w-md px-6 py-8 text-center">
-                            "Photos of recent work are coming soon."
-                        </p>
+                {move || {
+                    let photos = gallery.get();
+                    if photos.is_empty() {
+                        view! {
+                            <p class="hoksi-card mx-auto mt-6 max-w-md px-6 py-8 text-center">
+                                "Photos of recent work are coming soon."
+                            </p>
+                        }
+                            .into_any()
+                    } else {
+                        view! { <Carousel photos /> }.into_any()
                     }
-                        .into_any()
-                } else {
-                    view! { <Carousel /> }.into_any()
                 }}
             </div>
         </section>
@@ -313,6 +318,8 @@ struct Drift {
 #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
 struct Strip {
     track: NodeRef<leptos::html::Ul>,
+    /// Photos in one set (the strip holds several sets for the endless loop).
+    count: usize,
     playing: RwSignal<bool>,
     drift: StoredValue<Drift>,
 }
@@ -350,7 +357,10 @@ impl Strip {
             return;
         };
         let slides = track.children();
-        let (Some(first), Some(next)) = (slides.item(0), slides.item(GALLERY.len() as u32)) else {
+        let (Some(first), Some(next)) = (
+            slides.item(0),
+            slides.item(u32::try_from(self.count).unwrap_or(u32::MAX)),
+        ) else {
             return;
         };
         let (old_width, position) = self.drift.with_value(|d| (d.set_width, d.position));
@@ -535,9 +545,11 @@ impl Strip {
 }
 
 #[component]
-fn Carousel() -> impl IntoView {
+fn Carousel(photos: Vec<GalleryPhoto>) -> impl IntoView {
+    let count = photos.len();
     let strip = Strip {
         track: NodeRef::new(),
+        count,
         playing: RwSignal::new(true),
         drift: StoredValue::new(Drift::default()),
     };
@@ -555,15 +567,17 @@ fn Carousel() -> impl IntoView {
         true
     });
 
-    let count = GALLERY.len();
     let slides = SETS
         .iter()
         .flat_map(|&set| {
-            GALLERY.iter().enumerate().map(move |(i, banner)| {
+            photos.iter().enumerate().map(move |(i, banner)| {
                 let real = set == 1;
-                let id = banner.id();
+                let id = photo_id(banner);
                 let (popover_id, close_target) = (id.clone(), id.clone());
-                let ratio = format!("--ratio: {}", banner.ratio());
+                let ratio = format!("--ratio: {}", photo_ratio(banner));
+                let (title, src, alt) =
+                    (banner.title.clone(), banner.src.clone(), banner.alt.clone());
+                let (width, height) = (banner.width.to_string(), banner.height.to_string());
                 view! {
                     <li
                         class="carousel-slide"
@@ -576,13 +590,13 @@ fn Carousel() -> impl IntoView {
                             popovertarget=id
                             tabindex=(!real).then_some("-1")
                             class="banner-thumb hoksi-card block cursor-zoom-in overflow-hidden"
-                            aria-label=format!("View {} full size", banner.title)
+                            aria-label=format!("View {title} full size")
                         >
                             <img
-                                src=banner.src()
-                                alt=banner.alt
-                                width=banner.width.to_string()
-                                height=banner.height.to_string()
+                                src=src.clone()
+                                alt=alt.clone()
+                                width=width.clone()
+                                height=height.clone()
                                 class="carousel-image"
                                 style=ratio.clone()
                                 loading="lazy"
@@ -601,14 +615,14 @@ fn Carousel() -> impl IntoView {
                                         popover=""
                                         class="lightbox"
                                         role="dialog"
-                                        aria-label=banner.title
+                                        aria-label=title
                                         on:toggle=move |e| strip.photo_toggled(&e)
                                     >
                                         <img
-                                            src=banner.src()
-                                            alt=banner.alt
-                                            width=banner.width.to_string()
-                                            height=banner.height.to_string()
+                                            src=src
+                                            alt=alt
+                                            width=width
+                                            height=height
                                             class="lightbox-image"
                                             style=ratio
                                             loading="lazy"

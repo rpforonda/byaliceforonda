@@ -3,7 +3,7 @@
 //! `styles/pages/creator.css`. The book's characters and the Crosby's Crew newsletter popup that
 //! used to be here are on /book now.
 use crate::components::buy_buttons::BuyButtons;
-use crate::hoksi::GALLERY;
+use crate::hoksi::use_gallery;
 use crate::seo::{PageMeta, SITE_NAME, SITE_URL, author, book, use_title};
 use leptos::prelude::*;
 use serde_json::json;
@@ -128,6 +128,7 @@ fn book_section() -> AnyView {
 
 /// Hoksi Haus: custom art and 3D prints to order.
 fn hoksi_section() -> AnyView {
+    let gallery = use_gallery();
     view! {
         <section aria-labelledby="home-hoksi-heading" class="relative w-full bg-[#fff6e3] text-[#3c1f08]">
             <div class="page-shell py-12 text-center md:py-16">
@@ -145,14 +146,15 @@ fn hoksi_section() -> AnyView {
                     "Custom hand-painted banners, painted balls and 3D prints, made to order."
                 </p>
                 <ul class="mx-auto mt-8 grid max-w-4xl grid-cols-3 gap-3 md:gap-5" aria-label="Recent Hoksi Haus work">
-                    {GALLERY
-                        .iter()
+                    {move || gallery
+                        .get()
+                        .into_iter()
                         .take(3)
                         .map(|photo| {
                             view! {
                                 <li>
                                     <img
-                                        src=photo.src()
+                                        src=photo.src
                                         width=photo.width
                                         height=photo.height
                                         alt=photo.alt

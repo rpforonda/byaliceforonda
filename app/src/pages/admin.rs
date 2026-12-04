@@ -237,6 +237,7 @@ fn OrderList(ctx: Ctx) -> impl IntoView {
     view! {
         <AdminCalendar ctx=ctx />
         <AdminPrices ctx=ctx />
+        <AdminGallery ctx=ctx />
         <div class="mt-6 flex flex-wrap items-end justify-between gap-3">
             <div>
                 <label for="status-filter" class="block text-sm font-bold">"Show"</label>
@@ -1087,6 +1088,242 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
     }
 }
 
+/// One photo on the gallery form. Its title and description have their own signals, so typing
+/// doesn't redraw the list.
+#[derive(Clone)]
+struct GalleryRow {
+    key: u64,
+    src: String,
+    width: u32,
+    height: u32,
+    title: RwSignal<String>,
+    alt: RwSignal<String>,
+}
+
+/// The Hoksi Haus gallery: upload, describe, reorder and remove photos.
+#[component]
+fn AdminGallery(ctx: Ctx) -> impl IntoView {
+    use orders::api::GalleryPhoto;
+
+    let rows = RwSignal::new(Vec::<GalleryRow>::new());
+    let next_key = StoredValue::new(0u64);
+    let loaded = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let message = RwSignal::new(String::new());
+
+    let row_of = move |p: GalleryPhoto| {
+        let key = next_key.get_value();
+        next_key.set_value(key + 1);
+        GalleryRow {
+            key,
+            src: p.src,
+            width: p.width,
+            height: p.height,
+            title: RwSignal::new(p.title),
+            alt: RwSignal::new(p.alt),
+        }
+    };
+    let fill = move |list: Vec<GalleryPhoto>| rows.set(list.into_iter().map(row_of).collect());
+
+    let open = move |_| {
+        if loaded.get_untracked() {
+            return;
+        }
+        loaded.set(true);
+        #[cfg(feature = "hydrate")]
+        net::load_gallery(ctx, fill, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (fill, ctx);
+    };
+
+    let shift = move |key: u64, by: isize| {
+        rows.update(|r| {
+            let Some(i) = r.iter().position(|x| x.key == key) else {
+                return;
+            };
+            let Some(j) = i.checked_add_signed(by).filter(|&j| j < r.len()) else {
+                return;
+            };
+            r.swap(i, j);
+        });
+    };
+    let remove = move |key: u64| rows.update(|r| r.retain(|x| x.key != key));
+
+    let add_files = move |ev: leptos::ev::Event| {
+        #[cfg(feature = "hydrate")]
+        {
+            use wasm_bindgen::JsCast;
+            let Some(input) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            else {
+                return;
+            };
+            let files: Vec<web_sys::File> = input
+                .files()
+                .map(|list| (0..list.length()).filter_map(|i| list.get(i)).collect())
+                .unwrap_or_default();
+            input.set_value("");
+            if files.is_empty() || busy.get_untracked() {
+                return;
+            }
+            use orders::api::MAX_GALLERY_PHOTOS;
+            let room = MAX_GALLERY_PHOTOS.saturating_sub(rows.with_untracked(Vec::len));
+            if files.len() > room {
+                message.set(format!(
+                    "The gallery holds at most {MAX_GALLERY_PHOTOS} photos. Remove some first."
+                ));
+                return;
+            }
+            net::upload_gallery_photos(
+                ctx,
+                files,
+                move |p| rows.update(|r| r.push(row_of(p))),
+                busy,
+                message,
+            );
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = ev;
+    };
+
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let list: Vec<GalleryPhoto> = rows.with_untracked(|r| {
+            r.iter()
+                .map(|x| GalleryPhoto {
+                    src: x.src.clone(),
+                    title: x.title.get_untracked().trim().to_string(),
+                    alt: x.alt.get_untracked().trim().to_string(),
+                    width: x.width,
+                    height: x.height,
+                })
+                .collect()
+        });
+        let problems: Vec<String> = list
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| p.problems(i + 1))
+            .collect();
+        if !problems.is_empty() {
+            message.set(problems.join(" "));
+            return;
+        }
+        #[cfg(feature = "hydrate")]
+        net::save_gallery(ctx, list, fill, busy, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = list;
+    };
+
+    view! {
+        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=open>
+            <summary class="cursor-pointer text-lg font-black lowercase">"gallery photos"</summary>
+            <form class="mt-2" on:submit=save>
+                <p class="text-xs">
+                    "The \"recent work\" photos on the Hoksi Haus page, in this order, and the first three on the home page. Uploads are resized and saved as JPEG in this browser, which also drops the photo's location data. Nothing changes on the site until you save; photos you remove are deleted then."
+                </p>
+                <ol class="mt-3 grid gap-3">
+                    <For each=move || rows.get() key=|r| r.key let:row>
+                        {
+                            let key = row.key;
+                            let n = move || {
+                                rows.with(|r| r.iter().position(|x| x.key == key).map_or(0, |i| i + 1))
+                            };
+                            let title_id = format!("gallery-title-{key}");
+                            let alt_id = format!("gallery-alt-{key}");
+                            view! {
+                                <li class="flex flex-wrap items-start gap-3 rounded-xl border-2 border-[#3c1f08]/20 p-2">
+                                    <img
+                                        src=row.src.clone()
+                                        alt=""
+                                        width=row.width.to_string()
+                                        height=row.height.to_string()
+                                        class="h-20 w-auto max-w-32 rounded-lg object-contain"
+                                        loading="lazy"
+                                    />
+                                    <div class="min-w-48 flex-1">
+                                        <label for=title_id.clone() class="block text-sm font-bold">
+                                            {move || format!("Photo {} title", n())}
+                                        </label>
+                                        <input
+                                            id=title_id
+                                            type="text"
+                                            maxlength="80"
+                                            class="order-input mt-1"
+                                            prop:value=move || row.title.get()
+                                            on:input=move |ev| row.title.set(event_target_value(&ev))
+                                        />
+                                        <label for=alt_id.clone() class="mt-2 block text-sm font-bold">
+                                            "What it shows (for screen readers)"
+                                        </label>
+                                        <textarea
+                                            id=alt_id
+                                            rows="2"
+                                            maxlength="600"
+                                            class="order-input mt-1"
+                                            prop:value=move || row.alt.get()
+                                            on:input=move |ev| row.alt.set(event_target_value(&ev))
+                                        ></textarea>
+                                    </div>
+                                    <div class="flex flex-col gap-1">
+                                        <button
+                                            type="button"
+                                            class="order-button-outline compact"
+                                            aria-label=move || format!("Move photo {} up", n())
+                                            on:click=move |_| shift(key, -1)
+                                        >
+                                            "↑"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="order-button-outline compact"
+                                            aria-label=move || format!("Move photo {} down", n())
+                                            on:click=move |_| shift(key, 1)
+                                        >
+                                            "↓"
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="order-button-outline compact"
+                                            aria-label=move || format!("Remove photo {}", n())
+                                            on:click=move |_| remove(key)
+                                        >
+                                            "remove"
+                                        </button>
+                                    </div>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ol>
+                <div class="mt-3 flex flex-wrap items-center gap-3">
+                    <label class="order-button-outline compact cursor-pointer">
+                        "add photos"
+                        <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            class="sr-only"
+                            prop:disabled=move || busy.get() || !loaded.get()
+                            on:change=add_files
+                        />
+                    </label>
+                    <button
+                        type="submit"
+                        class="hoksi-button compact"
+                        prop:disabled=move || busy.get() || !loaded.get()
+                    >
+                        "save gallery"
+                    </button>
+                    <p class="text-sm font-semibold" role="status" aria-live="polite">
+                        {move || message.get()}
+                    </p>
+                </div>
+            </form>
+        </details>
+    }
+}
+
 /// A month of orders by needed-by date, with days blocked by hand.
 #[component]
 fn AdminCalendar(ctx: Ctx) -> impl IntoView {
@@ -1882,6 +2119,111 @@ pub(crate) mod net {
                     message.try_set(handle(ctx, f).unwrap_or_default());
                 }
             }
+        });
+    }
+
+    /// The saved gallery, or the built-in photos if none has been saved.
+    pub(super) fn load_gallery(
+        ctx: Ctx,
+        fill: impl Fn(Vec<orders::api::GalleryPhoto>) + 'static,
+        message: RwSignal<String>,
+    ) {
+        message.set("Loading…".into());
+        spawn_local(async move {
+            match run::<Option<Vec<orders::api::GalleryPhoto>>>(get("/api/gallery")).await {
+                Ok(list) => {
+                    fill(list.unwrap_or_else(crate::hoksi::default_gallery));
+                    message.try_set(String::new());
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                }
+            }
+        });
+    }
+
+    /// Shrinks and uploads each photo in turn; each is added to the form (unsaved) once stored.
+    pub(super) fn upload_gallery_photos(
+        ctx: Ctx,
+        files: Vec<web_sys::File>,
+        add: impl Fn(orders::api::GalleryPhoto) + 'static,
+        busy: RwSignal<bool>,
+        message: RwSignal<String>,
+    ) {
+        use base64::Engine as _;
+        busy.set(true);
+        spawn_local(async move {
+            let total = files.len();
+            let mut added = 0;
+            for (i, file) in files.into_iter().enumerate() {
+                message.try_set(format!("Uploading photo {} of {total}…", i + 1));
+                let name = file.name();
+                let shrunk = match super::shrink::to_jpeg(file).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        message.try_set(format!("{name}: {e}"));
+                        break;
+                    }
+                };
+                let request =
+                    Request::post("/api/admin/gallery/images").json(&orders::api::GalleryUpload {
+                        content_type: "image/jpeg".into(),
+                        data: base64::engine::general_purpose::STANDARD.encode(&shrunk.bytes),
+                    });
+                match run::<orders::api::GalleryImageCreated>(request).await {
+                    Ok(created) => {
+                        added += 1;
+                        add(orders::api::GalleryPhoto {
+                            src: created.src,
+                            title: String::new(),
+                            alt: String::new(),
+                            width: shrunk.width,
+                            height: shrunk.height,
+                        });
+                    }
+                    Err(f) => {
+                        message.try_set(format!("{name}: {}", handle(ctx, f).unwrap_or_default()));
+                        break;
+                    }
+                }
+            }
+            if added == total {
+                message.try_set(format!(
+                    "Added {added}. Give each a title and description, then save the gallery."
+                ));
+            }
+            busy.try_set(false);
+        });
+    }
+
+    pub(super) fn save_gallery(
+        ctx: Ctx,
+        list: Vec<orders::api::GalleryPhoto>,
+        fill: impl Fn(Vec<orders::api::GalleryPhoto>) + 'static,
+        busy: RwSignal<bool>,
+        message: RwSignal<String>,
+    ) {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        message.set("Saving…".into());
+        spawn_local(async move {
+            match run::<Vec<orders::api::GalleryPhoto>>(
+                Request::put("/api/admin/gallery").json(&list),
+            )
+            .await
+            {
+                Ok(saved) => {
+                    fill(saved);
+                    message.try_set("Gallery saved. The site shows it now.".into());
+                    ctx.notice.set("Gallery saved.".into());
+                }
+                Err(f) => {
+                    message.try_set(handle(ctx, f).unwrap_or_default());
+                }
+            }
+            busy.try_set(false);
         });
     }
 

@@ -2,8 +2,9 @@
 //! and `src/lib/hoksi/gallery.js`. Banner sizes are [`orders::form::BannerSize`]; prices come
 //! from the price list set on the admin page ([`crate::prices`]).
 
+use leptos::prelude::*;
 pub use orders::TURNAROUND_DAYS;
-use orders::api::{PriceList, price_label};
+use orders::api::{GalleryPhoto, PriceList, price_label};
 
 /// Kept in two parts and joined only in the browser (`MailLink`), so the whole address never
 /// appears in the prerendered HTML for bots to harvest.
@@ -27,78 +28,127 @@ pub const ADD_ONS: [AddOn; 2] = [
     },
 ];
 
-/// One work photo for the carousel, in `public/assets/hoksi/gallery/`.
-pub struct Photo {
-    pub file: &'static str,
+/// One built-in work photo, in `public/assets/hoksi/gallery/`.
+struct Photo {
+    file: &'static str,
     /// Not shown; labels the photo's button and full-size view for screen readers.
-    pub title: &'static str,
-    pub alt: &'static str,
+    title: &'static str,
+    alt: &'static str,
     /// The file's pixel size (its shape sets the photo's width in the carousel).
-    pub width: u32,
-    pub height: u32,
+    width: u32,
+    height: u32,
 }
 
 impl Photo {
-    pub fn src(&self) -> String {
-        format!("/assets/hoksi/gallery/{}", self.file)
+    fn to_gallery_photo(&self) -> GalleryPhoto {
+        GalleryPhoto {
+            src: format!("/assets/hoksi/gallery/{}", self.file),
+            title: self.title.to_string(),
+            alt: self.alt.to_string(),
+            width: self.width,
+            height: self.height,
+        }
     }
+}
 
-    /// Width / height.
-    pub fn ratio(&self) -> f64 {
-        f64::from(self.width) / f64::from(self.height)
-    }
+/// The photos that ship with the site, shown until an admin saves a gallery.
+pub fn default_gallery() -> Vec<GalleryPhoto> {
+    GALLERY.iter().map(Photo::to_gallery_photo).collect()
+}
 
-    /// The popover's id, e.g. "banner-under-the-sea" for under-the-sea.jpg.
-    pub fn id(&self) -> String {
-        let stem = self
-            .file
-            .rsplit_once('.')
-            .map_or(self.file, |(stem, _)| stem);
-        format!("banner-{stem}")
+/// Width / height.
+pub fn photo_ratio(p: &GalleryPhoto) -> f64 {
+    f64::from(p.width.max(1)) / f64::from(p.height.max(1))
+}
+
+/// The full-size popover's id, from the photo's file name: "banner-under-the-sea-full" for
+/// `.../under-the-sea-full.jpg`, "banner-12" for the upload `/api/gallery/12`.
+pub fn photo_id(p: &GalleryPhoto) -> String {
+    let name = p.src.rsplit('/').next().unwrap_or_default();
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let slug: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("banner-{slug}")
+}
+
+#[derive(Clone, Copy)]
+struct Gallery(RwSignal<Vec<GalleryPhoto>>);
+
+/// The gallery for this page: the built-in photos in the prerendered HTML and the first browser
+/// render (so they match), then the list saved on the admin page, if there is one. Shared through
+/// context like [`crate::prices::use_prices`].
+pub fn use_gallery() -> RwSignal<Vec<GalleryPhoto>> {
+    if let Some(Gallery(g)) = use_context::<Gallery>() {
+        return g;
     }
+    let g = RwSignal::new(default_gallery());
+    provide_context(Gallery(g));
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            // null: never saved, keep the built-in photos
+            if let Ok(r) = gloo_net::http::Request::get("/api/gallery").send().await
+                && r.ok()
+                && let Ok(Some(list)) = r.json::<Option<Vec<GalleryPhoto>>>().await
+                && g.try_with_untracked(|cur| *cur != list) == Some(true)
+            {
+                g.try_set(list);
+            }
+        });
+    });
+    g
 }
 
 /// Work photos for the /hoksi-haus carousel, in display order.
 ///
-/// To add one, put the photo in public/assets/hoksi/gallery/ (JPEG, PNG or WebP, about 1600px on
-/// the long side, with its location data removed) and list it here with its pixel size, a short
-/// title and a description for screen readers. Neither shows on the page. Keep the photos
-/// family-friendly.
-pub const GALLERY: &[Photo] = &[
+/// The admin page's gallery manager replaces this list once it's saved there (uploads and
+/// order). To change the built-in list instead, put the photo in public/assets/hoksi/gallery/
+/// (JPEG, PNG or WebP, about 1600px on the long side, with its location data removed) and list it
+/// here with its pixel size, a short title and a description for screen readers. Neither shows on
+/// the page. Keep the photos family-friendly.
+const GALLERY: &[Photo] = &[
     Photo {
-        file: "under-the-sea-cut.jpg",
+        file: "under-the-sea-full.jpg",
         title: "Under the sea",
         alt: "A long kraft-paper banner with a mint-and-white striped border. It reads “Oneder the Sea” in white script and “Happy Birthday Dominic!” in blue, with a dolphin, a seal and a striped fish in party hats, plus shells, starfish and bubbles.",
-        width: 1387,
-        height: 756,
+        width: 1546,
+        height: 906,
     },
     Photo {
-        file: "birthday-bunting-cut.jpg",
+        file: "birthday-bunting-full.jpg",
         title: "Birthday bunting",
         alt: "A kraft-paper banner with a white grid pattern and a pale yellow center, strung with colorful bunting and stars. It reads “Happy Birthday” in multicolored letters and “Adrian + Tobi” in script, with a puppy holding a balloon.",
-        width: 1486,
-        height: 784,
+        width: 1600,
+        height: 739,
     },
     Photo {
-        file: "senior-sunrise-cut.jpg",
+        file: "senior-sunrise-full.jpg",
         title: "Senior sunrise",
         alt: "A kraft-paper banner with a big orange half sun and its rays. It reads “senior sunrise” in white script and “SHS Class of 2027” on the sun, with colorful squiggles and stars.",
-        width: 1328,
-        height: 706,
+        width: 1443,
+        height: 850,
     },
     Photo {
-        file: "halloween-birthday-1-cut.jpg",
+        file: "halloween-birthday-1.jpg",
         title: "Halloween birthday",
         alt: "A tall kraft-paper banner with an orange looped border, confetti and stars. It reads “Happy Birthday Archer”, with a bat, a ghost with mouse ears and a jack-o’-lantern shaped like a mouse head.",
-        width: 980,
+        width: 1200,
         height: 1600,
     },
     Photo {
-        file: "ninja-academy-3-cut.jpg",
+        file: "ninja-academy-3-full.jpg",
         title: "Ninja training academy",
         alt: "A kraft-paper banner with a row of red, yellow, blue and green toy bricks along the top and three ninja figures in red, blue and green. It reads “Ninjago Ninja Training Academy”.",
-        width: 1351,
-        height: 667,
+        width: 1402,
+        height: 730,
     },
     Photo {
         file: "painted-football-1-cut.jpg",
