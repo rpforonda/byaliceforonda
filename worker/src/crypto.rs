@@ -346,9 +346,28 @@ pub fn email_hmac(key: &[u8], email: &str) -> String {
     hmac_hex(key, format!("email:{}", normalize_email(email)).as_bytes())
 }
 
-/// Keyed hash of a client IP address, for rate-limit keys.
+/// Keyed hash of a client's network, for rate-limit keys: see [`rate_limit_network`].
 pub fn ip_hmac(key: &[u8], ip: &str) -> String {
-    hmac_hex(key, format!("ip:{}", ip.trim()).as_bytes())
+    hmac_hex(key, format!("ip:{}", rate_limit_network(ip)).as_bytes())
+}
+
+/// What one client is counted as: an IPv4 address whole, an IPv6 address by its /64, since
+/// one home or phone is usually given a whole /64 and could otherwise use a fresh address for
+/// every request. Anything that doesn't parse is used as it is.
+pub fn rate_limit_network(ip: &str) -> String {
+    use std::net::IpAddr;
+    let ip = ip.trim();
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let [a, b, c, d, ..] = v6.segments();
+                format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+            }
+        },
+        Err(_) => ip.to_string(),
+    }
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {

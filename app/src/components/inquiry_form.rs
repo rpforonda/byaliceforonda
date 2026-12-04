@@ -447,6 +447,7 @@ pub fn InquiryForm() -> impl IntoView {
 
                 <div id="inquiry-turnstile-token" tabindex="-1" class="creator-field">
                     <Turnstile
+                        action=orders::turnstile_action::INQUIRY
                         control=turnstile
                         on_token=move |t: String| {
                             if !t.is_empty() {

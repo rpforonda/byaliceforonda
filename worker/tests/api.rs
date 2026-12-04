@@ -205,6 +205,7 @@ impl TestEnv {
                 turnstile_site_key: "site-key".into(),
                 access_aud: Some(AUD.into()),
                 access_team_domain: Some(TEAM.into()),
+                admin_emails: Vec::new(),
                 seller: None,
                 instagram: None,
                 tiktok: None,
@@ -241,8 +242,12 @@ impl TestEnv {
         res
     }
     async fn admin(&self, req: ApiRequest) -> ApiResponse {
-        self.call(req.header("cf-access-jwt-assertion", &good_jwt()))
-            .await
+        // as the admin page sends it; a header set by the test itself comes first and wins
+        self.call(
+            req.header("cf-access-jwt-assertion", &good_jwt())
+                .header("sec-fetch-site", "same-origin"),
+        )
+        .await
     }
     async fn submit(&self, order: &OrderRequest) -> ApiResponse {
         self.call(ApiRequest::new("POST", "/api/orders").json(order))
@@ -366,7 +371,6 @@ async fn turnstile_rejection_stores_nothing() {
         .await;
     assert_eq!(r.status, 403);
     assert_eq!(env.store.order_count(), 0);
-    assert!(env.store.state.borrow().rate_limits.is_empty());
 }
 
 #[tokio::test]
@@ -1222,7 +1226,8 @@ async fn inquiries() {
         404
     );
 
-    for _ in 1..handlers::LIMIT_INQUIRY {
+    // the refused Turnstile try above counts too: limits are counted before the check
+    for _ in 2..handlers::LIMIT_INQUIRY {
         assert_eq!(env.call(post(&inquiry())).await.status, 201);
     }
     assert_eq!(env.call(post(&inquiry())).await.status, 429);

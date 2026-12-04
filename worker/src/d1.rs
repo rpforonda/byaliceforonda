@@ -296,7 +296,7 @@ impl Store for D1Store {
         self.first::<RawOrder>(
             &format!(
                 "SELECT {ORDER_COLS} FROM order_tokens t JOIN orders o ON o.id = t.order_id \
-                      WHERE t.token_hash = ?1 AND (t.expires_at IS NULL OR t.expires_at > ?2)"
+                      WHERE t.token_hash = ?1 AND t.expires_at > ?2"
             ),
             &[s(h), s(now)],
         )
@@ -812,7 +812,7 @@ impl Store for D1Store {
                 &[s(&b.inquiries)],
             )?,
             self.stmt(
-                "DELETE FROM order_tokens WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+                "DELETE FROM order_tokens WHERE expires_at IS NULL OR expires_at <= ?1",
                 &[s(&b.now)],
             )?,
             // Days blocked by hand that have passed.

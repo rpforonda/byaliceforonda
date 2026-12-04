@@ -15,6 +15,9 @@ use serde::de::DeserializeOwned;
 
 /// Largest JSON body the public and admin JSON endpoints read.
 pub const MAX_JSON_BYTES: usize = 32 * 1024;
+/// Feedback can carry a drawn signature (up to [`orders::api::MAX_SIGNATURE_POINTS`] points,
+/// about 40 KB as JSON) beside a full message, so it gets more room.
+pub const MAX_FEEDBACK_BYTES: usize = 96 * 1024;
 pub const MAX_ADMIN_NOTES_CHARS: usize = 10_000;
 /// Settings key of the price list.
 const PRICE_LIST_KEY: &str = "price_list";
@@ -30,6 +33,8 @@ pub const LIMIT_SUBMIT: u32 = 5;
 pub const LIMIT_LOOKUP: u32 = 10;
 pub const LIMIT_FEEDBACK: u32 = 20;
 pub const LIMIT_PROOF_FETCH: u32 = 120;
+/// Status page loads per hour from one network: a customer reloading often stays well under.
+pub const LIMIT_STATUS: u32 = 120;
 pub const LIMIT_INQUIRY: u32 = 5;
 /// Recovery emails per order per hour, so nobody can flood a customer's inbox.
 pub const LIMIT_LOOKUP_MAIL_PER_ORDER: u32 = 3;
@@ -59,6 +64,9 @@ pub struct Config {
     pub turnstile_site_key: String,
     pub access_aud: Option<String>,
     pub access_team_domain: Option<String>,
+    /// ADMIN_EMAILS, lower-cased: the only Access logins the admin API accepts. Empty when the
+    /// variable is unset, and then any login the Access application lets in is accepted.
+    pub admin_emails: Vec<String>,
     /// The seller details printed on invoices; `None` when SELLER_NAME, SELLER_ADDRESS or
     /// SELLER_IBAN is missing (invoices then wait, and the admin is told).
     pub seller: Option<crate::invoice::Seller>,
@@ -96,7 +104,18 @@ fn base_headers(content_type: &str) -> Vec<(String, String)> {
         ("x-content-type-options".into(), "nosniff".into()),
         ("referrer-policy".into(), "no-referrer".into()),
         ("x-frame-options".into(), "DENY".into()),
+        ("content-security-policy".into(), API_CSP.into()),
     ]
+}
+
+/// The API serves data, never pages: nothing in a response may load, run or be framed.
+const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+
+/// Replaces the value of a header that [`base_headers`] set.
+fn set_header(headers: &mut [(String, String)], name: &str, value: &str) {
+    if let Some(h) = headers.iter_mut().find(|(n, _)| n == name) {
+        h.1 = value.into();
+    }
 }
 
 pub fn json<T: Serialize>(status: u16, v: &T) -> ApiResponse {
@@ -136,11 +155,12 @@ fn one_field(field: &str, message: &str) -> ApiResponse {
 
 fn image(content_type: &str, data: Vec<u8>) -> ApiResponse {
     let mut headers = base_headers(content_type);
-    headers[1].1 = "private, no-store".into();
-    headers.push((
-        "content-security-policy".into(),
-        "default-src 'none'; sandbox".into(),
-    ));
+    set_header(&mut headers, "cache-control", "private, no-store");
+    set_header(
+        &mut headers,
+        "content-security-policy",
+        "default-src 'none'; frame-ancestors 'none'; sandbox",
+    );
     headers.push(("content-disposition".into(), "inline".into()));
     ApiResponse {
         status: 200,
@@ -152,7 +172,11 @@ fn image(content_type: &str, data: Vec<u8>) -> ApiResponse {
 /// A public gallery image. Its URL is never reused, so browsers and Cloudflare may keep it.
 fn public_image(content_type: &str, data: Vec<u8>) -> ApiResponse {
     let mut r = image(content_type, data);
-    r.headers[1].1 = "public, max-age=31536000, immutable".into();
+    set_header(
+        &mut r.headers,
+        "cache-control",
+        "public, max-age=31536000, immutable",
+    );
     r
 }
 
@@ -178,7 +202,11 @@ const NOT_CONFIGURED: &str = "Orders can't be taken online right now. Please try
 // ---- request helpers -------------------------------------------------------------------------
 
 fn parse_json<T: DeserializeOwned>(req: &ApiRequest) -> R<T> {
-    if req.body.len() > MAX_JSON_BYTES {
+    parse_json_up_to(req, MAX_JSON_BYTES)
+}
+
+fn parse_json_up_to<T: DeserializeOwned>(req: &ApiRequest, max_bytes: usize) -> R<T> {
+    if req.body.len() > max_bytes {
         return Err(error(413, "The request is too large."));
     }
     serde_json::from_slice(&req.body).map_err(|_| error(400, "We couldn't read the request."))
@@ -407,8 +435,18 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    async fn turnstile(&self, req: &ApiRequest, token: &str) -> R<()> {
-        if self.turnstile.verify(token.trim(), client_ip(req)).await {
+    /// Checks the form's Turnstile token. `action` is the widget's, one of
+    /// [`orders::turnstile_action`].
+    async fn turnstile(&self, req: &ApiRequest, token: &str, action: &str) -> R<()> {
+        let expect = crate::turnstile::Expected {
+            hostname: host_of(self.origin),
+            action,
+        };
+        if self
+            .turnstile
+            .verify(token.trim(), client_ip(req), &expect)
+            .await
+        {
             Ok(())
         } else {
             Err(error(403, TURNSTILE_FAILED))
@@ -650,8 +688,10 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let today = utc_date(ctx.clock.now_ms());
     r.validate(Some(&today)).map_err(field_error)?;
     let (_, hk) = ctx.keys()?;
-    ctx.turnstile(req, &r.turnstile_token).await?;
+    // Counted before the Turnstile check, so a flood never reaches Cloudflare's siteverify.
     ctx.rate_limit(req, "submit", LIMIT_SUBMIT).await?;
+    ctx.turnstile(req, &r.turnstile_token, orders::turnstile_action::ORDER)
+        .await?;
     if ctx
         .unavailable_days()
         .await?
@@ -773,6 +813,7 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
 async fn status(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let r: StatusRequest = parse_json(req)?;
     ctx.keys()?;
+    ctx.rate_limit(req, "status", LIMIT_STATUS).await?;
     let row = ctx.order_by_token(&r.token).await?;
     Ok(json(200, &ctx.status_view(&row).await?))
 }
@@ -780,8 +821,13 @@ async fn status(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
 async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let r: LookupRequest = parse_json(req)?;
     let (_, hk) = ctx.keys()?;
-    ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "lookup", LIMIT_LOOKUP).await?;
+    ctx.turnstile(
+        req,
+        &r.turnstile_token,
+        orders::turnstile_action::ORDER_STATUS,
+    )
+    .await?;
     // The answer is the same whether or not anything matched: fresh links go only to the email
     // on the orders, so whoever asks learns nothing and gets nothing here.
     let answer = json(200, &LookupResponse { emailed: true });
@@ -839,7 +885,7 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
 }
 
 async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
-    let r: FeedbackRequest = parse_json(req)?;
+    let r: FeedbackRequest = parse_json_up_to(req, MAX_FEEDBACK_BYTES)?;
     let message = r.message.trim();
     if message.chars().count() > MAX_MESSAGE_CHARS {
         return Err(one_field(
@@ -868,8 +914,13 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         None
     };
     ctx.keys()?;
-    ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
+    ctx.turnstile(
+        req,
+        &r.turnstile_token,
+        orders::turnstile_action::ORDER_STATUS,
+    )
+    .await?;
     let row = ctx.order_by_token(&r.token).await?;
     let status = row.order.status;
     if FeedbackWrite::CLOSED.contains(&status) {
@@ -994,8 +1045,9 @@ async fn submit_inquiry(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         return Err(field_error(problems));
     }
     ctx.keys()?;
-    ctx.turnstile(req, &r.turnstile_token).await?;
     ctx.rate_limit(req, "inquiry", LIMIT_INQUIRY).await?;
+    ctx.turnstile(req, &r.turnstile_token, orders::turnstile_action::INQUIRY)
+        .await?;
     let now = ctx.now();
     let mut q = NewInquiry {
         reference: String::new(),
@@ -1043,9 +1095,38 @@ async fn submit_inquiry(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
 
 // ---- admin -------------------------------------------------------------------------------------
 
+/// "https://example.com:8787" -> "example.com".
+fn host_of(origin: &str) -> &str {
+    let rest = origin.split_once("://").map_or(origin, |(_, r)| r);
+    rest.split([':', '/']).next().unwrap_or(rest)
+}
+
+/// Whether this Access login may use the admin API. With no ADMIN_EMAILS set, the Access
+/// application's own policy is the only check, and each call says so in the log.
+fn is_listed_admin(admins: &[String], email: Option<&str>) -> bool {
+    if admins.is_empty() {
+        log("ADMIN_EMAILS is not set; accepting any login Cloudflare Access lets in");
+        return true;
+    }
+    email
+        .map(|e| e.trim().to_ascii_lowercase())
+        .is_some_and(|e| admins.contains(&e))
+}
+
+/// Whether a state-changing admin call came from this site's own pages. Browsers send
+/// Sec-Fetch-Site; older ones send at least Origin. A request with neither is refused.
+fn same_site_request(req: &ApiRequest, origin: &str) -> bool {
+    match req.get_header("sec-fetch-site") {
+        Some(site) => site == "same-origin",
+        None => req
+            .get_header("origin")
+            .is_some_and(|o| !origin.is_empty() && o == origin),
+    }
+}
+
 async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<ApiResponse> {
     let cfg = ctx.config;
-    if let Err(e) = access::verify(
+    let claims = match access::verify(
         req.get_header("cf-access-jwt-assertion"),
         cfg.access_aud.as_deref(),
         cfg.access_team_domain.as_deref(),
@@ -1055,16 +1136,20 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
     )
     .await
     {
-        if e == access::AccessError::NotConfigured {
-            log("admin refused: ACCESS_AUD or ACCESS_TEAM_DOMAIN is not set");
+        Ok(claims) => claims,
+        Err(e) => {
+            if e == access::AccessError::NotConfigured {
+                log("admin refused: ACCESS_AUD or ACCESS_TEAM_DOMAIN is not set");
+            }
+            return Err(error(403, "Forbidden."));
         }
+    };
+    if !is_listed_admin(&cfg.admin_emails, claims.email.as_deref()) {
+        log("admin refused: the Access login is not in ADMIN_EMAILS");
         return Err(error(403, "Forbidden."));
     }
     // Belt and braces against cross-site requests riding on the Access cookie.
-    if m != "GET"
-        && let Some(site) = req.get_header("sec-fetch-site")
-        && !matches!(site, "same-origin" | "none")
-    {
+    if m != "GET" && !same_site_request(req, ctx.origin) {
         return Err(error(403, "Forbidden."));
     }
     ctx.keys()?;

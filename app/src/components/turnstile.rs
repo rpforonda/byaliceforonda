@@ -79,6 +79,8 @@ impl TurnstileControl {
 #[component]
 pub fn Turnstile(
     #[prop(into)] on_token: Callback<String>,
+    /// The form's action, one of [`orders::turnstile_action`]; the Worker checks it.
+    action: &'static str,
     #[prop(optional)] control: Option<TurnstileControl>,
     #[prop(optional, into)] fallback: Option<ViewFn>,
     /// The container's id, e.g. for an error message to point at.
@@ -88,7 +90,7 @@ pub fn Turnstile(
     let control = control.unwrap_or_default();
     let state = control.state;
     let placeholder = NodeRef::<leptos::html::Div>::new();
-    let _ = on_token;
+    let _ = (on_token, action);
 
     #[cfg(feature = "hydrate")]
     {
@@ -101,7 +103,7 @@ pub fn Turnstile(
             started.set_value(true);
             let el: web_sys::HtmlElement = el.into();
             wasm_bindgen_futures::spawn_local(async move {
-                let ok = js::mount(el, control, on_token).await;
+                let ok = js::mount(el, control, on_token, action).await;
                 if !ok {
                     let _ = state.try_set(TurnstileState::Unavailable);
                 }
@@ -214,6 +216,7 @@ mod js {
         el: web_sys::HtmlElement,
         control: TurnstileControl,
         on_token: Callback<String>,
+        action: &'static str,
     ) -> bool {
         let Some(key) = site_key().await else {
             return false;
@@ -245,6 +248,7 @@ mod js {
         };
         set("sitekey", &JsValue::from_str(&key));
         set("theme", &JsValue::from_str("light"));
+        set("action", &JsValue::from_str(action));
         set("callback", got.as_ref());
         set("expired-callback", expired.as_ref());
         set("error-callback", failed.as_ref());

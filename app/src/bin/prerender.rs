@@ -17,6 +17,10 @@ fn render(path: &str) -> String {
     })
 }
 
+/// Starts hydration. A file rather than an inline script, so the Content-Security-Policy
+/// (public/_headers) can allow scripts from this site only.
+const BOOT_JS: &str = "import init, { hydrate } from \"/pkg/app.js\";\ninit({ module_or_path: \"/pkg/app_bg.wasm\" }).then(hydrate);\n";
+
 fn page(meta: &PageMeta, body: &str, css: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -30,7 +34,7 @@ fn page(meta: &PageMeta, body: &str, css: &str) -> String {
 <link rel="preload" href="/fonts/momo-signature/momo-signature-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="modulepreload" href="/pkg/app.js">
 {head}</head>
-<body class="bg-white text-gray-900 antialiased min-h-screen flex flex-col">{body}<script type="module">import init, {{ hydrate }} from "/pkg/app.js"; init({{ module_or_path: "/pkg/app_bg.wasm" }}).then(hydrate);</script>
+<body class="bg-white text-gray-900 antialiased min-h-screen flex flex-col">{body}<script type="module" src="/boot.js"></script>
 </body>
 </html>
 "#,
@@ -42,6 +46,7 @@ fn main() {
     let out = Path::new(std::env::args().nth(1).as_deref().unwrap_or("dist")).to_path_buf();
     // the stylesheet's file name (content-hashed by the build script), e.g. "app.3f2a1c.css"
     let css = std::env::args().nth(2).unwrap_or_else(|| "app.css".into());
+    fs::write(out.join("boot.js"), BOOT_JS).unwrap();
     let mut indexable = Vec::new();
     for meta in routes() {
         let html = page(&meta, &render(meta.path), &css);

@@ -48,7 +48,12 @@ struct HttpTurnstile {
 
 #[async_trait(?Send)]
 impl Turnstile for HttpTurnstile {
-    async fn verify(&self, token: &str, remote_ip: Option<&str>) -> bool {
+    async fn verify(
+        &self,
+        token: &str,
+        remote_ip: Option<&str>,
+        expect: &turnstile::Expected<'_>,
+    ) -> bool {
         let Some(secret) = &self.secret else {
             console_error!("TURNSTILE_SECRET_KEY is not set; refusing");
             return false;
@@ -78,7 +83,8 @@ impl Turnstile for HttpTurnstile {
         .await;
         match result {
             Ok(body) => {
-                let ok = turnstile::siteverify_success(&body);
+                let strict = !turnstile::is_test_secret(secret);
+                let ok = turnstile::siteverify_accepts(&body, expect, strict);
                 if !ok {
                     console_error!(
                         "turnstile: check failed: {}",
@@ -201,6 +207,14 @@ fn config(env: &Env) -> Config {
         turnstile_site_key: env_str(env, "TURNSTILE_SITE_KEY").unwrap_or_default(),
         access_aud: env_str(env, "ACCESS_AUD"),
         access_team_domain: env_str(env, "ACCESS_TEAM_DOMAIN"),
+        admin_emails: env_str(env, "ADMIN_EMAILS")
+            .map(|v| {
+                v.split([',', ' ', '\n'])
+                    .map(|e| e.trim().to_ascii_lowercase())
+                    .filter(|e| !e.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
         seller: seller(env),
         instagram: match (
             env_str(env, "INSTAGRAM_APP_ID"),

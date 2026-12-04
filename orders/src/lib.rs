@@ -35,6 +35,17 @@ pub const RETAIN_ANY_ORDER_DAYS: i64 = 365;
 pub const RETAIN_INQUIRY_DAYS: i64 = 180;
 pub const PROOF_MAX_DIMENSION: u32 = 2000;
 
+/// The Turnstile action each form's widget sets; the Worker accepts a token only for the form
+/// it was solved in.
+pub mod turnstile_action {
+    /// The Hoksi Haus order form.
+    pub const ORDER: &str = "order";
+    /// The collaboration inquiry form.
+    pub const INQUIRY: &str = "inquiry";
+    /// The order-status page: the email lookup and proof feedback share its widget.
+    pub const ORDER_STATUS: &str = "order-status";
+}
+
 /// Days the studio usually needs for an order (shown on the Hoksi Haus page).
 pub const TURNAROUND_DAYS: u32 = 10;
 

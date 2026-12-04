@@ -968,6 +968,7 @@ pub fn OrderForm() -> impl IntoView {
 
                 <div id="order-turnstile" tabindex="-1" class="hoksi-field">
                     <Turnstile
+                        action=orders::turnstile_action::ORDER
                         control=turnstile
                         on_token=move |t: String| {
                             if !t.is_empty() {

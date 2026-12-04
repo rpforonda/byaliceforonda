@@ -14,6 +14,9 @@
 #   RESEND_API_KEY        Resend API key, for customer confirmation emails (optional)
 #   EMAIL_REPLY_TO        address customers' replies go to (optional)
 #   NOTIFY_TO             address for the short new-order/inquiry notices (optional)
+#   ADMIN_EMAILS          the admins' Access login emails, comma-separated. Only these may use
+#                         /api/admin/*; unset, any login the Access application lets in may
+#                         (and the Worker log says so on each admin call)
 #   During a key rotation only (then POST /api/admin/rotate-keys until all counts are 0,
 #   then delete both):
 #   PII_ENC_KEY_PREV      the previous PII_ENC_KEY

@@ -329,6 +329,7 @@ fn Check(ctx: Ctx) -> impl IntoView {
     });
     view! {
         <Turnstile
+            action=orders::turnstile_action::ORDER_STATUS
             on_token=Callback::new(move |t: String| ctx.turnstile.set((!t.is_empty()).then_some(t)))
             control=control
         />

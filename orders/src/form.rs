@@ -300,8 +300,9 @@ impl FieldError {
 const MAX_SHORT: usize = 200;
 const MAX_LONG: usize = 4000;
 
-/// A very small email check: something@something.something, no spaces. The real check is
-/// whether the studio's reply arrives.
+/// A very small email check: something@something.something, no spaces and none of the
+/// characters that could change a mailto: link or a mail header. The real check is whether
+/// the studio's reply arrives.
 pub fn looks_like_email(s: &str) -> bool {
     let s = s.trim();
     let Some((user, domain)) = s.split_once('@') else {
@@ -312,6 +313,9 @@ pub fn looks_like_email(s: &str) -> bool {
         && !domain.starts_with('.')
         && !domain.ends_with('.')
         && !s.chars().any(char::is_whitespace)
+        // these would add recipients or text to the admin page's mailto: links
+        && !s.contains(['?', '&', '#', '%', '<', '>', ',', ';', '"', '\\'])
+        && !s.chars().any(char::is_control)
         && s.matches('@').count() == 1
         && s.len() <= 254
 }
