@@ -73,6 +73,11 @@ through Cloudflare Access" message locally. That is expected.
 4. In `/admin` the owner sees orders, changes status, writes notes and messages, and uploads
    proofs. Photos are resized in the browser before upload; a proof may be at most 1.5 MB
    (`MAX_PROOF_BYTES`; D1 values are capped at 2 MB) and 2000 px on its longest side.
+   A 3D proof is an STL that the admin page packs into a compact mesh (`app/src/mesh.rs`,
+   `MODEL_PROOF_TYPE`; positions quantized to 16 bits within the bounding box, indices
+   delta-encoded), so a 5 to 10 MB STL usually fits in 1.5 MB. The status page draws it with
+   WebGL 2 (`components/model_viewer.rs`, no libraries). Its data is wiped when the order is
+   completed or cancelled.
 5. The customer sees the proof on the status page and approves it or asks for changes.
 6. Media inquiries from `/collaborate` are stored the same way and listed in `/admin`.
 

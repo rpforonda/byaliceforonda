@@ -82,7 +82,9 @@ fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
         }
         OrderKind::PaintedBall => "Price confirmed after your request".to_owned(),
         OrderKind::Print3d => {
-            format!("Ornaments or custom pieces in 3 sizes, up to {MAX_3D_PRINT_COLORS} colours. Price quoted after your request")
+            format!(
+                "Ornaments or custom pieces in 3 sizes, up to {MAX_3D_PRINT_COLORS} colours. Price quoted after your request"
+            )
         }
     }
 }

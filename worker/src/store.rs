@@ -234,6 +234,9 @@ pub trait Store {
     async fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
     /// Every proof, without its image (for key rotation).
     async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
+    /// Empties the data of the order's proofs of this content type (3D proofs, when the order
+    /// closes). The rows stay, so the order's history still lists them.
+    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()>;
     /// Replaces a proof's encrypted note and image (key rotation).
     async fn set_proof_crypto(
         &self,

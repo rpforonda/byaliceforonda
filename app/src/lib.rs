@@ -17,6 +17,7 @@ use leptos_router::{
 pub mod components;
 pub mod hoksi;
 pub mod layout;
+pub mod mesh;
 pub mod pages;
 pub mod prices;
 pub mod seo;

@@ -9,6 +9,7 @@
 use crate::components::calendar::{
     WEEKDAYS, day_label, month_of, month_title, month_weeks, shift_month,
 };
+use crate::components::model_viewer::ModelViewer;
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::SignatureShown;
 use crate::pages::admin_analytics::AnalyticsPanel;
@@ -634,11 +635,21 @@ fn Proofs(d: DetailCtx) -> impl IntoView {
                                         view! {
                                             <li class="text-sm">
                                                 <div class="overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
-                                                    <ProofImage
-                                                        src=format!("/api/admin/proofs/{}", p.id)
-                                                        alt=name.clone()
-                                                        class="block aspect-[4/3] w-full object-cover"
-                                                    />
+                                                    {if p.content_type == orders::MODEL_PROOF_TYPE {
+                                                        view! {
+                                                            <ModelViewer src=format!("/api/admin/proofs/{}", p.id) alt=name.clone() />
+                                                        }
+                                                        .into_any()
+                                                    } else {
+                                                        view! {
+                                                            <ProofImage
+                                                                src=format!("/api/admin/proofs/{}", p.id)
+                                                                alt=name.clone()
+                                                                class="block aspect-[4/3] w-full object-cover"
+                                                            />
+                                                        }
+                                                        .into_any()
+                                                    }}
                                                 </div>
                                                 <p class="mt-1 font-bold">{name}</p>
                                                 <p>
@@ -666,8 +677,8 @@ fn Proofs(d: DetailCtx) -> impl IntoView {
 
 #[component]
 fn Upload(d: DetailCtx) -> impl IntoView {
-    // The shrunk JPEG, ready to send.
-    let ready: RwSignal<Option<Vec<u8>>> = RwSignal::new(None);
+    // The shrunk JPEG or the packed 3D model, with its content type, ready to send.
+    let ready: RwSignal<Option<(Vec<u8>, &'static str)>> = RwSignal::new(None);
     let status = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
     let input = NodeRef::<leptos::html::Input>::new();
@@ -684,6 +695,21 @@ fn Upload(d: DetailCtx) -> impl IntoView {
                 return;
             };
             picked.set(true);
+            if file.name().to_ascii_lowercase().ends_with(".stl") {
+                status.set("Converting the STL…".into());
+                leptos::task::spawn_local(async move {
+                    match model_proof(file).await {
+                        Ok((bytes, msg)) => {
+                            let _ = status.try_set(msg);
+                            let _ = ready.try_set(Some((bytes, orders::MODEL_PROOF_TYPE)));
+                        }
+                        Err(e) => {
+                            let _ = status.try_set(e);
+                        }
+                    }
+                });
+                return;
+            }
             status.set("Shrinking the image…".into());
             leptos::task::spawn_local(async move {
                 match shrink::to_jpeg(file).await {
@@ -702,7 +728,7 @@ fn Upload(d: DetailCtx) -> impl IntoView {
                             ));
                         }
                         let _ = status.try_set(msg);
-                        let _ = ready.try_set(Some(out.bytes));
+                        let _ = ready.try_set(Some((out.bytes, "image/jpeg")));
                     }
                     Err(e) => {
                         let _ = status.try_set(e);
@@ -714,37 +740,47 @@ fn Upload(d: DetailCtx) -> impl IntoView {
 
     let upload = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let Some(bytes) = ready.get_untracked() else {
+        let Some((bytes, content_type)) = ready.get_untracked() else {
             // Keep a "couldn't read that image" message visible; otherwise say what's missing.
             if !picked.get_untracked() {
-                status.set("Choose an image first: tap Choose image above.".into());
+                status.set("Choose an image or STL first: tap Choose file above.".into());
             } else if status.with_untracked(|s| s.is_empty()) {
-                status.set("That image isn't ready yet. Pick it again.".into());
+                status.set("That file isn't ready yet. Pick it again.".into());
             }
             return;
         };
         #[cfg(feature = "hydrate")]
-        net::upload(d, bytes, note.get_untracked(), status, move || {
-            ready.set(None);
-            picked.set(false);
-            note.set(String::new());
-            if let Some(i) = input.get_untracked() {
-                i.set_value("");
-            }
-        });
+        net::upload(
+            d,
+            bytes,
+            content_type,
+            note.get_untracked(),
+            status,
+            move || {
+                ready.set(None);
+                picked.set(false);
+                note.set(String::new());
+                if let Some(i) = input.get_untracked() {
+                    i.set_value("");
+                }
+            },
+        );
         #[cfg(not(feature = "hydrate"))]
-        let _ = (bytes, &input);
+        let _ = (bytes, content_type, &input);
     };
 
     view! {
         <form class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4" on:submit=upload>
             <h4 class="font-black lowercase">"upload a proof"</h4>
+            <p class="mt-1 text-sm">
+                "A photo, or an STL for a 3D print. The customer turns 3D proofs in the browser; they're deleted when the order is completed or cancelled."
+            </p>
             // The native file field is easy to miss on a phone, so a button-styled label opens it.
             <input
                 id="proof-file"
                 node_ref=input
                 type="file"
-                accept="image/*"
+                accept="image/*,.stl"
                 class="peer sr-only"
                 aria-describedby="proof-file-status"
                 on:change=on_file
@@ -753,7 +789,7 @@ fn Upload(d: DetailCtx) -> impl IntoView {
                 for="proof-file"
                 class="hoksi-button compact mt-2 inline-block cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
             >
-                {move || if picked.get() { "choose another image" } else { "choose image" }}
+                {move || if picked.get() { "choose another file" } else { "choose file" }}
             </label>
             <p id="proof-file-status" class="mt-2 text-sm font-semibold" role="status" aria-live="polite">
                 {move || status.get()}
@@ -770,12 +806,51 @@ fn Upload(d: DetailCtx) -> impl IntoView {
             <button
                 type="submit"
                 class="hoksi-button compact mt-3"
-                prop:disabled=move || d.busy.get() || status.with(|s| s.starts_with("Shrinking"))
+                prop:disabled=move || {
+                    d.busy.get() || status.with(|s| s.starts_with("Shrinking") || s.starts_with("Converting"))
+                }
             >
                 "upload proof"
             </button>
         </form>
     }
+}
+
+/// Reads an STL and packs it into a 3D proof. Returns the bytes and a line for the admin.
+#[cfg(feature = "hydrate")]
+async fn model_proof(file: web_sys::File) -> Result<(Vec<u8>, String), String> {
+    let size = file.size() as usize;
+    if size > crate::mesh::MAX_STL_BYTES {
+        return Err(format!(
+            "That STL is {}; the largest this page reads is {}.",
+            fmt_bytes(size),
+            fmt_bytes(crate::mesh::MAX_STL_BYTES)
+        ));
+    }
+    let buf = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|_| "Couldn't read that file.".to_string())?;
+    let stl = js_sys::Uint8Array::new(&buf).to_vec();
+    let tris = crate::mesh::parse_stl(&stl)?;
+    let packed = crate::mesh::encode(&tris)?;
+    let mesh = crate::mesh::decode(&packed)?;
+    let [w, dp, h] = mesh.size;
+    if packed.len() > orders::MAX_PROOF_BYTES {
+        return Err(format!(
+            "That model packs to {}, over the {} limit for a proof. Please export it with fewer triangles and try again.",
+            fmt_bytes(packed.len()),
+            fmt_bytes(orders::MAX_PROOF_BYTES)
+        ));
+    }
+    Ok((
+        packed.clone(),
+        format!(
+            "Ready to upload: 3D model, {} triangles, {w:.0} × {dp:.0} × {h:.0} mm, {} (from a {} STL).",
+            mesh.indices.len() / 3,
+            fmt_bytes(packed.len()),
+            fmt_bytes(stl.len())
+        ),
+    ))
 }
 
 #[component]
@@ -1906,6 +1981,7 @@ pub(crate) mod net {
     pub(super) fn upload(
         d: DetailCtx,
         bytes: Vec<u8>,
+        content_type: &str,
         note: String,
         message: RwSignal<String>,
         on_success: impl FnOnce() + 'static,
@@ -1915,7 +1991,7 @@ pub(crate) mod net {
         let request =
             Request::post(&order_url(d, "/proofs")).json(&orders::api::AdminProofUpload {
                 note: note.trim().to_string(),
-                content_type: "image/jpeg".into(),
+                content_type: content_type.into(),
                 data: base64::engine::general_purpose::STANDARD.encode(&bytes),
             });
         update(

@@ -125,7 +125,8 @@ pub fn Page() -> impl IntoView {
                     <li>
                         <strong>"Messages and proofs:"</strong>
                         " the messages, change requests and proof images on your order's status page are \
-                         stored encrypted, like the rest of your order."
+                         stored encrypted, like the rest of your order. A 3D print's proof model is deleted \
+                         as soon as the order is completed or cancelled."
                     </li>
                     <li>
                         <strong>"Signing and invoice:"</strong>

@@ -232,6 +232,12 @@ impl Ctx<'_> {
             .await
             .map_err(store_err)?
             .ok_or_else(|| error(404, "We couldn't find that proof."))?;
+        if data.is_empty() {
+            return Err(error(
+                410,
+                "This 3D proof was removed when the order closed.",
+            ));
+        }
         Ok(image(&meta.content_type, self.dec_bytes(&data)?))
     }
 
@@ -1265,6 +1271,13 @@ async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse
             .set_order_status(row.id, s, &now)
             .await
             .map_err(store_err)?;
+        if FeedbackWrite::CLOSED.contains(&s) {
+            // 3D proofs are the customer's design files: they go as soon as the order closes.
+            ctx.store
+                .clear_proof_data(row.id, orders::MODEL_PROOF_TYPE)
+                .await
+                .map_err(store_err)?;
+        }
     }
     let status = u.status.unwrap_or(row.order.status);
     let became_started = status == OrderStatus::InProgress
@@ -1323,6 +1336,18 @@ pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Whether a 3D proof has the mesh header and at least the bytes its header promises (each
+/// vertex 6 bytes, each triangle index at least 1). The viewer checks the rest as it reads.
+pub fn mesh_looks_whole(data: &[u8]) -> bool {
+    const HEADER: usize = 36;
+    if data.len() < HEADER || &data[..4] != b"HHM1" {
+        return false;
+    }
+    let u = |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as u64;
+    let (nv, nt) = (u(4), u(8));
+    nv >= 3 && nt >= 1 && HEADER as u64 + nv * 6 + nt * 3 <= data.len() as u64
+}
+
 async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
     use base64::Engine as _;
     if req.body.len() > MAX_PROOF_UPLOAD_BYTES {
@@ -1333,8 +1358,12 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
         .map_err(|_| error(400, "We couldn't read the request."))?;
     let max = orders::MAX_PROOF_BYTES;
     let declared = up.content_type.trim().to_ascii_lowercase();
-    if !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
-        return Err(error(415, "Proofs must be JPEG, PNG or WebP images."));
+    let model = declared == orders::MODEL_PROOF_TYPE;
+    if !model && !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+        return Err(error(
+            415,
+            "Proofs must be JPEG, PNG or WebP images, or an STL model.",
+        ));
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(up.data.trim())
@@ -1352,7 +1381,14 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
     if data.is_empty() {
         return Err(error(400, "The image is empty."));
     }
-    if sniff_image(&data) != Some(declared.as_str()) {
+    if model {
+        if !mesh_looks_whole(&data) {
+            return Err(error(
+                400,
+                "The 3D proof is damaged. Please choose the STL again.",
+            ));
+        }
+    } else if sniff_image(&data) != Some(declared.as_str()) {
         return Err(error(
             400,
             "The file isn't a valid image of the type it claims to be.",
@@ -1541,13 +1577,18 @@ async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
                 .await
                 .map_err(store_err)?
                 .unwrap_or_default();
-            if ring.needs_rotation(&p.note) || ring.bytes_need_rotation(&data) {
-                let plain = ring
-                    .decrypt_bytes(&data)
-                    .map_err(|e| error(500, &format!("Can't decrypt a proof: {e}")))?;
-                let data_enc = ring
-                    .encrypt_bytes(&plain)
-                    .map_err(|e| error(500, &format!("Can't re-encrypt: {e}")))?;
+            // A 3D proof emptied when its order closed has no data to re-encrypt.
+            if ring.needs_rotation(&p.note) || (!data.is_empty() && ring.bytes_need_rotation(&data))
+            {
+                let data_enc = if data.is_empty() {
+                    data
+                } else {
+                    let plain = ring
+                        .decrypt_bytes(&data)
+                        .map_err(|e| error(500, &format!("Can't decrypt a proof: {e}")))?;
+                    ring.encrypt_bytes(&plain)
+                        .map_err(|e| error(500, &format!("Can't re-encrypt: {e}")))?
+                };
                 let note = ring
                     .decrypt(&p.note)
                     .map_err(|e| error(500, &format!("Can't decrypt a proof note: {e}")))?;

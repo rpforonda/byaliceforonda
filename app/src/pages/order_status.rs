@@ -6,6 +6,7 @@
 //! The prerendered page (and the first hydrate render) shows a neutral "Loading your order…"
 //! state; the page switches state only after hydration.
 
+use crate::components::model_viewer::ModelViewer;
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::{AgreementText, SignatureInputBox, Strokes};
 use crate::components::turnstile::{Turnstile, TurnstileControl};
@@ -637,12 +638,22 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                 "Sent " <time datetime=proof.created_at.clone()>{fmt_date(&proof.created_at)}</time>
             </p>
             <div class="mt-3 overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
-                <ProofImage
-                    src=format!("/api/orders/proofs/{id}")
-                    token=token
-                    alt=name.clone()
-                    class="block h-auto w-full"
-                />
+                {if proof.content_type == orders::MODEL_PROOF_TYPE {
+                    view! {
+                        <ModelViewer src=format!("/api/orders/proofs/{id}") token=token alt=name.clone() />
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <ProofImage
+                            src=format!("/api/orders/proofs/{id}")
+                            token=token
+                            alt=name.clone()
+                            class="block h-auto w-full"
+                        />
+                    }
+                    .into_any()
+                }}
             </div>
             {(!note.is_empty()).then(|| view! { <p class="mt-3 whitespace-pre-line break-words">{note}</p> })}
             {(pending && decidable(ctx))

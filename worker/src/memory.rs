@@ -272,6 +272,15 @@ impl Store for MemoryStore {
             .map(|(m, _)| m.clone())
             .collect())
     }
+    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()> {
+        for (m, d) in self.state.borrow_mut().proofs.iter_mut() {
+            if m.order_id == order_id && m.content_type == content_type {
+                m.size = 0;
+                d.clear();
+            }
+        }
+        Ok(())
+    }
     async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
         if let Some((m, d)) = self
             .state

@@ -582,7 +582,11 @@ async fn print_colour_limit_enforced() {
     assert_eq!(ok.status, 201);
     let row = env.store.state.borrow().orders[0].clone();
     assert_eq!(row.order.print_colors, ["red", "blue"]);
-    assert!(row.order.print_size.starts_with("Small custom piece: Up to 6 × 6 × 4 cm"));
+    assert!(
+        row.order
+            .print_size
+            .starts_with("Small custom piece: Up to 6 × 6 × 4 cm")
+    );
     assert_eq!(row.order.banner_size, None);
 }
 
@@ -2587,4 +2591,97 @@ async fn imports_exports_and_typed_figures_into_the_same_model() {
         env.http.seen.borrow().is_empty(),
         "imports aren't collected from the API"
     );
+}
+
+/// A tetrahedron in the 3D proof format: 4 vertices, 4 triangles.
+fn tetra_mesh() -> Vec<u8> {
+    let mut b = b"HHM1".to_vec();
+    b.extend_from_slice(&4u32.to_le_bytes());
+    b.extend_from_slice(&4u32.to_le_bytes());
+    for v in [0f32, 0., 0., 10., 10., 10.] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [[0u16, 0, 0], [65535, 0, 0], [0, 65535, 0], [0, 0, 65535]] {
+        for c in v {
+            b.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    // 0 1 2, 0 3 1, 1 3 2, 2 3 0 as zigzag deltas
+    for d in [0i8, 1, 1, -2, 3, -2, 1, 2, -1, 2, 1, -3] {
+        b.push(((d << 1) ^ (d >> 7)) as u8);
+    }
+    b
+}
+
+#[tokio::test]
+async fn model_proofs_are_wiped_when_the_order_closes() {
+    let mut env = TestEnv::new();
+    let a = env.place().await;
+    let mesh = tetra_mesh();
+    let r = env
+        .admin(proof_req(
+            &a.order_number,
+            "model/x-hoksi-mesh",
+            &mesh[..40],
+            "",
+        ))
+        .await;
+    assert_eq!(r.status, 400, "cut short");
+    let r = env
+        .admin(proof_req(&a.order_number, "model/x-hoksi-mesh", PNG, ""))
+        .await;
+    assert_eq!(r.status, 400, "not a mesh");
+    let r = env
+        .admin(proof_req(
+            &a.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &mesh,
+            "3D draft",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let pid = d.view.proofs.last().unwrap().id;
+    let photo = upload(&env, &a.order_number).await;
+
+    let fetch = |id: i64| {
+        ApiRequest::new("GET", &format!("/api/orders/proofs/{id}"))
+            .header("x-order-token", &a.status_token)
+    };
+    let r = env.call(fetch(pid)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, mesh);
+    assert_eq!(r.get_header("content-type"), Some(orders::MODEL_PROOF_TYPE));
+
+    let r = env
+        .admin(patch(&a.order_number, &set_status(OrderStatus::Completed)))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let r = env
+        .admin(ApiRequest::new("GET", &format!("/api/admin/proofs/{pid}")))
+        .await;
+    assert_eq!(r.status, 410);
+    assert!(
+        env.store
+            .state
+            .borrow()
+            .proofs
+            .iter()
+            .any(|(m, d)| m.id == pid && d.is_empty())
+    );
+    // photos stay
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/proofs/{photo}"),
+        ))
+        .await;
+    assert_eq!(r.body, PNG);
+
+    // Key rotation skips the emptied proof instead of failing on it.
+    env.config.keyring = Some(ring("2", 9).with_previous("1", &test_key(1)).unwrap());
+    let r = env
+        .admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
 }

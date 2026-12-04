@@ -517,6 +517,13 @@ impl Store for D1Store {
             .await?;
         rows.into_iter().map(RawProof::into_meta).collect()
     }
+    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE proofs SET data = X'', size = 0 WHERE order_id = ?1 AND content_type = ?2",
+            &[n(order_id), s(content_type)],
+        )
+        .await
+    }
     async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
         let bytes = js_sys::Uint8Array::from(data_enc);
         self.run(

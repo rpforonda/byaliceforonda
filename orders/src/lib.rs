@@ -21,6 +21,10 @@ pub const MAX_3D_PRINT_COLORS: usize = 2;
 /// [`PROOF_MAX_DIMENSION`] px, JPEG).
 pub const MAX_PROOF_BYTES: usize = 1_500_000;
 
+/// Content type of a 3D proof: the admin page turns the STL into this compact mesh (see the
+/// app's `mesh` module), and the order page draws it. Its data is wiped when the order closes.
+pub const MODEL_PROOF_TYPE: &str = "model/x-hoksi-mesh";
+
 /// Status links stop working after this many days; customers can ask for a new one by email.
 pub const TOKEN_TTL_DAYS: i64 = 90;
 /// Completed or cancelled orders are deleted this many days after their last change.

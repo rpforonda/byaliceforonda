@@ -70,6 +70,18 @@
     color: #fff6e3;
   }
 
+  .model-viewer-button {
+    min-width: 2rem;
+    border-radius: 9999px;
+    border: 1.5px solid #3c1f08;
+    background-color: #fff;
+    padding: 0.2rem 0.6rem;
+    font-weight: 700;
+  }
+  .model-viewer-button:hover {
+    background-color: #ffe7a8;
+  }
+
   .order-badge {
     display: inline-block;
     border-radius: 9999px;

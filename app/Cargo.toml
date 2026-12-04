@@ -71,6 +71,13 @@ web-sys = { version = "0.3", optional = true, features = [
   "VisibilityState",
   "CanvasGradient",
   "FilePropertyBag",
+  "WebGl2RenderingContext",
+  "WebGlBuffer",
+  "WebGlProgram",
+  "WebGlShader",
+  "WebGlUniformLocation",
+  "WebGlVertexArrayObject",
+  "WheelEvent",
 ] }
 gloo-net = { version = "0.6", optional = true, default-features = false, features = ["http", "json"] }
 base64 = { version = "0.22", optional = true }
