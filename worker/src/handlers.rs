@@ -159,7 +159,7 @@ fn image(content_type: &str, data: Vec<u8>) -> ApiResponse {
     set_header(
         &mut headers,
         "content-security-policy",
-        "default-src 'none'; frame-ancestors 'none'; sandbox",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox",
     );
     headers.push(("content-disposition".into(), "inline".into()));
     ApiResponse {
