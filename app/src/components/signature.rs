@@ -107,8 +107,8 @@ pub fn AgreementText(order: OrderStatusView) -> impl IntoView {
     }
 }
 
-/// Draw-or-type signature input. `name` is the customer's typed full name (shown as the
-/// signature in typed mode); `strokes` holds what's drawn.
+/// Draw-or-type signature input. `name` is the customer's full name; in typed mode it is
+/// edited here too, in the signature font, and is the signature. `strokes` holds what's drawn.
 #[component]
 pub fn SignatureInputBox(
     id: &'static str,
@@ -203,14 +203,20 @@ pub fn SignatureInputBox(
         <Show
             when=move || mode.get() == SignatureMode::Drawn
             fallback=move || view! {
-                <div class="signature-box mt-3" aria-live="polite">
-                    <p class="signature-script signature-typed">
-                        {move || {
-                            let n = name.get();
-                            if n.trim().is_empty() { "Your name".to_string() } else { n.trim().to_string() }
-                        }}
-                    </p>
-                    <p class="signature-line-label">"Your typed name, shown as your signature"</p>
+                <div class="signature-box mt-3">
+                    <input
+                        id=format!("{id}-typed")
+                        type="text"
+                        autocomplete="name"
+                        placeholder="Type your name"
+                        maxlength=orders::api::MAX_SIGNATURE_NAME_CHARS.to_string()
+                        class="signature-script signature-typed w-full bg-transparent text-center"
+                        prop:value=move || name.get()
+                        on:input=move |ev| name.set(event_target_value(&ev))
+                    />
+                    <label for=format!("{id}-typed") class="signature-line-label block">
+                        "Type your signature (it is also your full name above)"
+                    </label>
                 </div>
             }
         >
