@@ -2815,3 +2815,303 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
         200
     );
 }
+
+// Independent cross-checks for sliced-file quotes and the model/print proof workflow.
+async fn place_custom_print(env: &TestEnv) -> OrderCreated {
+    let r = env
+        .submit(&OrderRequest {
+            kind: Some(OrderKind::Print3d),
+            banner_size: None,
+            print_tier: Some(PrintTier::Medium),
+            print_colors: vec!["red".into(), "blue".into()],
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    serde_json::from_slice(&r.body).unwrap()
+}
+
+fn approve_print_step(token: &str, id: i64, signature: Option<SignatureInput>) -> ApiRequest {
+    ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+        token: token.into(),
+        proof_id: Some(id),
+        approve: true,
+        message: String::new(),
+        signature,
+        turnstile_token: PASS.into(),
+    })
+}
+
+#[test]
+fn print_quotes_pin_rounding_optional_fees_minimum_and_input_bounds() {
+    let rates = PrintRates::default();
+    assert_eq!(rates.print_price_cents(10.0, 2400, 15), 795);
+    assert_eq!(rates.print_price_cents(60.0, 14_400, 30), 2172);
+    assert_eq!(rates.print_price_cents(300.0, 36_000, 48), 4995);
+    for grams in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(
+            rates.print_price_cents(grams, 60, 900),
+            rates.print_price_cents(0.0, 60, 600)
+        );
+    }
+    let list = PriceList::default();
+    let custom = list.print_quote(Some(PrintTier::Medium), 2.0, 300, 0, false);
+    assert_eq!(custom.len(), 2);
+    assert_eq!(custom[1].description, "Design fee, medium");
+    assert_eq!(custom[1].unit_price_cents, 5000);
+    let raised = PriceList {
+        print_minimum_cents: 8000,
+        ..PriceList::default()
+    }
+    .print_quote(Some(PrintTier::Medium), 2.0, 300, 0, false);
+    assert_eq!(raised[0].unit_price_cents, 3000);
+    for (tier, reorder) in [
+        (None, false),
+        (Some(PrintTier::Ornament), false),
+        (Some(PrintTier::Medium), true),
+    ] {
+        let quote = list.print_quote(tier, 2.0, 300, 0, reorder);
+        assert_eq!(quote.len(), 1);
+        assert_eq!(quote[0].unit_price_cents, 1500);
+    }
+    assert_eq!(
+        PrintTier::from_print_size("Medium custom piece: synthetic"),
+        Some(PrintTier::Medium)
+    );
+    assert_eq!(PrintTier::from_print_size("Unknown custom piece"), None);
+    assert_eq!(PrintProof::new(61.26, 14_703).unwrap().grams_tenths, 613);
+    assert!(PrintProof::new(5000.0, 7 * 86_400).is_ok());
+    assert!(PrintProof::new(5000.1, 7 * 86_400).is_err());
+    assert!(PrintProof::new(5000.0, 7 * 86_400 + 1).is_err());
+    assert!(PrintProof::new(-0.1, 0).is_err());
+    assert!(PrintProof::new(f64::NAN, 0).is_err());
+}
+
+#[tokio::test]
+async fn print_rates_round_trip_only_through_admin_and_bad_save_leaves_old_value() {
+    let env = TestEnv::new();
+    let rates = PrintRates {
+        filament_cents_per_kg: 0,
+        machine_cents_per_hour: MAX_LIST_PRICE_CENTS,
+        hands_on_cents_per_hour: 4500,
+        markup_percent: 500,
+    };
+    let put = |rates| {
+        ApiRequest::new("PUT", "/api/admin/prices").json(&PriceList {
+            print_rates: Some(rates),
+            ..PriceList::default()
+        })
+    };
+    let get = |path| ApiRequest::new("GET", path);
+    assert!(
+        serde_json::from_value::<PriceList>(json!({}))
+            .unwrap()
+            .print_rates
+            .is_none()
+    );
+    assert_eq!(env.admin(put(rates)).await.status, 200);
+    for bad in [
+        PrintRates {
+            filament_cents_per_kg: -1,
+            ..rates
+        },
+        PrintRates {
+            machine_cents_per_hour: MAX_LIST_PRICE_CENTS + 1,
+            ..rates
+        },
+        PrintRates {
+            hands_on_cents_per_hour: -1,
+            ..rates
+        },
+        PrintRates {
+            markup_percent: -1,
+            ..rates
+        },
+        PrintRates {
+            markup_percent: 501,
+            ..rates
+        },
+    ] {
+        assert_eq!(env.admin(put(bad)).await.status, 400);
+    }
+    let admin = env.admin(get("/api/admin/prices")).await;
+    assert_eq!(admin.status, 200);
+    assert_eq!(admin.json_value()["print_rates"], json!(rates));
+    let public = env.call(get("/api/prices")).await;
+    assert_eq!(public.status, 200);
+    assert!(public.json_value().get("print_rates").is_none());
+}
+
+#[tokio::test]
+async fn print_proof_upload_rejects_bad_inputs_and_stores_only_normalized_metadata() {
+    let env = TestEnv::new();
+    let custom = place_custom_print(&env).await;
+    let banner = env.place().await;
+    let p = PrintProof::new(60.1, 14_703).unwrap();
+    let data = serde_json::to_vec(&p).unwrap();
+    for (number, bytes) in [
+        (custom.order_number.as_str(), &b"not JSON"[..]),
+        (
+            custom.order_number.as_str(),
+            &b"{\"grams_tenths\":50001,\"seconds\":60}"[..],
+        ),
+        (banner.order_number.as_str(), data.as_slice()),
+    ] {
+        assert_eq!(
+            env.admin(proof_req(number, orders::PRINT_PROOF_TYPE, bytes, ""))
+                .await
+                .status,
+            400
+        );
+    }
+    assert!(env.store.state.borrow().proofs.is_empty());
+    let padded = format!("  {}  ", String::from_utf8(data.clone()).unwrap());
+    let r = env
+        .admin(proof_req(
+            &custom.order_number,
+            orders::PRINT_PROOF_TYPE,
+            padded.as_bytes(),
+            "Synthetic slice",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let r = env.status(&custom.status_token).await;
+    assert_eq!(r.status, 200);
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.proofs[0].print, Some(p));
+    assert!(r.json_value().get("print_price").is_none());
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/proofs/{}", v.proofs[0].id),
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, data);
+}
+
+#[tokio::test]
+async fn model_approval_does_not_start_production_then_priced_print_approval_does() {
+    let env = TestEnv::new();
+    let o = place_custom_print(&env).await;
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic model",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let model = d.view.proofs.last().unwrap().id;
+    let r = env
+        .call(approve_print_step(&o.status_token, model, None))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Confirmed);
+    assert!(v.signed_at.is_none());
+    assert_eq!(
+        v.proofs.iter().find(|p| p.id == model).unwrap().state,
+        ProofState::Approved
+    );
+    let invoice_notices = || {
+        env.notices.0.borrow().iter().filter(|n| matches!(n, Notice::InvoiceWaiting{order_number} if *order_number == o.order_number)).count()
+    };
+    let invoice_mails = || {
+        env.mails
+            .0
+            .borrow()
+            .iter()
+            .filter(|(_, c)| matches!(c, Confirmation::Invoice { .. }))
+            .count()
+    };
+    assert_eq!((invoice_notices(), invoice_mails()), (0, 0));
+    let bytes = serde_json::to_vec(&PrintProof::new(60.0, 14_400).unwrap()).unwrap();
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::PRINT_PROOF_TYPE,
+            &bytes,
+            "Synthetic slice",
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let print = d.view.proofs.iter().find(|p| p.print.is_some()).unwrap().id;
+    let before = env.status(&o.status_token).await.json_value();
+    assert_eq!(
+        env.call(approve_print_step(&o.status_token, print, sig_for(true)))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(env.status(&o.status_token).await.json_value(), before);
+    assert_eq!((invoice_notices(), invoice_mails()), (0, 0));
+    let items = vec![InvoiceItem {
+        description: "Synthetic print".into(),
+        quantity: 1,
+        unit_price_cents: 2172,
+    }];
+    let r = env
+        .admin(patch(
+            &o.order_number,
+            &AdminUpdate {
+                invoice_items: Some(items.clone()),
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let r = env.status(&o.status_token).await;
+    assert_eq!(r.json_value()["print_price"], json!(items));
+    assert_eq!(
+        env.call(approve_print_step(&o.status_token, print, None))
+            .await
+            .status,
+        400
+    );
+    let r = env
+        .call(approve_print_step(&o.status_token, print, sig_for(true)))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::InProgress);
+    assert!(v.signed_at.is_some());
+    assert_eq!(
+        v.proofs.iter().find(|p| p.id == print).unwrap().state,
+        ProofState::Approved
+    );
+    assert_eq!(invoice_mails(), 1);
+}
+
+#[tokio::test]
+async fn model_approval_ignores_an_unused_signature() {
+    let env = TestEnv::new();
+    let o = place_custom_print(&env).await;
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic model",
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let model = d.view.proofs.last().unwrap().id;
+    let r = env
+        .call(approve_print_step(
+            &o.status_token,
+            model,
+            Some(SignatureInput::default()),
+        ))
+        .await;
+    assert_eq!(
+        r.status, 200,
+        "optional signature must be ignored for model approval"
+    );
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Confirmed);
+}
