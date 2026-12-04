@@ -142,7 +142,7 @@ fn hoksi_section() -> AnyView {
                     />
                 </h2>
                 <p class="fluid-text-lg-xl mx-auto mt-5 max-w-xl text-lg font-semibold md:text-xl">
-                    "Custom hand-painted banners, painted balls and 3D prints, made to order."
+                    "Custom hand-painted banners, painted balls and 3D printed ornaments, made to order."
                 </p>
                 <ul class="mx-auto mt-8 grid max-w-4xl grid-cols-3 gap-3 md:gap-5" aria-label="Recent Hoksi Haus work">
                     {GALLERY

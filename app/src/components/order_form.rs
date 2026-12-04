@@ -80,7 +80,7 @@ fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
         }
         OrderKind::PaintedBall => "Price confirmed after your request".to_owned(),
         OrderKind::Print3d => {
-            format!("Up to {MAX_3D_PRINT_COLORS} colours. Price confirmed after your request")
+            format!("Ornaments, up to {MAX_3D_PRINT_COLORS} colours. Price confirmed after your request")
         }
     }
 }
@@ -564,7 +564,7 @@ pub fn OrderForm() -> impl IntoView {
                 <legend class="hoksi-label">{format!("Colours (up to {MAX_3D_PRINT_COLORS})")}</legend>
                 <p id="order-print-colors-hint" class="hoksi-hint">
                     {format!(
-                        "One colour per box, for example red or white. The printer can use up to {MAX_3D_PRINT_COLORS} colours in one print for now.",
+                        "One colour per box, for example red or white. Each ornament can use up to {MAX_3D_PRINT_COLORS} colours for now.",
                     )}
                 </p>
                 <div class="grid gap-2 sm:grid-cols-2 mt-1.5">
@@ -622,15 +622,6 @@ pub fn OrderForm() -> impl IntoView {
                 }}
                 {errors.view("print_colors")}
             </fieldset>
-            {text_input(
-                "print_size",
-                "Rough size (optional)",
-                "text",
-                "off",
-                print_size,
-                Some(("order-print-size-hint", "For example, about 10 cm tall.")),
-                false,
-            )}
         }
         .into_any(),
     }

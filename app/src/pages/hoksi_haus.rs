@@ -13,8 +13,8 @@ use orders::form::BannerSize;
 pub fn meta() -> PageMeta {
     PageMeta::new(
         "/hoksi-haus",
-        "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Prints",
-        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls and custom 3D prints. Request yours with the order form on this page.",
+        "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Printed Ornaments",
+        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls and custom 3D printed ornaments. Request yours with the order form on this page.",
     )
 }
 
@@ -37,7 +37,7 @@ pub fn Page() -> impl IntoView {
                     />
                 </h1>
                 <p class="fluid-text-lg-xl mt-6 max-w-xl text-lg font-semibold md:text-xl">
-                    "Custom hand-painted banners, painted balls and 3D prints for birthdays, holidays, graduations, teams and every kind of celebration."
+                    "Custom hand-painted banners, painted balls and 3D printed ornaments for birthdays, holidays, graduations, teams and every kind of celebration."
                 </p>
                 <div class="mt-6 flex flex-wrap justify-center gap-3">
                     <a href="#how-to-order" class="hoksi-button">"how to order"</a>
@@ -128,16 +128,16 @@ pub fn Page() -> impl IntoView {
                         "Volleyballs, footballs, basketballs and more, painted by hand with names, numbers and team colours. Bring your own ball or ask Hoksi Haus to buy one for you."
                     </p>
                     <h3 class="mt-5 text-lg font-black lowercase">
-                        "custom 3D prints "
+                        "custom 3D printed ornaments "
                         <span class="hoksi-badge">"new"</span>
                     </h3>
                     <p class="mt-1">
                         {format!(
-                            "Made to your idea, printed in up to {MAX_3D_PRINT_COLORS} colours.",
+                            "Ornaments made to your idea, printed in up to {MAX_3D_PRINT_COLORS} colours.",
                         )}
                     </p>
                     <p class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4 font-semibold">
-                        "Prices for balls and 3D prints are confirmed by email after your request."
+                        "Prices for balls and ornaments are confirmed by email after your request."
                     </p>
                 </div>
             </div>

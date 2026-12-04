@@ -87,7 +87,7 @@ pub fn Page() -> impl IntoView {
                     "The " <a href="/hoksi-haus">"Hoksi Haus"</a>
                     " order form sends your answers to the site's own server (a Cloudflare Worker), which \
                      stores them in a Cloudflare D1 database. This covers painted banners, painted balls \
-                     and custom 3D prints. Your name, email address, phone number, address \
+                     and custom 3D printed ornaments. Your name, email address, phone number, address \
                      and design notes are encrypted when they're stored."
                 </p>
                 <p>
@@ -110,12 +110,11 @@ pub fn Page() -> impl IntoView {
                 <ul>
                     <li>
                         <strong>"What's collected:"</strong>
-                        " what you'd like made (a banner, a painted ball or a 3D print), your name, email \
+                        " what you'd like made (a banner, a painted ball or a 3D printed ornament), your name, email \
                          address, phone number (optional), your address if you'd like it delivered, the date \
                          you need it, the occasion, your design ideas, whether you need it within a week, and \
                          how you'd like to receive it and pay. Depending on what you order, also the banner \
-                         size, the kind of ball and whether Hoksi Haus should buy it, or the 3D print's colours \
-                         and size. You also say whether Hoksi Haus may photograph your order and share the \
+                         size, the kind of ball and whether Hoksi Haus should buy it, or the ornament's colours. You also say whether Hoksi Haus may photograph your order and share the \
                          photos on social media."
                     </li>
                     <li>

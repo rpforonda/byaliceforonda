@@ -148,7 +148,7 @@ pub fn Page() -> impl IntoView {
                     "media & collaboration inquiry"
                 </h2>
                 <p class="mx-auto mt-4 max-w-xl text-center">
-                    "For companies and media. Looking for custom art or a 3D print instead? Order from "
+                    "For companies and media. Looking for custom art or a 3D printed ornament instead? Order from "
                     <a href="/hoksi-haus" class="font-semibold underline underline-offset-2">"Hoksi Haus"</a> "."
                 </p>
                 <div class="mx-auto mt-6 max-w-2xl">

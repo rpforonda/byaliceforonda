@@ -1,7 +1,7 @@
 # catchupwithalice.com
 
 Site for artist and author **Alice Foronda**: brand collaborations and media inquiries, the
-book (sold on Amazon), and **Hoksi Haus** custom art and 3D print orders.
+book (sold on Amazon), and **Hoksi Haus** custom art and 3D printed ornament orders (fully custom 3D models are not offered yet).
 
 This branch rebuilds the site in **Leptos** (Rust) and replaces the Google Form with a small
 **Rust Cloudflare Worker** backed by **D1**. It is meant to run on Cloudflare's free plan. The

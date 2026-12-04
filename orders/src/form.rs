@@ -1,5 +1,5 @@
 //! The order form: fields, choices and validation. Field names and choices follow the Google
-//! Form ("Banner Order Form") the site used before; 3D prints are new.
+//! Form ("Banner Order Form") the site used before; 3D printed ornaments are new.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,8 @@ pub enum OrderKind {
     Banner,
     /// Hand-painted ball.
     PaintedBall,
-    /// Custom 3D print, at most [`MAX_3D_PRINT_COLORS`] colours.
+    /// Custom 3D printed ornament, at most [`MAX_3D_PRINT_COLORS`] colours. Fully custom 3D
+    /// models are not offered yet (no pricing for them).
     Print3d,
 }
 
@@ -26,7 +27,7 @@ impl OrderKind {
         match self {
             OrderKind::Banner => "Painted banner",
             OrderKind::PaintedBall => "Painted ball",
-            OrderKind::Print3d => "Custom 3D print",
+            OrderKind::Print3d => "Custom 3D printed ornament",
         }
     }
 }
@@ -183,7 +184,8 @@ pub struct OrderRequest {
     pub buy_ball: bool,
     /// 3D print only: one entry per colour, at most [`MAX_3D_PRINT_COLORS`].
     pub print_colors: Vec<String>,
-    /// 3D print only: rough size, e.g. "about 10 cm tall".
+    /// 3D print only: rough size. No longer asked on the form (ornaments have a set size);
+    /// kept so older orders still read.
     pub print_size: String,
     /// Themes, colours, characters, wording: what to make.
     pub design: String,
@@ -353,7 +355,7 @@ impl OrderRequest {
                     e.push(FieldError::new(
                         "print_colors",
                         format!(
-                            "3D prints can have at most {MAX_3D_PRINT_COLORS} colours for now."
+                            "3D printed ornaments can have at most {MAX_3D_PRINT_COLORS} colours for now."
                         ),
                     ));
                 } else if colors.iter().any(|c| c.chars().count() > 40) {
