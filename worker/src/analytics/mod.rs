@@ -3,7 +3,7 @@
 //! the admin dashboard and the few public figures on the collaborate page from that stored data.
 //!
 //! Each platform has its own module and its own metric names. Nothing adds one platform's reach
-//! to another's views; the only combined figure is followers.
+//! to another's views, and followers are shown per platform, never added up.
 //!
 //! Without the `ANALYTICS_DB` binding every analytics endpoint answers 503 and the cron skips
 //! collection, so the Worker deploys and runs the same with or without it.
@@ -1038,14 +1038,12 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
     let from = utc_date(now - PUBLIC_DAYS * DAY_MS);
     let accounts = store.analytics_accounts().await.map_err(store_err)?;
     let mut out = PublicStats::default();
-    let mut combined = 0u64;
     for p in Platform::ALL {
         let daily = store.daily_since(p, &from).await.map_err(store_err)?;
         let l = latest(&daily);
         let Some((day, followers)) = l.get(metric::FOLLOWERS).copied() else {
             continue;
         };
-        combined += followers.max(0.0) as u64;
         if out.as_of.as_deref().is_none_or(|d| d < day) {
             out.as_of = Some(day.to_string());
         }
@@ -1068,7 +1066,6 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
             stats,
         });
     }
-    out.combined_followers = (!out.platforms.is_empty()).then_some(combined);
     Ok(out)
 }
 

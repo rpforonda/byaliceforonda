@@ -2,8 +2,8 @@
 //! metrics each platform reports.
 //!
 //! Every platform keeps its own metric names. Instagram's `reach` and TikTok's `views` measure
-//! different things, so nothing here adds them together; the one combined figure is followers,
-//! which mean the same on every platform.
+//! different things, and even followers are separate audiences, so no figure from one platform is
+//! ever added to another's.
 //!
 //! - `GET  /api/stats` → [`PublicStats`] (public, cached; the few figures shown to brands)
 //! - `GET  /api/admin/analytics` → [`AdminAnalytics`]
@@ -168,8 +168,6 @@ pub struct Stat {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PublicStats {
-    /// Followers on every platform that has a figure, added up (the only combined number).
-    pub combined_followers: Option<u64>,
     /// The latest day any figure is from (YYYY-MM-DD).
     pub as_of: Option<String>,
     pub platforms: Vec<PublicPlatform>,

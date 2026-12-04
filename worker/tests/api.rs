@@ -1905,7 +1905,7 @@ async fn analytics_needs_the_instagram_app_before_connecting() {
     let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
     assert_eq!(r.status, 200);
     assert_eq!(r.json_value()["platforms"], json!([]));
-    assert_eq!(r.json_value()["combined_followers"], Value::Null);
+    assert!(r.json_value().get("combined_followers").is_none());
 }
 
 #[tokio::test]
@@ -1978,7 +1978,8 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     // Brands see followers, reach and engagement rate, never views added to reach.
     let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
     let s: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(s.combined_followers, Some(1200));
+    // Each platform's followers stand alone; nothing adds them across platforms.
+    assert!(!String::from_utf8_lossy(&r.body).contains("combined"));
     assert_eq!(s.as_of.as_deref(), Some("2026-12-02"));
     let keys: Vec<&str> = s.platforms[0]
         .stats
