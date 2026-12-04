@@ -61,8 +61,8 @@ pub fn photo_ratio(p: &GalleryPhoto) -> f64 {
     f64::from(p.width.max(1)) / f64::from(p.height.max(1))
 }
 
-/// The full-size popover's id, from the photo's file name: "banner-under-the-sea-full" for
-/// `.../under-the-sea-full.jpg`, "banner-12" for the upload `/api/gallery/12`.
+/// The full-size popover's id, from the photo's file name: "banner-under-the-sea-photo" for
+/// `.../under-the-sea-photo.jpg`, "banner-12" for the upload `/api/gallery/12`.
 pub fn photo_id(p: &GalleryPhoto) -> String {
     let name = p.src.rsplit('/').next().unwrap_or_default();
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
@@ -116,25 +116,25 @@ pub fn use_gallery() -> RwSignal<Vec<GalleryPhoto>> {
 /// the page. Keep the photos family-friendly.
 const GALLERY: &[Photo] = &[
     Photo {
-        file: "under-the-sea-full.jpg",
+        file: "under-the-sea-photo.jpg",
         title: "Under the sea",
         alt: "A long kraft-paper banner with a mint-and-white striped border. It reads “Oneder the Sea” in white script and “Happy Birthday Dominic!” in blue, with a dolphin, a seal and a striped fish in party hats, plus shells, starfish and bubbles.",
-        width: 1546,
-        height: 906,
+        width: 1600,
+        height: 1200,
     },
     Photo {
-        file: "birthday-bunting-full.jpg",
+        file: "birthday-bunting-photo.jpg",
         title: "Birthday bunting",
         alt: "A kraft-paper banner with a white grid pattern and a pale yellow center, strung with colorful bunting and stars. It reads “Happy Birthday” in multicolored letters and “Adrian + Tobi” in script, with a puppy holding a balloon.",
-        width: 1600,
-        height: 739,
+        width: 1200,
+        height: 1600,
     },
     Photo {
-        file: "senior-sunrise-full.jpg",
+        file: "senior-sunrise-photo.jpg",
         title: "Senior sunrise",
         alt: "A kraft-paper banner with a big orange half sun and its rays. It reads “senior sunrise” in white script and “SHS Class of 2027” on the sun, with colorful squiggles and stars.",
-        width: 1443,
-        height: 850,
+        width: 1200,
+        height: 1600,
     },
     Photo {
         file: "halloween-birthday-1.jpg",
@@ -144,24 +144,24 @@ const GALLERY: &[Photo] = &[
         height: 1600,
     },
     Photo {
-        file: "ninja-academy-3-full.jpg",
+        file: "ninja-academy-3.jpg",
         title: "Ninja training academy",
         alt: "A kraft-paper banner with a row of red, yellow, blue and green toy bricks along the top and three ninja figures in red, blue and green. It reads “Ninjago Ninja Training Academy”.",
-        width: 1402,
-        height: 730,
+        width: 1200,
+        height: 1600,
     },
     Photo {
-        file: "painted-football-1-cut.jpg",
+        file: "painted-football-1.jpg",
         title: "Painted football (1 of 2)",
-        alt: "A hand-painted American football in brown and gold. It reads “Zane” in black on a gold panel and “class of 2027” in script.",
-        width: 1110,
-        height: 660,
+        alt: "A hand-painted American football in brown and gold, held up in one hand. It reads “Zane” in black on a gold panel and “class of 2027” in script.",
+        width: 1200,
+        height: 1600,
     },
     Photo {
-        file: "painted-football-2-cut.jpg",
+        file: "painted-football-2.jpg",
         title: "Painted football (2 of 2)",
-        alt: "The painted football turned to show a black panther’s head on gold and the letters “SHS”.",
-        width: 905,
-        height: 570,
+        alt: "The painted football, held up in one hand and turned to show a black panther’s head on gold and the letters “SHS”.",
+        width: 1200,
+        height: 1600,
     },
 ];
