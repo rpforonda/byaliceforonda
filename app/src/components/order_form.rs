@@ -80,7 +80,10 @@ fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
                 price_label(max),
             )
         }
-        OrderKind::PaintedBall => "Price confirmed after your request".to_owned(),
+        OrderKind::PaintedBall => match prices.ball_from_cents {
+            Some(c) => format!("From {}, confirmed after your request", price_label(c)),
+            None => "Price confirmed after your request".to_owned(),
+        },
         OrderKind::Print3d => {
             format!(
                 "Ornaments or custom pieces in 3 sizes, up to {MAX_3D_PRINT_COLORS} colours. Price quoted after your request"
@@ -570,7 +573,7 @@ pub fn OrderForm() -> impl IntoView {
                 "Ornament or custom piece?",
                 &PrintTier::ALL,
                 |t, _| t.label().to_owned(),
-                Some(|t, _| t.summary()),
+                Some(|t, p| t.summary(p)),
                 print_tier,
                 errors,
                 "grid gap-2 sm:grid-cols-2 mt-1.5",

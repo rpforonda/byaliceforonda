@@ -128,7 +128,13 @@ pub fn Page() -> impl IntoView {
                         "Volleyballs, footballs, basketballs and more, painted by hand with names, numbers and team colours. Bring your own ball or ask Hoksi Haus to buy one for you."
                     </p>
                     <p class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4 font-semibold">
-                        "Prices for balls are confirmed by email after your request."
+                        {move || match prices.get().ball_from_cents {
+                            Some(c) => format!(
+                                "From {}. The final price is confirmed by email after your request.",
+                                price_label(c),
+                            ),
+                            None => "Prices for balls are confirmed by email after your request.".to_owned(),
+                        }}
                     </p>
                 </div>
 
@@ -154,7 +160,7 @@ pub fn Page() -> impl IntoView {
                         <tbody>
                             {PrintTier::CUSTOM
                                 .iter()
-                                .map(|t| {
+                                .map(|&t| {
                                     let name = t.label().split(' ').next().unwrap_or_default();
                                     view! {
                                         <tr class="border-b border-[#3c1f08]/15 last:border-0">
@@ -165,7 +171,9 @@ pub fn Page() -> impl IntoView {
                                                     {format!("{} h printing", t.max_hours())}
                                                 </span>
                                             </td>
-                                            <td class="py-2.5 text-right font-bold">{t.design_fee().unwrap_or_default()}</td>
+                                            <td class="py-2.5 text-right font-bold">
+                                                {move || t.design_fee(&prices.get()).unwrap_or_default()}
+                                            </td>
                                         </tr>
                                     }
                                 })
@@ -179,7 +187,17 @@ pub fn Page() -> impl IntoView {
                         <li>"The price is then fixed and the invoice is emailed."</li>
                     </ol>
                     <p class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4 font-semibold">
-                        "Reorders of the same design skip the design fee. The minimum order is €15. Ornament prices are confirmed by email after your request."
+                        {move || {
+                            let p = prices.get();
+                            let ornaments = match p.ornament_from_cents {
+                                Some(c) => format!("Ornaments start at {}.", price_label(c)),
+                                None => "Ornament prices are confirmed by email after your request.".to_owned(),
+                            };
+                            format!(
+                                "Reorders of the same design skip the design fee. The minimum order is {}. {ornaments}",
+                                price_label(p.print_minimum_cents),
+                            )
+                        }}
                     </p>
                 </div>
             </div>

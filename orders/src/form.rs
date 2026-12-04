@@ -172,23 +172,32 @@ impl PrintTier {
         }
     }
     /// One-off design fee for a custom piece, in euros ("from" for large). None for ornaments.
-    pub fn design_fee(self) -> Option<&'static str> {
-        match self {
-            PrintTier::Ornament => None,
-            PrintTier::Small => Some("€20"),
-            PrintTier::Medium => Some("€50"),
-            PrintTier::Large => Some("from €90"),
-        }
+    /// "€20", or "from €90" for the large size (its design work varies most); `None` for
+    /// ornaments. From the price list set on the admin page.
+    pub fn design_fee(self, prices: &crate::api::PriceList) -> Option<String> {
+        let i = PrintTier::CUSTOM.iter().position(|t| *t == self)?;
+        let fee = crate::api::price_label(prices.design_fee_cents[i]);
+        Some(if self == PrintTier::Large {
+            format!("from {fee}")
+        } else {
+            fee
+        })
     }
     /// One line for the form and the admin page.
-    pub fn summary(self) -> String {
+    pub fn summary(self, prices: &crate::api::PriceList) -> String {
         match self {
-            PrintTier::Ornament => "Made from a Hoksi Haus template".to_owned(),
+            PrintTier::Ornament => match prices.ornament_from_cents {
+                Some(c) => format!(
+                    "Made from a Hoksi Haus template, from {}",
+                    crate::api::price_label(c)
+                ),
+                None => "Made from a Hoksi Haus template".to_owned(),
+            },
             t => format!(
                 "Up to {}, at most {} hours of printing. Design fee {}",
                 t.max_size(),
                 t.max_hours(),
-                t.design_fee().unwrap_or_default()
+                t.design_fee(prices).unwrap_or_default()
             ),
         }
     }

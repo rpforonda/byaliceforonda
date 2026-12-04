@@ -932,15 +932,18 @@ fn euro_input(cents: i64) -> String {
     }
 }
 
-/// The studio's price list: banner sizes and add-ons, shown on the Hoksi Haus page and the order
-/// form, and used to fill in new invoices.
+/// The studio's price list: banners and add-ons, painted balls and 3D prints, shown on the Hoksi
+/// Haus page and the order form, and used to fill in new invoices.
 #[component]
 fn AdminPrices(ctx: Ctx) -> impl IntoView {
     use orders::api::PriceList;
-    use orders::form::BannerSize;
+    use orders::form::{BannerSize, PrintTier};
 
-    // Text fields: 5 banner sizes, rush fee, details from, details to.
-    let fields: [RwSignal<String>; 8] = std::array::from_fn(|_| RwSignal::new(String::new()));
+    // Text fields, in this order: 5 banner sizes, rush fee, details from, details to, ball from,
+    // ornament from, 3 design fees, 3D print minimum. Ball and ornament may be left empty.
+    const N: usize = 14;
+    const OPTIONAL: [usize; 2] = [8, 9];
+    let fields: [RwSignal<String>; N] = std::array::from_fn(|_| RwSignal::new(String::new()));
     let loaded = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(String::new());
@@ -951,6 +954,12 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
         fields[5].set(euro_input(p.rush_fee_cents));
         fields[6].set(euro_input(p.detail_from_cents));
         fields[7].set(euro_input(p.detail_to_cents));
+        fields[8].set(p.ball_from_cents.map(euro_input).unwrap_or_default());
+        fields[9].set(p.ornament_from_cents.map(euro_input).unwrap_or_default());
+        for (i, c) in p.design_fee_cents.iter().enumerate() {
+            fields[10 + i].set(euro_input(*c));
+        }
+        fields[13].set(euro_input(p.print_minimum_cents));
     };
 
     let open = move |_| {
@@ -966,21 +975,30 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let mut cents = [0i64; 8];
+        let mut cents = [None::<i64>; N];
         for (i, f) in fields.iter().enumerate() {
-            match parse_euro(&f.get_untracked()) {
-                Some(c) => cents[i] = c,
+            let text = f.get_untracked();
+            if text.trim().is_empty() && OPTIONAL.contains(&i) {
+                continue;
+            }
+            match parse_euro(&text) {
+                Some(c) => cents[i] = Some(c),
                 None => {
                     message.set("Check the prices: use numbers like 35 or 12,50.".into());
                     return;
                 }
             }
         }
+        let c = |i: usize| cents[i].unwrap_or_default();
         let list = PriceList {
-            banner_cents: [cents[0], cents[1], cents[2], cents[3], cents[4]],
-            rush_fee_cents: cents[5],
-            detail_from_cents: cents[6],
-            detail_to_cents: cents[7],
+            banner_cents: [c(0), c(1), c(2), c(3), c(4)],
+            rush_fee_cents: c(5),
+            detail_from_cents: c(6),
+            detail_to_cents: c(7),
+            ball_from_cents: cents[8],
+            ornament_from_cents: cents[9],
+            design_fee_cents: [c(10), c(11), c(12)],
+            print_minimum_cents: c(13),
         };
         let problems = list.validate();
         if !problems.is_empty() {
@@ -1030,6 +1048,27 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
                     {field(5, "Rush fee".into())}
                     {field(6, "Detailed characters or borders, from".into())}
                     {field(7, "Detailed characters or borders, to".into())}
+                </div>
+                <h3 class="mt-4 font-black lowercase">"painted balls and ornaments"</h3>
+                <p class="text-xs">
+                    "Leave empty to say the price is confirmed by email after the request."
+                </p>
+                <div class="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {field(8, "Painted balls, from".into())}
+                    {field(9, "3D ornaments, from".into())}
+                </div>
+                <h3 class="mt-4 font-black lowercase">"custom 3D prints"</h3>
+                <div class="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    {PrintTier::CUSTOM
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| {
+                            let size = t.label().split(' ').next().unwrap_or_default();
+                            let from = if *t == PrintTier::Large { " (shown as \"from\")" } else { "" };
+                            field(10 + i, format!("Design fee, {}{from}", size.to_lowercase()))
+                        })
+                        .collect_view()}
+                    {field(13, "Minimum order".into())}
                 </div>
                 <div class="mt-3 flex flex-wrap items-center gap-3">
                     <button

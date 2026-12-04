@@ -651,6 +651,7 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let delivery = r
         .delivery
         .ok_or_else(|| one_field("delivery", "Please choose pick-up or delivery."))?;
+    let prices = ctx.price_list().await?;
     let now = ctx.now();
     let address = if delivery == Delivery::Delivery {
         r.address.trim()
@@ -699,7 +700,7 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         },
         print_size: if kind == OrderKind::Print3d {
             match r.print_tier {
-                Some(tier) => format!("{}: {}", tier.label(), tier.summary()),
+                Some(tier) => format!("{}: {}", tier.label(), tier.summary(&prices)),
                 None => r.print_size.trim().to_string(),
             }
         } else {

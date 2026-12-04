@@ -40,7 +40,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::form::{BallType, BannerSize, Delivery, FieldError, Occasion, OrderKind, Payment};
+use crate::form::{
+    BallType, BannerSize, Delivery, FieldError, Occasion, OrderKind, Payment, PrintTier,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -372,6 +374,14 @@ pub struct PriceList {
     /// "Detailed characters or borders" add-on, from and to.
     pub detail_from_cents: i64,
     pub detail_to_cents: i64,
+    /// Painted balls "from" this price; `None`: confirmed by email after the request.
+    pub ball_from_cents: Option<i64>,
+    /// 3D-printed ornaments "from" this price; `None`: confirmed by email after the request.
+    pub ornament_from_cents: Option<i64>,
+    /// Design fees for custom 3D prints, small, medium and large ([`PrintTier::CUSTOM`]).
+    pub design_fee_cents: [i64; 3],
+    /// Smallest 3D print order.
+    pub print_minimum_cents: i64,
 }
 
 impl Default for PriceList {
@@ -382,6 +392,10 @@ impl Default for PriceList {
             rush_fee_cents: 1500,
             detail_from_cents: 1000,
             detail_to_cents: 2000,
+            ball_from_cents: None,
+            ornament_from_cents: None,
+            design_fee_cents: [2000, 5000, 9000],
+            print_minimum_cents: 1500,
         }
     }
 }
@@ -430,6 +444,23 @@ impl PriceList {
             e.push("Detailed characters or borders: check the prices.".into());
         } else if self.detail_from_cents > self.detail_to_cents {
             e.push("Detailed characters or borders: the first price must not be higher than the second.".into());
+        }
+        if !self.ball_from_cents.is_none_or(ok) {
+            e.push("Painted balls: check the price.".into());
+        }
+        if !self.ornament_from_cents.is_none_or(ok) {
+            e.push("Ornaments: check the price.".into());
+        }
+        for (t, c) in PrintTier::CUSTOM.iter().zip(self.design_fee_cents) {
+            if !ok(c) {
+                e.push(format!(
+                    "Design fee, {}: check the price.",
+                    t.label().to_lowercase()
+                ));
+            }
+        }
+        if !ok(self.print_minimum_cents) {
+            e.push("3D print minimum order: check the price.".into());
         }
         e
     }
@@ -784,6 +815,30 @@ mod money_tests {
         let partial: PriceList = serde_json::from_str(r#"{"rush_fee_cents":2000}"#).unwrap();
         assert_eq!(partial.rush_fee_cents, 2000);
         assert_eq!(partial.banner_cents, p.banner_cents);
+        // A list saved before 3D prices existed gets the defaults for them.
+        assert_eq!(partial.design_fee_cents, [2000, 5000, 9000]);
+        assert_eq!(partial.ball_from_cents, None);
+
+        use crate::form::PrintTier;
+        assert_eq!(PrintTier::Small.design_fee(&p).as_deref(), Some("€20"));
+        assert_eq!(PrintTier::Large.design_fee(&p).as_deref(), Some("from €90"));
+        assert_eq!(PrintTier::Ornament.design_fee(&p), None);
+        let set = PriceList {
+            ornament_from_cents: Some(800),
+            design_fee_cents: [2500, 5000, 9000],
+            ..p.clone()
+        };
+        assert!(PrintTier::Small.summary(&set).ends_with("Design fee €25"));
+        assert_eq!(
+            PrintTier::Ornament.summary(&set),
+            "Made from a Hoksi Haus template, from €8"
+        );
+        let bad = PriceList {
+            ball_from_cents: Some(-5),
+            design_fee_cents: [2000, MAX_LIST_PRICE_CENTS + 1, 9000],
+            ..p.clone()
+        };
+        assert_eq!(bad.validate().len(), 2);
     }
 
     #[test]
