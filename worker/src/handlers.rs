@@ -638,7 +638,11 @@ pub async fn respond(ctx: &Ctx<'_>, req: &ApiRequest) -> (ApiResponse, Option<Jo
     } else {
         route(ctx, req).await.map(|r| (r, None))
     };
-    routed.unwrap_or_else(|r| (r, None))
+    let (mut response, job) = routed.unwrap_or_else(|r| (r, None));
+    if req.method.eq_ignore_ascii_case("HEAD") {
+        response.body.clear();
+    }
+    (response, job)
 }
 
 fn is_lookup(req: &ApiRequest) -> bool {
@@ -672,7 +676,11 @@ pub async fn run_job(ctx: &Ctx<'_>, job: Job) -> R<()> {
 async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let path = req.path.trim_end_matches('/');
     let segs: Vec<&str> = path.split('/').skip(1).collect();
-    let m = req.method.to_ascii_uppercase();
+    // HEAD is answered as GET; `respond` then drops the body.
+    let mut m = req.method.to_ascii_uppercase();
+    if m == "HEAD" {
+        m = "GET".into();
+    }
     if segs.get(1) == Some(&"admin") {
         return admin(ctx, req, &m, &segs[2..]).await;
     }
