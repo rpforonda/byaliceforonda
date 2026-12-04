@@ -537,20 +537,53 @@ impl Ctx<'_> {
             signed_at: row.signed_at.clone(),
             delivery: Some(o.delivery),
             photo_permission: o.photo_permission,
-            proofs: proofs
-                .into_iter()
-                .map(|p| {
-                    Ok(ProofView {
+            print_price: if proofs
+                .iter()
+                .any(|p| p.content_type == orders::PRINT_PROOF_TYPE)
+            {
+                self.invoice_items(&o.pii)?
+            } else {
+                Vec::new()
+            },
+            proofs: {
+                let mut v = Vec::with_capacity(proofs.len());
+                for p in proofs {
+                    let print = if p.content_type == orders::PRINT_PROOF_TYPE {
+                        self.print_proof(p.id).await?
+                    } else {
+                        None
+                    };
+                    v.push(ProofView {
                         id: p.id,
                         created_at: p.created_at,
                         note: self.dec(&p.note)?,
                         state: p.state,
                         content_type: p.content_type,
-                    })
-                })
-                .collect::<R<Vec<_>>>()?,
+                        print,
+                    });
+                }
+                v
+            },
             messages,
         })
+    }
+
+    /// A print proof's numbers, or `None` if its data is gone or unreadable.
+    async fn print_proof(&self, proof_id: i64) -> R<Option<PrintProof>> {
+        let data = self
+            .store
+            .proof_data(proof_id)
+            .await
+            .map_err(store_err)?
+            .filter(|d| !d.is_empty());
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        Ok(
+            serde_json::from_slice::<PrintProof>(&self.dec_bytes(&data)?)
+                .ok()
+                .filter(PrintProof::is_valid),
+        )
     }
 
     /// The saved gallery, or `None` when it was never edited (the site's own photos show).
@@ -698,7 +731,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                 unavailable: ctx.unavailable_days().await?,
             },
         )),
-        ("GET", ["api", "prices"]) => Ok(json(200, &ctx.price_list().await?)),
+        ("GET", ["api", "prices"]) => Ok(json(200, &ctx.price_list().await?.public())),
         ("GET", ["api", "gallery"]) => Ok(json(200, &ctx.gallery().await?)),
         ("GET", ["api", "gallery", id]) => gallery_image(ctx, id).await,
         ("GET", ["api", "stats"]) => crate::analytics::public(ctx).await,
@@ -973,16 +1006,17 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             "Please choose the proof you're approving.",
         ));
     }
-    // Approving is signing the sales agreement.
-    let signature = if r.approve {
-        let sig = r.signature.clone().unwrap_or_default();
-        let problems = sig.validate();
-        if !problems.is_empty() {
-            return Err(field_error(problems));
+    // Approving is signing the sales agreement, except for a 3D model (checked below, once
+    // the proof's type is known): its print proof is signed later.
+    let mut signature = match (r.approve, &r.signature) {
+        (true, Some(sig)) => {
+            let problems = sig.validate();
+            if !problems.is_empty() {
+                return Err(field_error(problems));
+            }
+            Some(sig.clone())
         }
-        Some(sig)
-    } else {
-        None
+        _ => None,
     };
     ctx.keys()?;
     ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
@@ -1000,9 +1034,26 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             "This order is closed, so it can't take new messages. Please reply to our email instead.",
         ));
     }
+    let mut model_only = false;
     if let Some(pid) = r.proof_id {
         match ctx.store.proof_meta(pid).await.map_err(store_err)? {
-            Some(p) if p.order_id == row.id && p.state == ProofState::Pending => {}
+            Some(p) if p.order_id == row.id && p.state == ProofState::Pending => {
+                if r.approve && p.content_type == orders::MODEL_PROOF_TYPE {
+                    // Approving the model only: the print proof, with the price, comes next.
+                    model_only = true;
+                    signature = None;
+                } else if r.approve && signature.is_none() {
+                    return Err(field_error(SignatureInput::default().validate()));
+                } else if r.approve
+                    && p.content_type == orders::PRINT_PROOF_TYPE
+                    && ctx.invoice_items(&row.order.pii)?.is_empty()
+                {
+                    return Err(error(
+                        409,
+                        "The price for this print isn't ready yet. Please check back soon.",
+                    ));
+                }
+            }
             Some(p) if p.order_id == row.id => {
                 return Err(error(409, "That proof has already been answered."));
             }
@@ -1039,6 +1090,9 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     // Approving starts production (In progress, which sends the invoice). Asking for changes
     // on a proof that was waiting moves the order back to Confirmed while the studio revises.
     let next = proof.and(match status {
+        // The studio slices the approved model next, so it's back with them.
+        OrderStatus::AwaitingFeedback if model_only => Some(OrderStatus::Confirmed),
+        _ if model_only => None,
         _ if r.approve => Some(OrderStatus::InProgress),
         OrderStatus::AwaitingFeedback => Some(OrderStatus::Confirmed),
         _ => None,
@@ -1538,15 +1592,31 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
     let max = orders::MAX_PROOF_BYTES;
     let declared = up.content_type.trim().to_ascii_lowercase();
     let model = declared == orders::MODEL_PROOF_TYPE;
-    if !model && !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
+    let print = declared == orders::PRINT_PROOF_TYPE;
+    if !model && !print && !matches!(declared.as_str(), "image/jpeg" | "image/png" | "image/webp") {
         return Err(error(
             415,
-            "Proofs must be JPEG, PNG or WebP images, or an STL model.",
+            "Proofs must be JPEG, PNG or WebP images, an STL model, or a sliced G-code file.",
         ));
     }
     let data = base64::engine::general_purpose::STANDARD
         .decode(up.data.trim())
         .map_err(|_| error(400, "We couldn't read the image."))?;
+    // A print proof is only the slicer's numbers: stored in one fixed form.
+    let data = if print {
+        let p = serde_json::from_slice::<PrintProof>(&data)
+            .ok()
+            .filter(PrintProof::is_valid)
+            .ok_or_else(|| {
+                error(
+                    400,
+                    "The print details are damaged. Choose the G-code again.",
+                )
+            })?;
+        serde_json::to_vec(&p).map_err(|e| internal("json", e))?
+    } else {
+        data
+    };
     if data.len() > max {
         return Err(error(
             413,
@@ -1560,7 +1630,9 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
     if data.is_empty() {
         return Err(error(400, "The image is empty."));
     }
-    if model {
+    if print {
+        // Checked above.
+    } else if model {
         if !mesh_looks_whole(&data) {
             return Err(error(
                 400,
@@ -1583,6 +1655,9 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
     let row = ctx.reload(n).await?;
     if FeedbackWrite::CLOSED.contains(&row.order.status) {
         return Err(error(409, "This order is closed."));
+    }
+    if print && row.order.kind != OrderKind::Print3d {
+        return Err(error(400, "Print proofs are for 3D print orders."));
     }
     let now = ctx.now();
     let meta = ProofMeta {

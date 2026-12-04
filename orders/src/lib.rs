@@ -25,6 +25,12 @@ pub const MAX_PROOF_BYTES: usize = 1_500_000;
 /// app's `mesh` module), and the order page draws it. Its data is wiped when the order closes.
 pub const MODEL_PROOF_TYPE: &str = "model/x-hoksi-mesh";
 
+/// Content type of a print proof, the final proof for a custom 3D print once its model is
+/// approved: what PrusaSlicer says the print takes ([`api::PrintProof`] as JSON), read from the
+/// sliced file on the admin page. The G-code itself isn't uploaded. The customer sees it with
+/// the price, and approving it signs the agreement.
+pub const PRINT_PROOF_TYPE: &str = "application/x-hoksi-print+json";
+
 /// Status links stop working after this many days; customers can ask for a new one by email.
 pub const TOKEN_TTL_DAYS: i64 = 90;
 /// Completed or cancelled orders are deleted this many days after their last change.

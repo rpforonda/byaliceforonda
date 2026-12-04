@@ -163,6 +163,25 @@ impl PrintTier {
             PrintTier::Large => "20 × 20 × 20 cm",
         }
     }
+    /// "small", "medium", "large" or "ornament".
+    pub fn size_word(self) -> &'static str {
+        match self {
+            PrintTier::Ornament => "ornament",
+            PrintTier::Small => "small",
+            PrintTier::Medium => "medium",
+            PrintTier::Large => "large",
+        }
+    }
+
+    /// The tier an order was placed with, from its stored size text ("Medium custom piece: …").
+    /// `None` for orders from before the tiers.
+    pub fn from_print_size(text: &str) -> Option<PrintTier> {
+        PrintTier::ALL.into_iter().find(|t| {
+            text.strip_prefix(t.label())
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+    }
+
     /// Longest print time for one piece.
     pub fn max_hours(self) -> u32 {
         match self {

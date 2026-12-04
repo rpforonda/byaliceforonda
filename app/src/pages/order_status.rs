@@ -577,6 +577,23 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     let name = format!("Proof {number}");
     let token = ctx.token.get_untracked().unwrap_or_default();
     let note = proof.note.clone();
+    // A 3D model is approved on its own; the print proof after it carries the price and the
+    // signature.
+    let model = proof.content_type == orders::MODEL_PROOF_TYPE;
+    let print = proof.print;
+    let priced = move || {
+        ctx.order
+            .with(|o| o.as_ref().is_some_and(|o| !o.print_price.is_empty()))
+    };
+
+    let approve_model = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        send(ctx, Some(id), true, String::new(), None, error, move || {
+            ctx.notice.set(format!(
+                "Thanks! The model in proof {number} is approved. We'll send the final print details and price next."
+            ));
+        });
+    };
 
     let approve = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -638,8 +655,12 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
             <p class="text-sm">
                 "Sent " <time datetime=proof.created_at.clone()>{fmt_date(&proof.created_at)}</time>
             </p>
+            {if let Some(p) = print {
+                view! { <PrintDetails ctx=ctx print=p /> }.into_any()
+            } else {
+                view! {
             <div class="mt-3 overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
-                {if proof.content_type == orders::MODEL_PROOF_TYPE {
+                {if model {
                     view! {
                         <ModelViewer src=format!("/api/orders/proofs/{id}") token=token alt=name.clone() />
                     }
@@ -656,6 +677,9 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                     .into_any()
                 }}
             </div>
+                }
+                .into_any()
+            }}
             {(!note.is_empty()).then(|| view! { <p class="mt-3 whitespace-pre-line break-words">{note}</p> })}
             {(pending && decidable(ctx))
                 .then(|| {
@@ -666,12 +690,13 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                                 class="hoksi-button compact"
                                 aria-expanded=move || sign_open.get().to_string()
                                 aria-controls=format!("sign-form-{id}")
+                                prop:disabled=move || print.is_some() && !priced()
                                 on:click=move |_| {
                                     sign_open.update(|o| *o = !*o);
                                     changes_open.set(false);
                                 }
                             >
-                                "Approve this proof"
+                                {if model { "Approve this model" } else { "Approve this proof" }}
                             </button>
                             <button
                                 type="button"
@@ -686,10 +711,30 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                                 "Ask for changes"
                             </button>
                         </div>
+                        {model.then(|| view! {
+                            <form
+                                id=format!("sign-form-{id}")
+                                class="mt-4"
+                                class:hidden=move || !sign_open.get()
+                                on:submit=approve_model
+                                novalidate
+                            >
+                                <p class="font-semibold">
+                                    "Approving the model lets us prepare it for printing. Next you'll get the final print details and price to approve, and that's when you sign the sales agreement."
+                                </p>
+                                <button
+                                    type="submit"
+                                    class="hoksi-button compact mt-4"
+                                    prop:disabled=move || ctx.busy.get()
+                                >
+                                    {move || if ctx.busy.get() { "sending…" } else { "approve the model" }}
+                                </button>
+                            </form>
+                        })}
                         <form
                             id=format!("sign-form-{id}")
                             class="mt-4"
-                            class:hidden=move || !sign_open.get()
+                            class:hidden=move || model || !sign_open.get()
                             on:submit=approve
                             novalidate
                         >
@@ -752,6 +797,70 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                     }
                 })}
         </li>
+    }
+}
+
+/// A print proof: what the final print takes, and the price the studio set for it.
+#[component]
+fn PrintDetails(ctx: Ctx, print: orders::api::PrintProof) -> impl IntoView {
+    let colors = ctx.order.with_untracked(|o| {
+        o.as_ref()
+            .map(|o| o.print_colors.join(" and "))
+            .unwrap_or_default()
+    });
+    view! {
+        <div class="mt-3 rounded-xl border-2 border-[#3c1f08]/25 bg-white p-4">
+            <p class="font-bold">"The final print of your approved model"</p>
+            <p class="mt-1">{format!("{}, from the printer's estimate.", print.summary())}</p>
+            {(!colors.is_empty()).then(|| view! { <p class="mt-1">{format!("Colours: {colors}.")}</p> })}
+            {move || {
+                let items = ctx
+                    .order
+                    .with(|o| o.as_ref().map(|o| o.print_price.clone()).unwrap_or_default());
+                if items.is_empty() {
+                    view! {
+                        <p class="mt-3 font-semibold">
+                            "We'll add the price here shortly. You can approve once it's here."
+                        </p>
+                    }
+                    .into_any()
+                } else {
+                    let total: i64 = items.iter().map(orders::api::InvoiceItem::total_cents).sum();
+                    view! {
+                        <table class="mt-3 w-full text-sm">
+                            <caption class="sr-only">"Price"</caption>
+                            <tbody>
+                                {items
+                                    .into_iter()
+                                    .map(|i| {
+                                        let label = if i.quantity == 1 {
+                                            i.description.clone()
+                                        } else {
+                                            format!("{} × {}", i.quantity, i.description)
+                                        };
+                                        view! {
+                                            <tr>
+                                                <td class="py-1 pr-3">{label}</td>
+                                                <td class="py-1 text-right whitespace-nowrap">
+                                                    {orders::api::fmt_euro(i.total_cents())}
+                                                </td>
+                                            </tr>
+                                        }
+                                    })
+                                    .collect_view()}
+                                <tr class="border-t-2 border-[#3c1f08]/25 font-bold">
+                                    <td class="py-1 pr-3">"Total"</td>
+                                    <td class="py-1 text-right whitespace-nowrap">
+                                        {orders::api::fmt_euro(total)}
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    }
+                    .into_any()
+                }
+            }}
+        </div>
     }
 }
 

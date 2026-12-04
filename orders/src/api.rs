@@ -382,6 +382,10 @@ pub struct PriceList {
     pub design_fee_cents: [i64; 3],
     /// Smallest 3D print order.
     pub print_minimum_cents: i64,
+    /// What a print costs to make; `None` until saved on the admin page ([`PrintRates::default`]).
+    /// Admin only: [`PriceList::public`] leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_rates: Option<PrintRates>,
 }
 
 impl Default for PriceList {
@@ -396,7 +400,94 @@ impl Default for PriceList {
             ornament_from_cents: None,
             design_fee_cents: [2000, 5000, 9000],
             print_minimum_cents: 1500,
+            print_rates: None,
         }
+    }
+}
+
+/// What a custom 3D print costs to make, for pricing it from PrusaSlicer's filament weight and
+/// print time: (material + machine time) with allowances for waste and failed prints, plus
+/// hands-on time, then the markup. Euro cents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrintRates {
+    pub filament_cents_per_kg: i64,
+    pub machine_cents_per_hour: i64,
+    pub hands_on_cents_per_hour: i64,
+    /// Added on top of the cost: 30 means × 1.3.
+    pub markup_percent: i64,
+}
+
+impl Default for PrintRates {
+    /// Prusament PETG at €30.85/kg, €1 per machine hour, €20 per hands-on hour, × 1.3.
+    fn default() -> Self {
+        PrintRates {
+            filament_cents_per_kg: 3085,
+            machine_cents_per_hour: 100,
+            hands_on_cents_per_hour: 2000,
+            markup_percent: 30,
+        }
+    }
+}
+
+/// Extra filament for purge and supports beyond what the slicer counts, in percent.
+pub const PRINT_WASTE_PERCENT: f64 = 10.0;
+/// Allowance for failed prints: the cost is divided by (1 − this / 100).
+pub const PRINT_FAILURE_PERCENT: f64 = 10.0;
+pub const MAX_MARKUP_PERCENT: i64 = 500;
+/// Most hands-on time for one print (design is the design fee, not this).
+pub const MAX_HANDS_ON_MINUTES: u32 = 600;
+/// Suggested hands-on time: preparing, colour change, cleaning up and packing.
+pub const DEFAULT_HANDS_ON_MINUTES: u32 = 15;
+
+impl PrintRates {
+    pub fn validate(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        let ok = |c: i64| (0..=MAX_LIST_PRICE_CENTS).contains(&c);
+        if !ok(self.filament_cents_per_kg) {
+            e.push("Filament per kg: check the price.".into());
+        }
+        if !ok(self.machine_cents_per_hour) {
+            e.push("Printer per hour: check the price.".into());
+        }
+        if !ok(self.hands_on_cents_per_hour) {
+            e.push("Hands-on time per hour: check the price.".into());
+        }
+        if !(0..=MAX_MARKUP_PERCENT).contains(&self.markup_percent) {
+            e.push(format!(
+                "Markup: use a whole number from 0 to {MAX_MARKUP_PERCENT} percent."
+            ));
+        }
+        e
+    }
+
+    /// The print's price before any design fee, rounded to the cent. `grams` and the time
+    /// come from the slicer; negative or non-finite grams count as 0.
+    pub fn print_price_cents(&self, grams: f64, seconds: u64, hands_on_minutes: u32) -> i64 {
+        let grams = if grams.is_finite() {
+            grams.max(0.0)
+        } else {
+            0.0
+        };
+        let material =
+            grams * (1.0 + PRINT_WASTE_PERCENT / 100.0) * self.filament_cents_per_kg as f64
+                / 1000.0;
+        let machine = seconds as f64 / 3600.0 * self.machine_cents_per_hour as f64;
+        let hands_on = f64::from(hands_on_minutes.min(MAX_HANDS_ON_MINUTES)) / 60.0
+            * self.hands_on_cents_per_hour as f64;
+        let cost = (material + machine) / (1.0 - PRINT_FAILURE_PERCENT / 100.0) + hands_on;
+        // `as` saturates, so an absurd slicer value can't wrap around.
+        (cost * (100 + self.markup_percent) as f64 / 100.0).round() as i64
+    }
+}
+
+/// "4 h 5 min", or "40 min" under an hour.
+pub fn fmt_print_time(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 
@@ -462,7 +553,64 @@ impl PriceList {
         if !ok(self.print_minimum_cents) {
             e.push("3D print minimum order: check the price.".into());
         }
+        if let Some(r) = self.print_rates {
+            e.extend(r.validate());
+        }
         e
+    }
+
+    /// The print rates, or the defaults if none were saved.
+    pub fn rates(&self) -> PrintRates {
+        self.print_rates.unwrap_or_default()
+    }
+
+    /// The list without the admin-only print rates, for the public site.
+    pub fn public(mut self) -> Self {
+        self.print_rates = None;
+        self
+    }
+
+    /// Invoice lines for a 3D print from its sliced file: the print, then the tier's design
+    /// fee (not for ornaments, reorders or an order without a size). The print line is raised
+    /// so the two together reach the minimum order.
+    pub fn print_quote(
+        &self,
+        tier: Option<PrintTier>,
+        grams: f64,
+        seconds: u64,
+        hands_on_minutes: u32,
+        reorder: bool,
+    ) -> Vec<InvoiceItem> {
+        let print = self
+            .rates()
+            .print_price_cents(grams, seconds, hands_on_minutes);
+        let fee_index = tier
+            .filter(|_| !reorder)
+            .and_then(|t| PrintTier::CUSTOM.iter().position(|c| *c == t));
+        let fee = fee_index.map_or(0, |i| self.design_fee_cents[i]);
+        let what = match tier {
+            Some(PrintTier::Ornament) => "3D printed ornament".to_owned(),
+            Some(t) => format!("3D print, {}", t.size_word()),
+            None => "3D print".to_owned(),
+        };
+        let shown_grams = if grams.is_finite() {
+            grams.max(0.0)
+        } else {
+            0.0
+        };
+        let mut v = vec![InvoiceItem {
+            description: format!("{what} ({shown_grams:.0} g, {})", fmt_print_time(seconds)),
+            quantity: 1,
+            unit_price_cents: print.max(self.print_minimum_cents - fee),
+        }];
+        if let (Some(i), Some(t)) = (fee_index, tier) {
+            v.push(InvoiceItem {
+                description: format!("Design fee, {}", t.size_word()),
+                quantity: 1,
+                unit_price_cents: self.design_fee_cents[i],
+            });
+        }
+        v
     }
 
     /// Invoice lines for an order, from this list: the banner and, for rush orders, the fee.
@@ -596,6 +744,10 @@ pub struct OrderStatusView {
     pub delivery: Option<Delivery>,
     #[serde(default)]
     pub photo_permission: Option<bool>,
+    /// The price as saved by the studio, shown with a print proof. Empty until the studio has
+    /// set it, and for orders without a print proof.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub print_price: Vec<InvoiceItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -605,6 +757,59 @@ pub struct ProofView {
     pub note: String,
     pub state: ProofState,
     pub content_type: String,
+    /// For a print proof ([`crate::PRINT_PROOF_TYPE`]): what the print takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<PrintProof>,
+}
+
+/// What a 3D print takes, from PrusaSlicer's estimate. Stored as a print proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrintProof {
+    /// Filament weight in tenths of a gram.
+    pub grams_tenths: u32,
+    /// Estimated print time.
+    pub seconds: u32,
+}
+
+/// Most filament one print proof can claim: 5 kg.
+pub const MAX_PRINT_PROOF_GRAMS: f64 = 5000.0;
+/// Longest print one print proof can claim: 7 days.
+pub const MAX_PRINT_PROOF_SECONDS: u64 = 7 * 86_400;
+
+impl PrintProof {
+    /// From the slicer's numbers, or what's out of range.
+    pub fn new(grams: f64, seconds: u64) -> Result<Self, String> {
+        if !grams.is_finite() || !(0.0..=MAX_PRINT_PROOF_GRAMS).contains(&grams) {
+            return Err("The filament weight in that file doesn't look right.".into());
+        }
+        if seconds > MAX_PRINT_PROOF_SECONDS {
+            return Err("The print time in that file is longer than this site accepts.".into());
+        }
+        Ok(PrintProof {
+            // In range above, so these fit.
+            grams_tenths: (grams * 10.0).round() as u32,
+            seconds: seconds as u32,
+        })
+    }
+
+    pub fn grams(&self) -> f64 {
+        f64::from(self.grams_tenths) / 10.0
+    }
+
+    /// Whether the numbers are in range (for data from a request).
+    pub fn is_valid(&self) -> bool {
+        self.grams() <= MAX_PRINT_PROOF_GRAMS && u64::from(self.seconds) <= MAX_PRINT_PROOF_SECONDS
+    }
+
+    /// "60 g of filament, about 4 h 5 min of printing"
+    pub fn summary(&self) -> String {
+        format!(
+            "{:.0} g of filament, about {} of printing",
+            self.grams(),
+            fmt_print_time(u64::from(self.seconds))
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

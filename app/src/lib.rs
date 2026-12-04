@@ -15,6 +15,7 @@ use leptos_router::{
 };
 
 pub mod components;
+pub mod gcode;
 pub mod hoksi;
 pub mod layout;
 pub mod mesh;

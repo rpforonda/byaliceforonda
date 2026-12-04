@@ -20,7 +20,8 @@ use crate::pages::order_status::{
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::api::{
-    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, ProofState, fmt_euro, parse_euro,
+    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, PrintProof, ProofState,
+    fmt_euro, parse_euro,
 };
 use orders::form::OrderKind;
 
@@ -349,6 +350,8 @@ struct DetailCtx {
     state: RwSignal<DetailState>,
     detail: RwSignal<Option<AdminOrderDetail>>,
     busy: RwSignal<bool>,
+    /// The sliced file just uploaded as a print proof, to price on the invoice.
+    sliced: RwSignal<Option<PrintProof>>,
 }
 
 #[component]
@@ -359,6 +362,7 @@ fn Detail(ctx: Ctx, number: String) -> impl IntoView {
         state: RwSignal::new(DetailState::Loading),
         detail: RwSignal::new(None),
         busy: RwSignal::new(false),
+        sliced: RwSignal::new(None),
     };
     let status_sel = RwSignal::new(String::new());
     let notes = RwSignal::new(String::new());
@@ -636,7 +640,15 @@ fn Proofs(d: DetailCtx) -> impl IntoView {
                                         view! {
                                             <li class="text-sm">
                                                 <div class="overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
-                                                    {if p.content_type == orders::MODEL_PROOF_TYPE {
+                                                    {if let Some(print) = p.print {
+                                                        view! {
+                                                            <p class="p-3">
+                                                                <span class="font-bold">"Sliced print: "</span>
+                                                                {print.summary()}
+                                                            </p>
+                                                        }
+                                                        .into_any()
+                                                    } else if p.content_type == orders::MODEL_PROOF_TYPE {
                                                         view! {
                                                             <ModelViewer src=format!("/api/admin/proofs/{}", p.id) alt=name.clone() />
                                                         }
@@ -685,10 +697,13 @@ fn Upload(d: DetailCtx) -> impl IntoView {
     let input = NodeRef::<leptos::html::Input>::new();
     // A file is chosen (it may still be shrinking or have failed to load).
     let picked = RwSignal::new(false);
+    // The numbers from a sliced file, handed to the invoice once uploaded.
+    let pending_print: RwSignal<Option<PrintProof>> = RwSignal::new(None);
 
     let on_file = move |_ev: leptos::ev::Event| {
         ready.set(None);
         picked.set(false);
+        pending_print.set(None);
         #[cfg(feature = "hydrate")]
         {
             let Some(file) = input.get().and_then(|i| i.files()).and_then(|f| f.get(0)) else {
@@ -696,7 +711,30 @@ fn Upload(d: DetailCtx) -> impl IntoView {
                 return;
             };
             picked.set(true);
-            if file.name().to_ascii_lowercase().ends_with(".stl") {
+            let lower = file.name().to_ascii_lowercase();
+            if lower.ends_with(".gcode") || lower.ends_with(".bgcode") {
+                status.set("Reading the sliced file…".into());
+                let tier = d.detail.with_untracked(|o| {
+                    o.as_ref()
+                        .and_then(|o| orders::form::PrintTier::from_print_size(&o.print_size))
+                });
+                leptos::task::spawn_local(async move {
+                    match print_proof(file, tier).await {
+                        Ok((proof, msg)) => {
+                            let _ = status.try_set(msg);
+                            let _ = pending_print.try_set(Some(proof));
+                            if let Ok(bytes) = serde_json::to_vec(&proof) {
+                                let _ = ready.try_set(Some((bytes, orders::PRINT_PROOF_TYPE)));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = status.try_set(e);
+                        }
+                    }
+                });
+                return;
+            }
+            if lower.ends_with(".stl") {
                 status.set("Converting the STL…".into());
                 leptos::task::spawn_local(async move {
                     match model_proof(file).await {
@@ -744,7 +782,9 @@ fn Upload(d: DetailCtx) -> impl IntoView {
         let Some((bytes, content_type)) = ready.get_untracked() else {
             // Keep a "couldn't read that image" message visible; otherwise say what's missing.
             if !picked.get_untracked() {
-                status.set("Choose an image or STL first: tap Choose file above.".into());
+                status.set(
+                    "Choose an image, STL or sliced G-code first: tap Choose file above.".into(),
+                );
             } else if status.with_untracked(|s| s.is_empty()) {
                 status.set("That file isn't ready yet. Pick it again.".into());
             }
@@ -758,6 +798,10 @@ fn Upload(d: DetailCtx) -> impl IntoView {
             note.get_untracked(),
             status,
             move || {
+                if let Some(p) = pending_print.get_untracked() {
+                    d.sliced.set(Some(p));
+                }
+                pending_print.set(None);
                 ready.set(None);
                 picked.set(false);
                 note.set(String::new());
@@ -774,14 +818,14 @@ fn Upload(d: DetailCtx) -> impl IntoView {
         <form class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4" on:submit=upload>
             <h4 class="font-black lowercase">"upload a proof"</h4>
             <p class="mt-1 text-sm">
-                "A photo, or an STL for a 3D print. The customer turns 3D proofs in the browser; they're deleted when the order is completed or cancelled."
+                "A photo, or an STL for a 3D print. The customer turns 3D proofs in the browser; they're deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it."
             </p>
             // The native file field is easy to miss on a phone, so a button-styled label opens it.
             <input
                 id="proof-file"
                 node_ref=input
                 type="file"
-                accept="image/*,.stl"
+                accept="image/*,.stl,.gcode,.bgcode"
                 class="peer sr-only"
                 aria-describedby="proof-file-status"
                 on:change=on_file
@@ -808,7 +852,10 @@ fn Upload(d: DetailCtx) -> impl IntoView {
                 type="submit"
                 class="hoksi-button compact mt-3"
                 prop:disabled=move || {
-                    d.busy.get() || status.with(|s| s.starts_with("Shrinking") || s.starts_with("Converting"))
+                    d.busy.get()
+                        || status.with(|s| {
+                            s.starts_with("Shrinking") || s.starts_with("Converting") || s.starts_with("Reading")
+                        })
                 }
             >
                 "upload proof"
@@ -852,6 +899,46 @@ async fn model_proof(file: web_sys::File) -> Result<(Vec<u8>, String), String> {
             fmt_bytes(stl.len())
         ),
     ))
+}
+
+/// Reads PrusaSlicer's filament weight and print time from a sliced file, without uploading
+/// it: the start of a binary file or the end of a plain one. Returns them and a line for the
+/// admin, with a warning past the order's print-time limit.
+#[cfg(feature = "hydrate")]
+async fn print_proof(
+    file: web_sys::File,
+    tier: Option<orders::form::PrintTier>,
+) -> Result<(PrintProof, String), String> {
+    use crate::gcode;
+    async fn bytes(blob: &web_sys::Blob, start: f64, end: f64) -> Result<Vec<u8>, String> {
+        let part = blob
+            .slice_with_f64_and_f64(start, end)
+            .map_err(|_| "Couldn't read that file.".to_string())?;
+        let buf = wasm_bindgen_futures::JsFuture::from(part.array_buffer())
+            .await
+            .map_err(|_| "Couldn't read that file.".to_string())?;
+        Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    }
+    let size = file.size();
+    let head = bytes(&file, 0.0, size.min(gcode::BINARY_HEAD_BYTES as f64)).await?;
+    let info = if gcode::is_binary(&head) {
+        gcode::read_binary(&head)?
+    } else {
+        let start = (size - gcode::TEXT_TAIL_BYTES as f64).max(0.0);
+        gcode::read_text(&bytes(&file, start, size).await?)?
+    };
+    let proof = PrintProof::new(info.grams, info.seconds)?;
+    let mut msg = format!("Ready to upload: final print, {}.", proof.summary());
+    if let Some(t) = tier
+        && info.seconds > u64::from(t.max_hours()) * 3600
+    {
+        msg.push_str(&format!(
+            " That's over the {} h limit for a {} piece.",
+            t.max_hours(),
+            t.size_word()
+        ));
+    }
+    Ok((proof, msg))
 }
 
 #[component]
@@ -941,13 +1028,15 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
     use orders::form::{BannerSize, PrintTier};
 
     // Text fields, in this order: 5 banner sizes, rush fee, details from, details to, ball from,
-    // ornament from, 3 design fees, 3D print minimum. Ball and ornament may be left empty.
-    const N: usize = 14;
+    // ornament from, 3 design fees, 3D print minimum, then the print costs: filament per kg,
+    // printer per hour, hands-on time per hour. Ball and ornament may be left empty.
+    const N: usize = 17;
     const OPTIONAL: [usize; 2] = [8, 9];
     let fields: [RwSignal<String>; N] = std::array::from_fn(|_| RwSignal::new(String::new()));
     let loaded = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(String::new());
+    let markup = RwSignal::new(String::new());
     let fill = move |p: &PriceList| {
         for (i, c) in p.banner_cents.iter().enumerate() {
             fields[i].set(euro_input(*c));
@@ -961,6 +1050,11 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
             fields[10 + i].set(euro_input(*c));
         }
         fields[13].set(euro_input(p.print_minimum_cents));
+        let r = p.rates();
+        fields[14].set(euro_input(r.filament_cents_per_kg));
+        fields[15].set(euro_input(r.machine_cents_per_hour));
+        fields[16].set(euro_input(r.hands_on_cents_per_hour));
+        markup.set(r.markup_percent.to_string());
     };
 
     let open = move |_| {
@@ -991,6 +1085,16 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
             }
         }
         let c = |i: usize| cents[i].unwrap_or_default();
+        let Ok(markup_percent) = markup
+            .get_untracked()
+            .trim()
+            .trim_end_matches('%')
+            .trim()
+            .parse::<i64>()
+        else {
+            message.set("Markup: use a whole number of percent, like 30.".into());
+            return;
+        };
         let list = PriceList {
             banner_cents: [c(0), c(1), c(2), c(3), c(4)],
             rush_fee_cents: c(5),
@@ -1000,6 +1104,12 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
             ornament_from_cents: cents[9],
             design_fee_cents: [c(10), c(11), c(12)],
             print_minimum_cents: c(13),
+            print_rates: Some(orders::api::PrintRates {
+                filament_cents_per_kg: c(14),
+                machine_cents_per_hour: c(15),
+                hands_on_cents_per_hour: c(16),
+                markup_percent,
+            }),
         };
         let problems = list.validate();
         if !problems.is_empty() {
@@ -1070,6 +1180,26 @@ fn AdminPrices(ctx: Ctx) -> impl IntoView {
                         })
                         .collect_view()}
                     {field(13, "Minimum order".into())}
+                </div>
+                <h3 class="mt-4 font-black lowercase">"3D print costs"</h3>
+                <p class="text-xs">
+                    "Only on this page. They price a print from its sliced file: filament (plus 10% for purge and supports) and printer time, plus 10% for failed prints, plus hands-on time, then the markup, then the design fee."
+                </p>
+                <div class="mt-1 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    {field(14, "Filament per kg".into())}
+                    {field(15, "Printer per hour".into())}
+                    {field(16, "Hands-on time per hour".into())}
+                    <div>
+                        <label for="price-markup" class="block text-sm font-bold">"Markup, percent"</label>
+                        <input
+                            id="price-markup"
+                            type="text"
+                            inputmode="numeric"
+                            class="order-input mt-1"
+                            prop:value=move || markup.get()
+                            on:input=move |ev| markup.set(event_target_value(&ev))
+                        />
+                    </div>
                 </div>
                 <div class="mt-3 flex flex-wrap items-center gap-3">
                     <button
@@ -1589,6 +1719,87 @@ fn Invoice(d: DetailCtx) -> impl IntoView {
     });
     let message = RwSignal::new(String::new());
 
+    // Custom 3D prints: price the print from its print proof (the sliced file's numbers).
+    let is_print =
+        d.detail.with_untracked(|o| o.as_ref().map(|o| o.view.kind)) == Some(OrderKind::Print3d);
+    let tier = d.detail.with_untracked(|o| {
+        o.as_ref()
+            .and_then(|o| orders::form::PrintTier::from_print_size(&o.print_size))
+    });
+    // The print proof just uploaded, else the newest one on the order.
+    let latest_print = move || {
+        d.sliced.get().or_else(|| {
+            d.detail.with(|o| {
+                o.as_ref()
+                    .and_then(|o| o.view.proofs.iter().rev().find_map(|p| p.print))
+            })
+        })
+    };
+    let hands_on = RwSignal::new(orders::api::DEFAULT_HANDS_ON_MINUTES.to_string());
+    let reorder = RwSignal::new(false);
+    let prices: RwSignal<Option<orders::api::PriceList>> = RwSignal::new(None);
+    let fill_print = move || {
+        let Some(proof) = untrack(latest_print) else {
+            message.set("Upload the sliced G-code as a proof first.".into());
+            return;
+        };
+        let Some(list) = prices.get_untracked() else {
+            message.set("The price list is still loading. Try again in a moment.".into());
+            return;
+        };
+        let Some(minutes) = hands_on
+            .get_untracked()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|m| *m <= orders::api::MAX_HANDS_ON_MINUTES)
+        else {
+            message.set(format!(
+                "Hands-on minutes: use a whole number up to {}.",
+                orders::api::MAX_HANDS_ON_MINUTES
+            ));
+            return;
+        };
+        let quote = list.print_quote(
+            tier,
+            proof.grams(),
+            u64::from(proof.seconds),
+            minutes,
+            reorder.get_untracked(),
+        );
+        lines.update(|v| {
+            v.retain(|l| {
+                let text = l.description.get_untracked();
+                let blank = text.trim().is_empty() && l.price.get_untracked().trim().is_empty();
+                !blank && !text.starts_with("3D print") && !text.starts_with("Design fee")
+            });
+            let mut filled: Vec<Line> = quote.iter().map(Line::from).collect();
+            filled.append(v);
+            *v = filled;
+        });
+        let mut msg = "Filled in from the sliced file, not saved yet. Check the lines and save prices: the customer sees them with the print proof and can approve it once they're saved.".to_string();
+        if let Some(t) = tier
+            && u64::from(proof.seconds) > u64::from(t.max_hours()) * 3600
+        {
+            msg.push_str(&format!(
+                " The print takes longer than the {} h limit for a {} piece.",
+                t.max_hours(),
+                t.size_word()
+            ));
+        }
+        message.set(msg);
+    };
+    #[cfg(feature = "hydrate")]
+    if is_print {
+        net::load_prices(d.page, move |p| prices.set(Some(p.clone())), message);
+        // A print proof was just uploaded: price it as soon as the list is here.
+        Effect::new(move |_| {
+            if d.sliced.get().is_some() && prices.with(Option::is_some) {
+                untrack(fill_print);
+            }
+        });
+    }
+
     let collect = move || -> Result<Vec<InvoiceItem>, String> {
         let mut items = Vec::new();
         for l in lines.get_untracked() {
@@ -1642,6 +1853,46 @@ fn Invoice(d: DetailCtx) -> impl IntoView {
                 <p class="mt-1 text-xs font-bold">
                     "Filled in from the price list, not saved yet. Add any details or delivery, then save prices."
                 </p>
+            })}
+            {is_print.then(|| view! {
+                <div class="mt-3 rounded-xl border-2 border-[#3c1f08]/25 p-3">
+                    <h4 class="font-black lowercase">"price from the sliced file"</h4>
+                    <p class="mt-1 text-xs">
+                        {move || match latest_print() {
+                            Some(p) => format!("Print proof: {}.", p.summary()),
+                            None => "Upload PrusaSlicer's .gcode or .bgcode as a proof above to price the print.".to_string(),
+                        }}
+                    </p>
+                    <div class="mt-2 flex flex-wrap items-end gap-3">
+                        <div>
+                            <label for="hands-on" class="block text-sm font-bold">"Hands-on minutes"</label>
+                            <input
+                                id="hands-on"
+                                type="text"
+                                inputmode="numeric"
+                                class="order-input mt-1 w-24"
+                                prop:value=move || hands_on.get()
+                                on:input=move |ev| hands_on.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <label class="flex items-center gap-2 text-sm font-bold">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || reorder.get()
+                                on:change=move |ev| reorder.set(event_target_checked(&ev))
+                            />
+                            "Reorder (no design fee)"
+                        </label>
+                        <button
+                            type="button"
+                            class="order-button-outline compact"
+                            prop:disabled=move || latest_print().is_none()
+                            on:click=move |_| fill_print()
+                        >
+                            "fill in the price"
+                        </button>
+                    </div>
+                </div>
             })}
             <table class="admin-invoice mt-3 w-full text-sm">
                 <thead>
