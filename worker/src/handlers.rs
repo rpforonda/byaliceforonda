@@ -619,9 +619,53 @@ impl Ctx<'_> {
 
 // ---- router ------------------------------------------------------------------------------------
 
+/// Answers `req` and then does any work it left for later, before returning. Tests and other
+/// callers that don't care when the answer goes out use this; the Worker uses [`respond`] and
+/// runs the [`Job`] after the response has been sent.
 pub async fn handle(ctx: &Ctx<'_>, req: &ApiRequest) -> ApiResponse {
-    match route(ctx, req).await {
-        Ok(r) | Err(r) => r,
+    let (response, job) = respond(ctx, req).await;
+    if let Some(job) = job {
+        // A failed job changes nothing the caller sees, exactly as in the Worker.
+        let _ = run_job(ctx, job).await;
+    }
+    response
+}
+
+/// Answers `req`, and returns the work that must wait until the answer has gone out.
+pub async fn respond(ctx: &Ctx<'_>, req: &ApiRequest) -> (ApiResponse, Option<Job>) {
+    let routed = if is_lookup(req) {
+        lookup(ctx, req).await
+    } else {
+        route(ctx, req).await.map(|r| (r, None))
+    };
+    routed.unwrap_or_else(|r| (r, None))
+}
+
+fn is_lookup(req: &ApiRequest) -> bool {
+    req.method.eq_ignore_ascii_case("POST")
+        && req.path.trim_end_matches('/') == "/api/orders/lookup"
+}
+
+/// Work done after the response has been sent, so how long the response takes says nothing
+/// about the data behind it.
+#[derive(Debug)]
+pub enum Job {
+    /// Email fresh status links for the orders a lookup matched, if any.
+    StatusLinks(LinkRequest),
+}
+
+/// A lookup that passed the spam check and the rate limit. Holds the email's HMAC, never the
+/// address itself.
+#[derive(Debug)]
+pub struct LinkRequest {
+    email_hmac: String,
+    /// `None`: every open order under the email.
+    order_number: Option<String>,
+}
+
+pub async fn run_job(ctx: &Ctx<'_>, job: Job) -> R<()> {
+    match job {
+        Job::StatusLinks(r) => send_status_links(ctx, r).await,
     }
 }
 
@@ -652,7 +696,6 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         ("GET", ["api", "stats"]) => crate::analytics::public(ctx).await,
         ("POST", ["api", "orders"]) => submit(ctx, req).await,
         ("POST", ["api", "orders", "status"]) => status(ctx, req).await,
-        ("POST", ["api", "orders", "lookup"]) => lookup(ctx, req).await,
         ("POST", ["api", "orders", "feedback"]) => feedback(ctx, req).await,
         ("GET", ["api", "orders", "proofs", id]) => customer_proof(ctx, req, id).await,
         ("POST", ["api", "inquiries"]) => submit_inquiry(ctx, req).await,
@@ -818,7 +861,10 @@ async fn status(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     Ok(json(200, &ctx.status_view(&row).await?))
 }
 
-async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+/// Checks the request and answers at once. The answer is the same whether or not anything
+/// matched, and the search and any email happen after it has gone out (see [`Job`]), so neither
+/// the answer nor its timing tells the caller whether the email has orders here.
+async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<(ApiResponse, Option<Job>)> {
     let r: LookupRequest = parse_json(req)?;
     let (_, hk) = ctx.keys()?;
     ctx.rate_limit(req, "lookup", LIMIT_LOOKUP).await?;
@@ -828,33 +874,50 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         orders::turnstile_action::ORDER_STATUS,
     )
     .await?;
-    // The answer is the same whether or not anything matched: fresh links go only to the email
-    // on the orders, so whoever asks learns nothing and gets nothing here.
     let answer = json(200, &LookupResponse { emailed: true });
-    let given = crypto::email_hmac(hk, &r.email);
-    let rows: Vec<OrderRow> = if r.order_number.trim().is_empty() {
-        ctx.store
+    let order_number = if r.order_number.trim().is_empty() {
+        None
+    } else {
+        match crypto::normalize_order_number(&r.order_number) {
+            Some(n) => Some(n),
+            // No order can match a malformed number.
+            None => return Ok((answer, None)),
+        }
+    };
+    let job = Job::StatusLinks(LinkRequest {
+        email_hmac: crypto::email_hmac(hk, &r.email),
+        order_number,
+    });
+    Ok((answer, Some(job)))
+}
+
+/// Fresh status links go only to the email on the orders, so whoever asked gets nothing.
+async fn send_status_links(ctx: &Ctx<'_>, r: LinkRequest) -> R<()> {
+    let given = r.email_hmac;
+    let rows: Vec<OrderRow> = match &r.order_number {
+        None => ctx
+            .store
             .orders_by_email_hmac(&given)
             .await
             .map_err(store_err)?
             .into_iter()
             .filter(|row| !FeedbackWrite::CLOSED.contains(&row.order.status))
             .take(MAX_LOOKUP_ORDERS)
-            .collect()
-    } else {
-        match crypto::normalize_order_number(&r.order_number) {
-            Some(n) => ctx.store.order_by_number(&n).await.map_err(store_err)?,
-            None => None,
-        }
-        .into_iter()
-        .collect()
+            .collect(),
+        Some(n) => ctx
+            .store
+            .order_by_number(n)
+            .await
+            .map_err(store_err)?
+            .into_iter()
+            .collect(),
     };
     let rows: Vec<OrderRow> = rows
         .into_iter()
         .filter(|row| crypto::ct_eq(row.order.pii.email_hmac.as_bytes(), given.as_bytes()))
         .collect();
     let Some(first) = rows.first() else {
-        return Ok(answer);
+        return Ok(());
     };
     // Per address, so nobody can flood a customer's inbox.
     if ctx
@@ -865,11 +928,11 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         .await
         .is_err()
     {
-        return Ok(answer);
+        return Ok(());
     }
     let on_file = ctx.dec(&first.order.pii.email_enc)?;
     let Some(to) = crate::confirm::safe_recipient(&on_file) else {
-        return Ok(answer);
+        return Ok(());
     };
     let mut links = Vec::new();
     for row in &rows {
@@ -881,7 +944,7 @@ async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         ));
     }
     ctx.mailer.confirm(to, Confirmation::StatusLinks { links });
-    Ok(answer)
+    Ok(())
 }
 
 async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {

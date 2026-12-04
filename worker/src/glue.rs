@@ -370,16 +370,47 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         body,
     };
 
-    let cfg = config(&env);
+    let origin = url.origin().ascii_serialization();
+    let wctx = Rc::new(wctx);
+    let (response, job) = with_ctx(&env, &wctx, &origin, async |ctx| {
+        handlers::respond(ctx, &api_req).await
+    })
+    .await?;
+    if let Some(job) = job {
+        // After the response: how long the answer took must not depend on this work.
+        let later = Rc::clone(&wctx);
+        wctx.wait_until(async move {
+            let ran = with_ctx(&env, &later, &origin, async |ctx| {
+                handlers::run_job(ctx, job).await
+            })
+            .await;
+            // The status code only, so nothing about the customer reaches the logs.
+            match ran {
+                Ok(Ok(())) => {}
+                Ok(Err(r)) => console_error!("background job failed: {}", r.status),
+                Err(e) => console_error!("background job could not start: {e}"),
+            }
+        });
+    }
+    to_response(response)
+}
+
+/// Builds the services for one request (or one background job) and runs `f` with them.
+async fn with_ctx<T>(
+    env: &Env,
+    wctx: &Rc<Context>,
+    origin: &str,
+    f: impl AsyncFnOnce(&Ctx<'_>) -> T,
+) -> Result<T> {
+    let cfg = config(env);
     let store = D1Store { db: env.d1("DB")? };
     let ts = HttpTurnstile {
-        secret: env_str(&env, "TURNSTILE_SECRET_KEY"),
+        secret: env_str(env, "TURNSTILE_SECRET_KEY"),
     };
     let cache = JWKS.with(Rc::clone);
-    let adb = analytics_db(&env);
-    let origin = url.origin().ascii_serialization();
-    let resend = Resend::from_env(&env, &wctx, &origin);
-    let email = EmailNotifier::from_env(&env, &wctx, &origin);
+    let adb = analytics_db(env);
+    let resend = Resend::from_env(env, wctx, origin);
+    let email = EmailNotifier::from_env(env, wctx, origin);
     let resend_notices = resend
         .as_ref()
         .filter(|_| email.is_none())
@@ -406,9 +437,9 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
         mailer,
         analytics: adb.as_ref().map(|a| a as &dyn AnalyticsStore),
         http: &FetchHttp,
-        origin: &origin,
+        origin,
     };
-    to_response(handlers::handle(&ctx, &api_req).await)
+    Ok(f(&ctx).await)
 }
 
 /// Daily cron (wrangler.toml): retention deletes and expired links, then the analytics
@@ -466,16 +497,16 @@ fn to_response(api: ApiResponse) -> Result<Response> {
 /// Sends [`Notice`]s through the `NOTIFY` send_email binding (Cloudflare Email Routing).
 /// Switched on with NOTIFY_EMAIL = "on" plus NOTIFY_FROM (an address on a domain with Email
 /// Routing) and NOTIFY_TO (a verified destination address). Anything missing means no email.
-struct EmailNotifier<'a> {
+struct EmailNotifier {
     binding: SendEmail,
     from: String,
     to: String,
     origin: String,
-    wctx: &'a Context,
+    wctx: Rc<Context>,
 }
 
-impl<'a> EmailNotifier<'a> {
-    fn from_env(env: &Env, wctx: &'a Context, origin: &str) -> Option<Self> {
+impl EmailNotifier {
+    fn from_env(env: &Env, wctx: &Rc<Context>, origin: &str) -> Option<Self> {
         if !env_str(env, "NOTIFY_EMAIL").is_some_and(|v| v.trim().eq_ignore_ascii_case("on")) {
             return None;
         }
@@ -490,12 +521,12 @@ impl<'a> EmailNotifier<'a> {
             from,
             to,
             origin: origin.to_string(),
-            wctx,
+            wctx: Rc::clone(wctx),
         })
     }
 }
 
-impl Notifier for EmailNotifier<'_> {
+impl Notifier for EmailNotifier {
     fn notify(&self, notice: Notice) {
         let date = js_sys::Date::new_0()
             .to_utc_string()
@@ -524,17 +555,17 @@ impl Notifier for EmailNotifier<'_> {
 /// the owner notices) through Resend's HTTP API. Switched on by RESEND_API_KEY (secret) and
 /// EMAIL_FROM (a bare address on the domain verified in Resend). EMAIL_REPLY_TO is where the
 /// customer's replies go.
-struct Resend<'a> {
+struct Resend {
     api_key: String,
     from: String,
     reply_to: Option<String>,
     notify_to: Option<String>,
     origin: String,
-    wctx: &'a Context,
+    wctx: Rc<Context>,
 }
 
-impl<'a> Resend<'a> {
-    fn from_env(env: &Env, wctx: &'a Context, origin: &str) -> Option<Self> {
+impl Resend {
+    fn from_env(env: &Env, wctx: &Rc<Context>, origin: &str) -> Option<Self> {
         let api_key = env_str(env, "RESEND_API_KEY")?;
         let from = env_str(env, "EMAIL_FROM")
             .and_then(|v| confirm::safe_recipient(&v).map(String::from))?;
@@ -546,7 +577,7 @@ impl<'a> Resend<'a> {
             notify_to: env_str(env, "NOTIFY_TO")
                 .and_then(|v| confirm::safe_recipient(&v).map(String::from)),
             origin: origin.to_string(),
-            wctx,
+            wctx: Rc::clone(wctx),
         })
     }
 
@@ -578,7 +609,7 @@ impl<'a> Resend<'a> {
     }
 }
 
-impl Mailer for Resend<'_> {
+impl Mailer for Resend {
     fn confirm(&self, to: &str, c: Confirmation) {
         let body = confirm::confirmation_body(
             &self.from,
@@ -599,16 +630,16 @@ impl Mailer for Resend<'_> {
 }
 
 /// Owner notices through Resend, to NOTIFY_TO.
-struct ResendNotifier<'r, 'a>(&'r Resend<'a>, String);
+struct ResendNotifier<'r>(&'r Resend, String);
 
-impl<'r, 'a> ResendNotifier<'r, 'a> {
-    fn new(r: &'r Resend<'a>) -> Option<Self> {
+impl<'r> ResendNotifier<'r> {
+    fn new(r: &'r Resend) -> Option<Self> {
         let to = r.notify_to.clone()?;
         Some(ResendNotifier(r, to))
     }
 }
 
-impl Notifier for ResendNotifier<'_, '_> {
+impl Notifier for ResendNotifier<'_> {
     fn notify(&self, notice: Notice) {
         let body = confirm::resend_body(
             &self.0.from,
