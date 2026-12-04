@@ -11,13 +11,13 @@ use leptos::prelude::*;
 use orders::api::{PriceList, price_label};
 use orders::form::{
     BallType, BannerSize, Delivery, FieldError, Occasion, OrderKind, OrderRequest, Payment,
-    parse_date,
+    PrintTier, parse_date,
 };
 use orders::{MAX_3D_PRINT_COLORS, RUSH_DAYS};
 use serde::Serialize;
 
 /// Fields in the order they appear, for the error summary and for focusing the first problem.
-const FIELD_ORDER: [&str; 16] = [
+const FIELD_ORDER: [&str; 17] = [
     "kind",
     "name",
     "email",
@@ -26,6 +26,7 @@ const FIELD_ORDER: [&str; 16] = [
     "occasion",
     "banner_size",
     "ball_type",
+    "print_tier",
     "print_colors",
     "print_size",
     "design",
@@ -50,6 +51,7 @@ fn target_id(field: &str) -> Option<String> {
         "kind" => format!("{}-{}", field_id("kind"), slug(OrderKind::ALL[0])),
         "banner_size" => format!("{}-{}", field_id("banner_size"), slug(BannerSize::ALL[0])),
         "ball_type" => format!("{}-{}", field_id("ball_type"), slug(BallType::ALL[0])),
+        "print_tier" => format!("{}-{}", field_id("print_tier"), slug(PrintTier::ALL[0])),
         "delivery" => format!("{}-{}", field_id("delivery"), slug(Delivery::ALL[0])),
         "payment" => format!("{}-{}", field_id("payment"), slug(Payment::ALL[0])),
         "print_colors" => "order-print-color-0".into(),
@@ -80,7 +82,7 @@ fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
         }
         OrderKind::PaintedBall => "Price confirmed after your request".to_owned(),
         OrderKind::Print3d => {
-            format!("Ornaments, up to {MAX_3D_PRINT_COLORS} colours. Price confirmed after your request")
+            format!("Ornaments or custom pieces in 3 sizes, up to {MAX_3D_PRINT_COLORS} colours. Price quoted after your request")
         }
     }
 }
@@ -258,9 +260,9 @@ pub fn OrderForm() -> impl IntoView {
     let occasion = RwSignal::new(None::<Occasion>);
     let banner_size = RwSignal::new(None::<BannerSize>);
     let ball_type = RwSignal::new(None::<BallType>);
+    let print_tier = RwSignal::new(None::<PrintTier>);
     let buy_ball = RwSignal::new(false);
     let print_colors = RwSignal::new(vec![String::new()]);
-    let print_size = RwSignal::new(String::new());
     let design = RwSignal::new(String::new());
     let rush = RwSignal::new(false);
     let delivery = RwSignal::new(None::<Delivery>);
@@ -333,11 +335,12 @@ pub fn OrderForm() -> impl IntoView {
             } else {
                 Vec::new()
             },
-            print_size: if kind_now == Some(OrderKind::Print3d) {
-                print_size.get_untracked().trim().to_owned()
+            print_tier: if kind_now == Some(OrderKind::Print3d) {
+                print_tier.get_untracked()
             } else {
-                String::new()
+                None
             },
+            print_size: String::new(),
             design: design.get_untracked().trim().to_owned(),
             rush: rush.get_untracked(),
             delivery: delivery_now,
@@ -560,11 +563,21 @@ pub fn OrderForm() -> impl IntoView {
         }
         .into_any(),
         Some(OrderKind::Print3d) => view! {
+            {radios(
+                "print_tier",
+                "Ornament or custom piece?",
+                &PrintTier::ALL,
+                |t, _| t.label().to_owned(),
+                Some(|t, _| t.summary()),
+                print_tier,
+                errors,
+                "grid gap-2 sm:grid-cols-2 mt-1.5",
+            )}
             <fieldset class="hoksi-field">
                 <legend class="hoksi-label">{format!("Colours (up to {MAX_3D_PRINT_COLORS})")}</legend>
                 <p id="order-print-colors-hint" class="hoksi-hint">
                     {format!(
-                        "One colour per box, for example red or white. Each ornament can use up to {MAX_3D_PRINT_COLORS} colours for now.",
+                        "One colour per box, for example red or white. Each piece can use up to {MAX_3D_PRINT_COLORS} colours for now.",
                     )}
                 </p>
                 <div class="grid gap-2 sm:grid-cols-2 mt-1.5">

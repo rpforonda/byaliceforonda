@@ -8,13 +8,13 @@ use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::MAX_3D_PRINT_COLORS;
 use orders::api::price_label;
-use orders::form::BannerSize;
+use orders::form::{BannerSize, PrintTier};
 
 pub fn meta() -> PageMeta {
     PageMeta::new(
         "/hoksi-haus",
-        "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Printed Ornaments",
-        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls and custom 3D printed ornaments. Request yours with the order form on this page.",
+        "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Prints",
+        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls, and 3D printed ornaments and custom pieces. Request yours with the order form on this page.",
     )
 }
 
@@ -37,7 +37,7 @@ pub fn Page() -> impl IntoView {
                     />
                 </h1>
                 <p class="fluid-text-lg-xl mt-6 max-w-xl text-lg font-semibold md:text-xl">
-                    "Custom hand-painted banners, painted balls and 3D printed ornaments for birthdays, holidays, graduations, teams and every kind of celebration."
+                    "Custom hand-painted banners, painted balls and 3D prints for birthdays, holidays, graduations, teams and every kind of celebration."
                 </p>
                 <div class="mt-6 flex flex-wrap justify-center gap-3">
                     <a href="#how-to-order" class="hoksi-button">"how to order"</a>
@@ -127,17 +127,59 @@ pub fn Page() -> impl IntoView {
                     <p class="mt-1">
                         "Volleyballs, footballs, basketballs and more, painted by hand with names, numbers and team colours. Bring your own ball or ask Hoksi Haus to buy one for you."
                     </p>
-                    <h3 class="mt-5 text-lg font-black lowercase">
-                        "custom 3D printed ornaments "
+                    <p class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4 font-semibold">
+                        "Prices for balls are confirmed by email after your request."
+                    </p>
+                </div>
+
+                <div class="hoksi-card mx-auto mt-6 max-w-lg p-5 md:p-6">
+                    <h3 class="text-lg font-black lowercase">
+                        "3D prints "
                         <span class="hoksi-badge">"new"</span>
                     </h3>
                     <p class="mt-1">
                         {format!(
-                            "Ornaments made to your idea, printed in up to {MAX_3D_PRINT_COLORS} colours.",
+                            "Ornaments from Hoksi Haus templates, or a custom piece designed from your idea. Up to {MAX_3D_PRINT_COLORS} colours, in PETG, PLA or TPU.",
                         )}
                     </p>
+                    <table class="mt-4 w-full text-left">
+                        <caption class="sr-only">"Custom 3D print sizes and design fees"</caption>
+                        <thead>
+                            <tr class="border-b-2 border-[#3c1f08]/25 text-xs uppercase tracking-[0.12em]">
+                                <th scope="col" class="pb-2">"size"</th>
+                                <th scope="col" class="pb-2">"up to"</th>
+                                <th scope="col" class="pb-2 text-right">"design fee"</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {PrintTier::CUSTOM
+                                .iter()
+                                .map(|t| {
+                                    let name = t.label().split(' ').next().unwrap_or_default();
+                                    view! {
+                                        <tr class="border-b border-[#3c1f08]/15 last:border-0">
+                                            <th scope="row" class="py-2.5 font-black">{name}</th>
+                                            <td class="py-2.5">
+                                                {t.max_size()}
+                                                <span class="block text-sm">
+                                                    {format!("{} h printing", t.max_hours())}
+                                                </span>
+                                            </td>
+                                            <td class="py-2.5 text-right font-bold">{t.design_fee().unwrap_or_default()}</td>
+                                        </tr>
+                                    }
+                                })
+                                .collect_view()}
+                        </tbody>
+                    </table>
+                    <ol class="mt-4 list-decimal space-y-1 pl-5">
+                        <li>"Send your idea, the size and the colours with the order form."</li>
+                        <li>"Hoksi Haus replies with a quote: the design fee plus the print cost (material and printing time)."</li>
+                        <li>"Once you accept, the piece is designed and you check it as a 3D proof in your browser, with two rounds of changes included."</li>
+                        <li>"The price is then fixed and the invoice is emailed."</li>
+                    </ol>
                     <p class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4 font-semibold">
-                        "Prices for balls and ornaments are confirmed by email after your request."
+                        "Reorders of the same design skip the design fee. The minimum order is €15. Ornament prices are confirmed by email after your request."
                     </p>
                 </div>
             </div>

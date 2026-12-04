@@ -692,7 +692,10 @@ async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             vec![]
         },
         print_size: if kind == OrderKind::Print3d {
-            r.print_size.trim().to_string()
+            match r.print_tier {
+                Some(tier) => format!("{}: {}", tier.label(), tier.summary()),
+                None => r.print_size.trim().to_string(),
+            }
         } else {
             String::new()
         },

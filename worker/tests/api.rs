@@ -556,6 +556,7 @@ async fn print_colour_limit_enforced() {
         .submit(&OrderRequest {
             kind: Some(OrderKind::Print3d),
             banner_size: None,
+            print_tier: Some(PrintTier::Small),
             print_colors: vec!["red".into(), "blue".into(), "green".into()],
             ..banner()
         })
@@ -573,6 +574,7 @@ async fn print_colour_limit_enforced() {
     let ok = env
         .submit(&OrderRequest {
             kind: Some(OrderKind::Print3d),
+            print_tier: Some(PrintTier::Small),
             print_colors: vec!["red".into(), " ".into(), "blue".into()],
             ..banner()
         })
@@ -580,6 +582,7 @@ async fn print_colour_limit_enforced() {
     assert_eq!(ok.status, 201);
     let row = env.store.state.borrow().orders[0].clone();
     assert_eq!(row.order.print_colors, ["red", "blue"]);
+    assert!(row.order.print_size.starts_with("Small custom piece: Up to 6 × 6 × 4 cm"));
     assert_eq!(row.order.banner_size, None);
 }
 

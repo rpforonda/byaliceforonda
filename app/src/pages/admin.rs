@@ -68,7 +68,7 @@ fn kind_short(k: OrderKind) -> &'static str {
     match k {
         OrderKind::Banner => "Banner",
         OrderKind::PaintedBall => "Ball",
-        OrderKind::Print3d => "3D ornament",
+        OrderKind::Print3d => "3D print",
     }
 }
 

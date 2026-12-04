@@ -12,7 +12,7 @@ pub mod analytics;
 pub mod api;
 pub mod form;
 
-/// Most colours a custom 3D printed ornament can have (the printer's hardware limit today). Raise this one
+/// Most colours a 3D print can have (the printer's hardware limit today). Raise this one
 /// value when the hardware allows more; the form and the Worker both follow it.
 pub const MAX_3D_PRINT_COLORS: usize = 2;
 

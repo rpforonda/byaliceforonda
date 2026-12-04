@@ -1,5 +1,5 @@
 //! The order form: fields, choices and validation. Field names and choices follow the Google
-//! Form ("Banner Order Form") the site used before; 3D printed ornaments are new.
+//! Form ("Banner Order Form") the site used before; 3D prints are new.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +12,8 @@ pub enum OrderKind {
     Banner,
     /// Hand-painted ball.
     PaintedBall,
-    /// Custom 3D printed ornament, at most [`MAX_3D_PRINT_COLORS`] colours. Fully custom 3D
-    /// models are not offered yet (no pricing for them).
+    /// 3D print: an ornament or a custom piece in one of the [`PrintTier`] sizes, at most
+    /// [`MAX_3D_PRINT_COLORS`] colours.
     Print3d,
 }
 
@@ -27,7 +27,7 @@ impl OrderKind {
         match self {
             OrderKind::Banner => "Painted banner",
             OrderKind::PaintedBall => "Painted ball",
-            OrderKind::Print3d => "Custom 3D printed ornament",
+            OrderKind::Print3d => "Custom 3D print",
         }
     }
 }
@@ -125,6 +125,75 @@ impl BallType {
     }
 }
 
+/// What kind of 3D print, with its size and print-time limits. Custom pieces are quoted before
+/// any work starts: print cost plus the tier's design fee (reorders skip the fee).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintTier {
+    /// An ornament from a template.
+    Ornament,
+    Small,
+    Medium,
+    Large,
+}
+
+impl PrintTier {
+    pub const ALL: [PrintTier; 4] = [
+        PrintTier::Ornament,
+        PrintTier::Small,
+        PrintTier::Medium,
+        PrintTier::Large,
+    ];
+    /// The three custom sizes (not the ornament), for the price table.
+    pub const CUSTOM: [PrintTier; 3] = [PrintTier::Small, PrintTier::Medium, PrintTier::Large];
+    pub fn label(self) -> &'static str {
+        match self {
+            PrintTier::Ornament => "Ornament",
+            PrintTier::Small => "Small custom piece",
+            PrintTier::Medium => "Medium custom piece",
+            PrintTier::Large => "Large custom piece",
+        }
+    }
+    /// Largest piece, width × depth × height.
+    pub fn max_size(self) -> &'static str {
+        match self {
+            PrintTier::Ornament => "the template's size",
+            PrintTier::Small => "6 × 6 × 4 cm",
+            PrintTier::Medium => "12 × 12 × 12 cm",
+            PrintTier::Large => "20 × 20 × 20 cm",
+        }
+    }
+    /// Longest print time for one piece.
+    pub fn max_hours(self) -> u32 {
+        match self {
+            PrintTier::Ornament | PrintTier::Small => 2,
+            PrintTier::Medium => 6,
+            PrintTier::Large => 12,
+        }
+    }
+    /// One-off design fee for a custom piece, in euros ("from" for large). None for ornaments.
+    pub fn design_fee(self) -> Option<&'static str> {
+        match self {
+            PrintTier::Ornament => None,
+            PrintTier::Small => Some("€20"),
+            PrintTier::Medium => Some("€50"),
+            PrintTier::Large => Some("from €90"),
+        }
+    }
+    /// One line for the form and the admin page.
+    pub fn summary(self) -> String {
+        match self {
+            PrintTier::Ornament => "Made from a Hoksi Haus template".to_owned(),
+            t => format!(
+                "Up to {}, at most {} hours of printing. Design fee {}",
+                t.max_size(),
+                t.max_hours(),
+                t.design_fee().unwrap_or_default()
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Delivery {
@@ -184,8 +253,10 @@ pub struct OrderRequest {
     pub buy_ball: bool,
     /// 3D print only: one entry per colour, at most [`MAX_3D_PRINT_COLORS`].
     pub print_colors: Vec<String>,
-    /// 3D print only: rough size. No longer asked on the form (ornaments have a set size);
-    /// kept so older orders still read.
+    /// 3D print only: ornament or a custom size. The Worker stores it as the order's print size.
+    pub print_tier: Option<PrintTier>,
+    /// 3D print only: free-text size. No longer asked on the form; kept so older clients and
+    /// orders still work.
     pub print_size: String,
     /// Themes, colours, characters, wording: what to make.
     pub design: String,
@@ -340,6 +411,12 @@ impl OrderRequest {
                 }
             }
             Some(OrderKind::Print3d) => {
+                if self.print_tier.is_none() {
+                    e.push(FieldError::new(
+                        "print_tier",
+                        "Please choose an ornament or a size.",
+                    ));
+                }
                 let colors: Vec<&str> = self
                     .print_colors
                     .iter()
@@ -355,7 +432,7 @@ impl OrderRequest {
                     e.push(FieldError::new(
                         "print_colors",
                         format!(
-                            "3D printed ornaments can have at most {MAX_3D_PRINT_COLORS} colours for now."
+                            "3D prints can have at most {MAX_3D_PRINT_COLORS} colours for now."
                         ),
                     ));
                 } else if colors.iter().any(|c| c.chars().count() > 40) {
@@ -460,6 +537,8 @@ mod tests {
         let mut r = valid_banner();
         r.kind = Some(OrderKind::Print3d);
         r.print_colors = vec!["red".into(), "white".into()];
+        assert_eq!(fields(&r), vec!["print_tier"]);
+        r.print_tier = Some(PrintTier::Medium);
         assert_eq!(r.validate(None), Ok(()));
         r.print_colors.push("blue".into());
         assert_eq!(fields(&r), vec!["print_colors"]);
@@ -474,6 +553,7 @@ mod tests {
     fn colour_limit_follows_the_constant() {
         let mut r = valid_banner();
         r.kind = Some(OrderKind::Print3d);
+        r.print_tier = Some(PrintTier::Ornament);
         r.print_colors = (0..MAX_3D_PRINT_COLORS).map(|i| format!("c{i}")).collect();
         assert_eq!(r.validate(None), Ok(()));
         r.print_colors.push("one too many".into());
