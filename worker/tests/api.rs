@@ -230,11 +230,14 @@ impl TestEnv {
             origin: "https://site.test",
         };
         let public_cache = req.method == "GET" && req.path == "/api/stats";
+        let gallery_image = req.method == "GET" && req.path.starts_with("/api/gallery/");
         let res = handlers::handle(&ctx, &req.header("cf-connecting-ip", "203.0.113.7")).await;
         assert_eq!(res.get_header("x-content-type-options"), Some("nosniff"));
         let cache = res.get_header("cache-control").unwrap();
         if public_cache {
             assert_eq!(cache, "public, max-age=600");
+        } else if gallery_image && res.status == 200 {
+            assert_eq!(cache, "public, max-age=31536000, immutable");
         } else {
             assert!(cache.contains("no-store"));
         }
@@ -2684,4 +2687,126 @@ async fn model_proofs_are_wiped_when_the_order_closes() {
         .admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
         .await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+}
+
+fn gallery_upload(content_type: &str, data: &str) -> ApiRequest {
+    ApiRequest::new("POST", "/api/admin/gallery/images").json(&GalleryUpload {
+        content_type: content_type.into(),
+        data: data.into(),
+    })
+}
+
+fn gallery_photo(src: String) -> GalleryPhoto {
+    GalleryPhoto {
+        src,
+        title: "Synthetic sample".into(),
+        alt: "A synthetic test image".into(),
+        width: 1,
+        height: 1,
+    }
+}
+
+fn save_gallery(photos: &[GalleryPhoto]) -> ApiRequest {
+    ApiRequest::new("PUT", "/api/admin/gallery").json(&photos)
+}
+
+async fn upload_gallery_png(env: &TestEnv) -> String {
+    let png = base64::engine::general_purpose::STANDARD.encode(PNG);
+    let response = env.admin(gallery_upload("image/png", &png)).await;
+    assert_eq!(response.status, 201);
+    let image: GalleryImageCreated = serde_json::from_slice(&response.body).unwrap();
+    assert!(image.src.starts_with("/api/gallery/"));
+    image.src
+}
+
+async fn read_gallery(env: &TestEnv) -> Option<Vec<GalleryPhoto>> {
+    let response = env.call(ApiRequest::new("GET", "/api/gallery")).await;
+    assert_eq!(response.status, 200);
+    serde_json::from_slice(&response.body).unwrap()
+}
+
+#[tokio::test]
+async fn gallery_requires_admin_for_both_mutations() {
+    let env = TestEnv::new();
+    let png = base64::engine::general_purpose::STANDARD.encode(PNG);
+    assert_eq!(read_gallery(&env).await, None);
+    assert_eq!(
+        env.call(gallery_upload("image/png", &png)).await.status,
+        403
+    );
+    assert_eq!(env.call(save_gallery(&[])).await.status, 403);
+    assert_eq!(read_gallery(&env).await, None);
+    assert_eq!(env.admin(save_gallery(&[])).await.status, 200);
+    assert_eq!(read_gallery(&env).await, Some(vec![]));
+}
+
+#[tokio::test]
+async fn gallery_upload_checks_format_and_serves_image_with_public_cache() {
+    let env = TestEnv::new();
+    let png = base64::engine::general_purpose::STANDARD.encode(PNG);
+    for (declared, bytes) in [("image/jpeg", png.as_str()), ("image/png", "!")] {
+        assert_eq!(env.admin(gallery_upload(declared, bytes)).await.status, 400);
+    }
+    let src = upload_gallery_png(&env).await;
+    assert_eq!(read_gallery(&env).await, None);
+    let image = env.call(ApiRequest::new("GET", &src)).await;
+    assert_eq!(image.status, 200);
+    assert_eq!(image.get_header("content-type"), Some("image/png"));
+    assert_eq!(image.body, PNG);
+}
+
+#[tokio::test]
+async fn gallery_rejects_invalid_saves_without_changing_saved_list_or_uploads() {
+    let env = TestEnv::new();
+    let src = upload_gallery_png(&env).await;
+    let kept = gallery_photo(src.clone());
+    let site = gallery_photo("/assets/hoksi/gallery/birthday-bunting.jpg".into());
+    let saved = vec![site, kept.clone()];
+    assert_eq!(env.admin(save_gallery(&saved)).await.status, 200);
+    let mut blank_alt = kept.clone();
+    blank_alt.alt = " \t ".into();
+    for invalid in [
+        vec![kept.clone(), kept],
+        vec![blank_alt],
+        vec![gallery_photo("/assets/other/image.png".into())],
+        vec![gallery_photo("/api/gallery/9223372036854775807".into())],
+    ] {
+        assert_eq!(env.admin(save_gallery(&invalid)).await.status, 400);
+        assert_eq!(read_gallery(&env).await.as_ref(), Some(&saved));
+        assert_eq!(env.call(ApiRequest::new("GET", &src)).await.status, 200);
+    }
+}
+
+#[tokio::test]
+async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
+    let env = TestEnv::new();
+    let mut photos = Vec::new();
+    for _ in 0..MAX_GALLERY_PHOTOS {
+        photos.push(gallery_photo(upload_gallery_png(&env).await));
+    }
+    assert_eq!(env.admin(save_gallery(&photos)).await.status, 200);
+    let extra = gallery_photo(upload_gallery_png(&env).await);
+    let extra_src = extra.src.clone();
+    let mut too_many = photos.clone();
+    too_many.push(extra);
+    assert_eq!(env.admin(save_gallery(&too_many)).await.status, 400);
+    assert_eq!(read_gallery(&env).await.as_ref(), Some(&photos));
+    assert_eq!(
+        env.call(ApiRequest::new("GET", &extra_src)).await.status,
+        200,
+        "a refused save must not delete an upload"
+    );
+
+    let omitted = photos.remove(0);
+    assert_eq!(env.admin(save_gallery(&photos)).await.status, 200);
+    assert_eq!(read_gallery(&env).await.as_ref(), Some(&photos));
+    for removed in [&omitted.src, &extra_src] {
+        assert_eq!(env.call(ApiRequest::new("GET", removed)).await.status, 404);
+    }
+    assert_eq!(
+        env.call(ApiRequest::new("GET", &photos[0].src))
+            .await
+            .status,
+        200
+    );
 }
