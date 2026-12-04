@@ -187,8 +187,6 @@ fn InNumbers() -> impl IntoView {
     });
     move || {
         stats.get().map(|s| {
-            let names: Vec<&str> = s.platforms.iter().map(|p| p.platform.label()).collect();
-            let combined = s.combined_followers.map(|n| fmt_compact(n as f64));
             view! {
                 <section aria-labelledby="numbers-heading" class="mt-14">
                     <h2
@@ -197,12 +195,6 @@ fn InNumbers() -> impl IntoView {
                     >
                         "in numbers"
                     </h2>
-                    {(names.len() > 1).then(|| combined.map(|c| view! {
-                        <p class="mt-3 text-center text-lg">
-                            <span class="font-black text-[#3a1a14]">{c}</span>
-                            {format!(" followers across {}", join_names(&names))}
-                        </p>
-                    }))}
                     <ul class="mt-6 flex flex-wrap justify-center gap-4">
                         {s.platforms
                             .into_iter()
@@ -244,14 +236,5 @@ fn InNumbers() -> impl IntoView {
                 </section>
             }
         })
-    }
-}
-
-/// ["Instagram", "TikTok", "Facebook"] → "Instagram, TikTok and Facebook".
-fn join_names(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
