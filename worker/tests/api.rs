@@ -2815,3 +2815,189 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
         200
     );
 }
+
+fn deferred_lookup_ctx(env: &TestEnv) -> Ctx<'_> {
+    Ctx {
+        store: &env.store,
+        turnstile: &env.turnstile,
+        jwks: &env.jwks,
+        jwks_cache: &env.cache,
+        clock: &env.clock,
+        config: &env.config,
+        notifier: &env.notices,
+        mailer: &env.mails,
+        analytics: Some(&env.store),
+        http: &env.http,
+        origin: "https://site.test",
+    }
+}
+
+fn recovery_request(number: &str, email: &str, verification: &str) -> ApiRequest {
+    ApiRequest::new("POST", "/api/orders/lookup")
+        .header("cf-connecting-ip", "203.0.113.7")
+        .json(&LookupRequest {
+            order_number: number.into(),
+            email: email.into(),
+            turnstile_token: verification.into(),
+        })
+}
+
+fn has_no_recovery_mail(env: &TestEnv, count_before: usize) -> bool {
+    env.mails.0.borrow().len() == count_before
+}
+
+#[tokio::test]
+async fn lookup_response_is_independent_of_match_and_defers_mail_and_token_changes() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let ctx = deferred_lookup_ctx(&env);
+    let before_mails = env.mails.0.borrow().len();
+    let before_tokens = env.store.state.borrow().tokens.clone();
+    let before_orders = env.store.order_count();
+    let requester = banner().email;
+    let (matched, job) = handlers::respond(
+        &ctx,
+        &recovery_request(&order.order_number, &requester, PASS),
+    )
+    .await;
+    let job = job.expect("well-formed matching lookup queues a job");
+    let (miss, miss_job) = handlers::respond(
+        &ctx,
+        &recovery_request(&order.order_number, "unmatched@example.invalid", PASS),
+    )
+    .await;
+    let miss_job = miss_job.expect("well-formed unmatched lookup also queues a job");
+    let (malformed, malformed_job) = handlers::respond(
+        &ctx,
+        &recovery_request("not an order number", &requester, PASS),
+    )
+    .await;
+    assert!(malformed_job.is_none());
+    for response in [&matched, &miss, &malformed] {
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, matched.body);
+        assert!(
+            response
+                .get_header("cache-control")
+                .unwrap_or_default()
+                .contains("no-store")
+        );
+        assert!(
+            serde_json::from_slice::<LookupResponse>(&response.body)
+                .unwrap()
+                .emailed
+        );
+        assert!(
+            !response
+                .body
+                .windows(order.status_token.len())
+                .any(|w| w == order.status_token.as_bytes())
+        );
+    }
+    for pending in [&job, &miss_job] {
+        let diagnostic = format!("{pending:?}");
+        assert!(
+            !diagnostic.contains('@'),
+            "queued job diagnostics must not hold an email"
+        );
+        assert!(
+            !diagnostic.contains(&order.status_token),
+            "queued job diagnostics must not hold a bearer token"
+        );
+    }
+    assert!(has_no_recovery_mail(&env, before_mails));
+    assert!(env.store.state.borrow().tokens == before_tokens);
+    assert_eq!(env.store.order_count(), before_orders);
+    assert_eq!(env.status(&order.status_token).await.status, 200);
+
+    handlers::run_job(&ctx, miss_job).await.unwrap();
+    assert!(has_no_recovery_mail(&env, before_mails));
+    assert!(env.store.state.borrow().tokens == before_tokens);
+    assert_eq!(env.store.order_count(), before_orders);
+
+    handlers::run_job(&ctx, job).await.unwrap();
+    let new_token = {
+        let mails = env.mails.0.borrow();
+        assert_eq!(mails.len(), before_mails + 1);
+        let (to, Confirmation::StatusLinks { links }) = mails.last().unwrap() else {
+            panic!("match must send a link confirmation");
+        };
+        assert!(to.eq_ignore_ascii_case(requester.trim()));
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].0, order.order_number);
+        links[0].1.clone()
+    };
+    assert_ne!(new_token, order.status_token, "must issue a fresh link");
+    assert_eq!(env.status(&order.status_token).await.status, 404);
+    assert_eq!(env.status(&new_token).await.status, 200);
+}
+
+#[tokio::test]
+async fn rejected_recovery_requests_never_queue_work() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let ctx = deferred_lookup_ctx(&env);
+    let before_mails = env.mails.0.borrow().len();
+    let before_tokens = env.store.state.borrow().tokens.clone();
+    let (response, job) = handlers::respond(
+        &ctx,
+        &recovery_request(
+            &order.order_number,
+            "unmatched@example.invalid",
+            "wrong-fixture-token",
+        ),
+    )
+    .await;
+    assert_eq!(response.status, 403);
+    assert!(job.is_none());
+    for _ in 1..10 {
+        let (response, job) = handlers::respond(
+            &ctx,
+            &recovery_request(&order.order_number, "unmatched@example.invalid", PASS),
+        )
+        .await;
+        assert_eq!(response.status, 200);
+        assert!(job.is_some());
+    }
+    let verified_before = env.turnstile.calls.get();
+    let (response, job) = handlers::respond(
+        &ctx,
+        &recovery_request(&order.order_number, "unmatched@example.invalid", PASS),
+    )
+    .await;
+    assert_eq!(response.status, 429);
+    assert!(job.is_none());
+    assert_eq!(env.turnstile.calls.get(), verified_before);
+    assert!(has_no_recovery_mail(&env, before_mails));
+    assert!(env.store.state.borrow().tokens == before_tokens);
+}
+
+#[tokio::test]
+async fn worker_image_routes_share_exact_csp_but_not_cache_policy() {
+    const EXPECTED_CSP: &str =
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox";
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let proof_id = upload(&env, &order.order_number).await;
+    let proof = env
+        .call(
+            ApiRequest::new("GET", &format!("/api/orders/proofs/{proof_id}"))
+                .header("x-order-token", &order.status_token),
+        )
+        .await;
+    let src = upload_gallery_png(&env).await;
+    let gallery = env.call(ApiRequest::new("GET", &src)).await;
+    for (response, cache) in [
+        (proof, "private, no-store"),
+        (gallery, "public, max-age=31536000, immutable"),
+    ] {
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response.get_header("content-security-policy"),
+            Some(EXPECTED_CSP)
+        );
+        assert_eq!(response.get_header("cache-control"), Some(cache));
+        assert_eq!(response.get_header("content-type"), Some("image/png"));
+        assert_eq!(response.body, PNG);
+    }
+}
