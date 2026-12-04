@@ -20,7 +20,7 @@ pub(crate) fn fmt_value(value: f64, unit: Unit) -> String {
             let digits = n.unsigned_abs().to_string();
             let mut out = String::new();
             for (i, c) in digits.chars().enumerate() {
-                if i > 0 && (digits.len() - i) % 3 == 0 {
+                if i > 0 && (digits.len() - i).is_multiple_of(3) {
                     out.push(',');
                 }
                 out.push(c);
@@ -482,7 +482,6 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
         }
         if f.values().is_empty() {
             status.set("Type at least one figure.".into());
-            return;
         }
         #[cfg(feature = "hydrate")]
         net::manual(a, platform, f, status);

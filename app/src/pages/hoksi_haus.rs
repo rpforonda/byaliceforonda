@@ -324,6 +324,11 @@ struct Strip {
     drift: StoredValue<Drift>,
 }
 
+/// The animation-frame callback, which re-schedules itself until the page goes.
+#[cfg(feature = "hydrate")]
+type FrameLoop =
+    std::rc::Rc<std::cell::RefCell<Option<wasm_bindgen::closure::Closure<dyn FnMut(f64)>>>>;
+
 #[cfg(feature = "hydrate")]
 impl Strip {
     /// Pixels per second, about a photo every 10 seconds.
@@ -488,7 +493,7 @@ impl Strip {
 
         let frame_id = StoredValue::new(0i32);
         let last = Rc::new(RefCell::new(None::<f64>));
-        let frame: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+        let frame: FrameLoop = Rc::new(RefCell::new(None));
         let next = frame.clone();
         *frame.borrow_mut() = Some(Closure::new(move |now: f64| {
             // the page has gone: let the closure drop
@@ -505,16 +510,16 @@ impl Strip {
                 let position = self.drift.with_value(|d| d.position);
                 self.move_to(position + Self::SPEED * (now - previous) / 1000.0);
             }
-            if let Some(cb) = next.borrow().as_ref() {
-                if let Ok(id) = window().request_animation_frame(cb.as_ref().unchecked_ref()) {
-                    frame_id.set_value(id);
-                }
-            }
-        }));
-        if let Some(cb) = frame.borrow().as_ref() {
-            if let Ok(id) = window().request_animation_frame(cb.as_ref().unchecked_ref()) {
+            if let Some(cb) = next.borrow().as_ref()
+                && let Ok(id) = window().request_animation_frame(cb.as_ref().unchecked_ref())
+            {
                 frame_id.set_value(id);
             }
+        }));
+        if let Some(cb) = frame.borrow().as_ref()
+            && let Ok(id) = window().request_animation_frame(cb.as_ref().unchecked_ref())
+        {
+            frame_id.set_value(id);
         }
 
         on_cleanup(move || {

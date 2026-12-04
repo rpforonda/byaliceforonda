@@ -18,12 +18,11 @@ pub fn use_prices() -> RwSignal<PriceList> {
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok(r) = gloo_net::http::Request::get("/api/prices").send().await {
-                if r.ok() {
-                    if let Ok(list) = r.json::<PriceList>().await {
-                        p.try_set(list);
-                    }
-                }
+            if let Ok(r) = gloo_net::http::Request::get("/api/prices").send().await
+                && r.ok()
+                && let Ok(list) = r.json::<PriceList>().await
+            {
+                p.try_set(list);
             }
         });
     });

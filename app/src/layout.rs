@@ -169,7 +169,7 @@ mod sticky {
     pub fn fit_sections(main_ref: NodeRef<leptos::html::Main>) {
         Effect::new(move |_| {
             let Some(main) = main_ref.get() else { return };
-            let main: web_sys::HtmlElement = main.into();
+            let main: web_sys::HtmlElement = main;
             let fit = {
                 let main = main.clone();
                 move || {

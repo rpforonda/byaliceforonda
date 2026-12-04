@@ -278,7 +278,7 @@ pub fn fmt_euro(cents: i64) -> String {
     let euros = (c / 100).to_string();
     let mut grouped = String::new();
     for (i, ch) in euros.chars().enumerate() {
-        if i > 0 && (euros.len() - i) % 3 == 0 {
+        if i > 0 && (euros.len() - i).is_multiple_of(3) {
             grouped.push('.');
         }
         grouped.push(ch);
@@ -300,7 +300,7 @@ pub fn parse_euro(s: &str) -> Option<i64> {
     }
     // The last separator followed by 1-2 digits is the decimal point; others group thousands.
     let (whole, frac) = match t.rfind([',', '.']) {
-        Some(i) if t.len() - i - 1 <= 2 && t.len() - i - 1 >= 1 => (&t[..i], &t[i + 1..]),
+        Some(i) if t.len() - i - 1 <= 2 && t.len() - i > 1 => (&t[..i], &t[i + 1..]),
         Some(i) if t.len() - i - 1 == 3 => (t.as_str(), ""),
         Some(_) => return None,
         None => (t.as_str(), ""),
@@ -556,7 +556,7 @@ pub struct GalleryImageCreated {
 pub fn price_label(cents: i64) -> String {
     let sign = if cents < 0 { "-" } else { "" };
     let c = cents.unsigned_abs();
-    if c % 100 == 0 {
+    if c.is_multiple_of(100) {
         format!("{sign}€{}", c / 100)
     } else {
         format!("{sign}€{}.{:02}", c / 100, c % 100)

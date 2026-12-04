@@ -151,8 +151,8 @@ mod js {
     /// `window.turnstile[method](widget_id)`, if Turnstile is loaded.
     pub fn call(method: &str, widget_id: &str) {
         let Some(t) = turnstile() else { return };
-        if let Ok(f) = Reflect::get(&t, &JsValue::from_str(method))
-            .and_then(|f| f.dyn_into::<Function>().map_err(Into::into))
+        if let Ok(f) =
+            Reflect::get(&t, &JsValue::from_str(method)).and_then(|f| f.dyn_into::<Function>())
         {
             let _ = f.call1(&t, &JsValue::from_str(widget_id));
         }
@@ -252,8 +252,8 @@ mod js {
         expired.forget();
         failed.forget();
 
-        let Ok(render) = Reflect::get(&t, &JsValue::from_str("render"))
-            .and_then(|f| f.dyn_into::<Function>().map_err(Into::into))
+        let Ok(render) =
+            Reflect::get(&t, &JsValue::from_str("render")).and_then(|f| f.dyn_into::<Function>())
         else {
             return false;
         };

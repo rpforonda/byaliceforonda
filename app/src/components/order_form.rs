@@ -290,10 +290,9 @@ pub fn OrderForm() -> impl IntoView {
             if let Ok(r) = gloo_net::http::Request::get("/api/availability")
                 .send()
                 .await
+                && let Ok(a) = r.json::<orders::api::Availability>().await
             {
-                if let Ok(a) = r.json::<orders::api::Availability>().await {
-                    unavailable.try_set(a.unavailable);
-                }
+                unavailable.try_set(a.unavailable);
             }
         });
     });

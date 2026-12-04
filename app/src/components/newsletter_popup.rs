@@ -62,7 +62,7 @@ pub fn NewsletterPopup() -> impl IntoView {
                 .ok()
                 .and_then(|w| w.as_f64())
                 .unwrap_or(0.0);
-            let frame_width = (inner_width - 32.0).min(765.0).max(320.0);
+            let frame_width = (inner_width - 32.0).clamp(320.0, 765.0);
             set_mailer_lite_frame_src.set(format!(
                 "{}?windowWidth={}",
                 mailer_lite_popup_url(),

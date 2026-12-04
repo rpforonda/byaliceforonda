@@ -339,10 +339,7 @@ pub fn parse_date(s: &str, today: &str) -> Option<String> {
         }
     }
     // Month names.
-    let words: Vec<&str> = s
-        .split(|c: char| c == ' ' || c == ',')
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words: Vec<&str> = s.split([' ', ',']).filter(|w| !w.is_empty()).collect();
     let month = words.iter().find_map(|w| month_of(w))?;
     let nums: Vec<i64> = words
         .iter()

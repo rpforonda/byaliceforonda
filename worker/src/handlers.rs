@@ -916,7 +916,7 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     });
     // Approving starts production (In progress, which sends the invoice). Asking for changes
     // on a proof that was waiting moves the order back to Confirmed while the studio revises.
-    let next = proof.and_then(|_| match status {
+    let next = proof.and(match status {
         _ if r.approve => Some(OrderStatus::InProgress),
         OrderStatus::AwaitingFeedback => Some(OrderStatus::Confirmed),
         _ => None,

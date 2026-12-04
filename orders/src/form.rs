@@ -371,13 +371,13 @@ impl OrderRequest {
                 "Please choose the date you need it by.",
             )),
             Some(_) => {
-                if let Some(today) = today {
-                    if self.needed_by.trim() < today {
-                        e.push(FieldError::new(
-                            "needed_by",
-                            "Please choose a date that isn't in the past.",
-                        ));
-                    }
+                if let Some(today) = today
+                    && self.needed_by.trim() < today
+                {
+                    e.push(FieldError::new(
+                        "needed_by",
+                        "Please choose a date that isn't in the past.",
+                    ));
                 }
             }
         }

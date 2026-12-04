@@ -194,20 +194,25 @@ pub fn resend_body(
         subject,
         text,
         sender_name,
-        None,
-        vec![],
+        Extras::default(),
     )
 }
 
-pub fn resend_body_with(
+/// What only some emails carry: a hidden copy and file attachments.
+#[derive(Default)]
+struct Extras<'a> {
+    bcc: Option<&'a str>,
+    attachments: Vec<Attachment>,
+}
+
+fn resend_body_with(
     from_address: &str,
     to: &str,
     reply_to: Option<&str>,
     subject: String,
     text: String,
     sender_name: &str,
-    bcc: Option<&str>,
-    attachments: Vec<Attachment>,
+    Extras { bcc, attachments }: Extras<'_>,
 ) -> String {
     let bcc = bcc
         .and_then(safe_recipient)
@@ -253,8 +258,7 @@ pub fn confirmation_body(
         c.subject(),
         c.text(origin),
         c.sender_name(),
-        bcc,
-        attachments,
+        Extras { bcc, attachments },
     )
 }
 

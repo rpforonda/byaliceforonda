@@ -246,10 +246,10 @@ pub fn Page() -> impl IntoView {
             }
         });
         let handle = window_event_listener(leptos::ev::hashchange, move |_| {
-            if let Some(t) = net::token_from_hash() {
-                if ctx.token.get_untracked().as_deref() != Some(t.as_str()) {
-                    net::load(ctx, t);
-                }
+            if let Some(t) = net::token_from_hash()
+                && ctx.token.get_untracked().as_deref() != Some(t.as_str())
+            {
+                net::load(ctx, t);
             }
         });
         on_cleanup(move || handle.remove());
