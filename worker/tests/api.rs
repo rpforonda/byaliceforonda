@@ -20,7 +20,7 @@ use worker_api::http::{ApiRequest, ApiResponse};
 use worker_api::memory::MemoryStore;
 use worker_api::notify::{Notice, Notifier};
 use worker_api::time::FixedClock;
-use worker_api::turnstile::FakeTurnstile;
+use worker_api::turnstile::{Expected, Turnstile, siteverify_accepts};
 
 const TEAM: &str = "hoksi.cloudflareaccess.com";
 const AUD: &str = "aud-tag-123";
@@ -94,9 +94,26 @@ fn good_jwt() -> String {
     jwt_with(&keypair().0, "k1", claims())
 }
 
+#[derive(Default)]
+struct RecordingTurnstile {
+    calls: std::cell::Cell<u32>,
+    expected: std::cell::RefCell<Vec<(String, String)>>,
+}
+
+#[async_trait(?Send)]
+impl Turnstile for RecordingTurnstile {
+    async fn verify(&self, token: &str, _remote_ip: Option<&str>, expect: &Expected<'_>) -> bool {
+        self.calls.set(self.calls.get() + 1);
+        self.expected
+            .borrow_mut()
+            .push((expect.hostname.to_owned(), expect.action.to_owned()));
+        token == PASS
+    }
+}
+
 struct TestEnv {
     store: MemoryStore,
-    turnstile: FakeTurnstile,
+    turnstile: RecordingTurnstile,
     jwks: FakeJwks,
     cache: JwksCache,
     clock: FixedClock,
@@ -104,6 +121,7 @@ struct TestEnv {
     notices: Recorder,
     mails: MailRecorder,
     http: FakeHttp,
+    origin: &'static str,
 }
 
 /// Answers requests whose URL (and form) contains every needle of a route; records each URL.
@@ -193,7 +211,7 @@ impl TestEnv {
     fn new() -> Self {
         TestEnv {
             store: MemoryStore::new(),
-            turnstile: FakeTurnstile::accepting(PASS),
+            turnstile: RecordingTurnstile::default(),
             jwks: FakeJwks {
                 calls: Default::default(),
             },
@@ -214,6 +232,7 @@ impl TestEnv {
             notices: Recorder::default(),
             mails: MailRecorder::default(),
             http: FakeHttp::default(),
+            origin: "https://site.test",
         }
     }
     async fn call(&self, req: ApiRequest) -> ApiResponse {
@@ -228,11 +247,16 @@ impl TestEnv {
             mailer: &self.mails,
             analytics: Some(&self.store),
             http: &self.http,
-            origin: "https://site.test",
+            origin: self.origin,
         };
         let public_cache = req.method == "GET" && req.path == "/api/stats";
         let gallery_image = req.method == "GET" && req.path.starts_with("/api/gallery/");
-        let res = handlers::handle(&ctx, &req.header("cf-connecting-ip", "203.0.113.7")).await;
+        let req = if req.get_header("cf-connecting-ip").is_some() {
+            req
+        } else {
+            req.header("cf-connecting-ip", "203.0.113.7")
+        };
+        let res = handlers::handle(&ctx, &req).await;
         assert_eq!(res.get_header("x-content-type-options"), Some("nosniff"));
         let cache = res.get_header("cache-control").unwrap();
         if public_cache {
@@ -281,7 +305,7 @@ impl TestEnv {
             mailer: &self.mails,
             analytics: Some(&self.store),
             http: &self.http,
-            origin: "https://site.test",
+            origin: self.origin,
         };
         handlers::purge(&ctx).await.unwrap()
     }
@@ -374,6 +398,16 @@ async fn turnstile_rejection_stores_nothing() {
         .await;
     assert_eq!(r.status, 403);
     assert_eq!(env.store.order_count(), 0);
+    assert_eq!(env.turnstile.calls.get(), 2);
+    let counters = env.store.state.borrow();
+    let attempts: Vec<_> = counters.rate_limits.values().copied().collect();
+    assert_eq!(
+        attempts,
+        vec![2],
+        "failed checks still consume the route budget"
+    );
+    assert!(env.notices.0.borrow().is_empty());
+    assert!(env.mails.0.borrow().is_empty());
 }
 
 #[tokio::test]
@@ -2813,5 +2847,342 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
             .await
             .status,
         200
+    );
+}
+
+#[tokio::test]
+async fn security_api_and_images_keep_their_distinct_policies() {
+    let env = TestEnv::new();
+    for (route, code) in [("/api/config", 200), ("/api/unknown", 404)] {
+        let res = env.call(ApiRequest::new("GET", route)).await;
+        assert_eq!(res.status, code);
+        assert_eq!(res.get_header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(
+            res.get_header("content-security-policy"),
+            Some("default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        );
+    }
+
+    let order = env.place().await;
+    let proof = upload(&env, &order.order_number).await;
+    let response = env
+        .call(
+            ApiRequest::new("GET", &format!("/api/orders/proofs/{proof}"))
+                .header("x-order-token", &order.status_token),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        response.get_header("cache-control"),
+        Some("private, no-store")
+    );
+    let csp = response.get_header("content-security-policy").unwrap();
+    for directive in [
+        "default-src 'none'",
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "sandbox",
+    ] {
+        assert!(
+            csp.split(';').any(|part| part.trim() == directive),
+            "{directive} missing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn security_admin_email_allowlist_has_explicit_accept_and_refusal_cases() {
+    let mut env = TestEnv::new();
+    let request = || ApiRequest::new("GET", "/api/admin/orders");
+    assert_eq!(env.admin(request()).await.status, 200);
+
+    env.config.admin_emails = vec!["studio@example.com".into()];
+    let mut listed = claims();
+    listed["email"] = json!("  STUDIO@Example.Com  ");
+    let listed = jwt_with(&keypair().0, "k1", listed);
+    assert_eq!(
+        env.call(request().header("cf-access-jwt-assertion", &listed))
+            .await
+            .status,
+        200,
+    );
+    let mut unlisted = claims();
+    unlisted["email"] = json!("not-on-list@example.invalid");
+    let mut missing = claims();
+    missing.as_object_mut().unwrap().remove("email");
+    for contents in [unlisted, missing] {
+        let jwt = jwt_with(&keypair().0, "k1", contents);
+        assert_eq!(
+            env.call(request().header("cf-access-jwt-assertion", &jwt))
+                .await
+                .status,
+            403,
+        );
+    }
+}
+
+#[tokio::test]
+async fn security_admin_mutations_require_same_origin_but_get_does_not() {
+    let mut env = TestEnv::new();
+    let order = env.place().await;
+    let token = good_jwt();
+    let post = || {
+        ApiRequest::new(
+            "POST",
+            &format!("/api/admin/orders/{}/revoke-links", order.order_number),
+        )
+        .header("cf-access-jwt-assertion", &token)
+    };
+    for v in ["cross-site", "same-site", "none"] {
+        let res = env.call(post().header("sec-fetch-site", v)).await;
+        assert_eq!(res.status, 403, "{v}");
+        assert_eq!(env.status(&order.status_token).await.status, 200);
+    }
+    assert_eq!(env.call(post()).await.status, 403);
+    assert_eq!(
+        env.call(post().header("origin", "https://other.example.invalid"))
+            .await
+            .status,
+        403,
+    );
+    env.origin = "";
+    assert_eq!(
+        env.call(post().header("origin", "https://site.test"))
+            .await
+            .status,
+        403,
+    );
+    env.origin = "https://site.test";
+    assert_eq!(
+        env.call(
+            ApiRequest::new("GET", "/api/admin/orders").header("cf-access-jwt-assertion", &token)
+        )
+        .await
+        .status,
+        200,
+    );
+    assert_eq!(
+        env.call(post().header("origin", "https://site.test"))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(env.status(&order.status_token).await.status, 404);
+    assert_eq!(
+        env.call(post().header("sec-fetch-site", "same-origin"))
+            .await
+            .status,
+        200
+    );
+}
+
+#[test]
+fn security_turnstile_checks_token_context_in_strict_mode() {
+    let expect = Expected {
+        hostname: "site.test",
+        action: "order",
+    };
+    for (host, action, success, strict, accepted) in [
+        ("site.test", "order", true, true, true),
+        ("SITE.TEST", "order", true, true, true),
+        ("other.test", "order", true, true, false),
+        ("site.test", "inquiry", true, true, false),
+        ("site.test", "order", false, true, false),
+        ("other.test", "", true, false, true),
+        ("other.test", "", false, false, false),
+    ] {
+        let body = json!({"hostname":host,"action":action,"success":success}).to_string();
+        assert_eq!(siteverify_accepts(&body, &expect, strict), accepted);
+    }
+    assert!(!siteverify_accepts("invalid JSON", &expect, true));
+}
+
+#[tokio::test]
+async fn security_turnstile_actions_are_route_scoped_and_rate_limit_runs_first() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    assert_eq!(
+        env.call(ApiRequest::new("POST", "/api/inquiries").json(&inquiry()))
+            .await
+            .status,
+        201,
+    );
+    assert_eq!(
+        env.call(
+            ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+                order_number: order.order_number.clone(),
+                email: "unmatched@example.invalid".into(),
+                turnstile_token: PASS.into(),
+            })
+        )
+        .await
+        .status,
+        200,
+    );
+    assert_eq!(
+        env.call(
+            ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+                token: order.status_token,
+                message: "Synthetic feedback".into(),
+                turnstile_token: PASS.into(),
+                ..Default::default()
+            })
+        )
+        .await
+        .status,
+        200,
+    );
+    let calls = env.turnstile.expected.borrow().clone();
+    let actions: Vec<&str> = calls
+        .iter()
+        .map(|(host, action)| {
+            assert_eq!(host, "site.test");
+            action.as_str()
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        ["order", "inquiry", "order-status", "order-status"]
+    );
+    for _ in 1..5 {
+        assert_eq!(env.submit(&banner()).await.status, 201);
+    }
+    let verify_before = env.turnstile.calls.get();
+    assert_eq!(env.submit(&banner()).await.status, 429);
+    assert_eq!(env.turnstile.calls.get(), verify_before);
+    assert_eq!(env.store.order_count(), 5);
+}
+
+#[tokio::test]
+async fn security_status_budget_is_enforced_and_independent_across_networks() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let request = || {
+        ApiRequest::new("POST", "/api/orders/status").json(&StatusRequest {
+            token: order.status_token.clone(),
+        })
+    };
+    for i in 1..=120 {
+        assert_eq!(env.call(request()).await.status, 200, "request {i}");
+    }
+    assert_eq!(env.call(request()).await.status, 429);
+    assert_eq!(
+        env.call(request().header("cf-connecting-ip", "198.51.100.7"))
+            .await
+            .status,
+        200,
+    );
+}
+
+#[test]
+fn security_network_limit_keys_group_v6_and_normalize_mapped_v4() {
+    use worker_api::crypto::rate_limit_network;
+    assert_eq!(rate_limit_network("203.0.113.5"), "203.0.113.5");
+    assert_eq!(rate_limit_network(" 203.0.113.5 "), "203.0.113.5");
+    assert_eq!(rate_limit_network("::ffff:203.0.113.5"), "203.0.113.5");
+    assert_eq!(
+        rate_limit_network("2001:db8:1:2:aaaa::1"),
+        rate_limit_network("2001:db8:1:2:bbbb::9")
+    );
+    assert_ne!(
+        rate_limit_network("2001:db8:1:2:aaaa::1"),
+        rate_limit_network("2001:db8:1:3::1")
+    );
+}
+
+#[test]
+fn security_email_validation_accepts_normal_plus_addresses_and_rejects_invalid_punctuation() {
+    assert!(looks_like_email("first.last+qa@example.invalid"));
+    for c in [
+        '?', '&', '#', '%', '<', '>', ',', ';', '"', '\\', '\n', '\r', '\t',
+    ] {
+        assert!(
+            !looks_like_email(&format!("first{c}last@example.invalid")),
+            "accepted {c:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn security_feedback_body_budget_does_not_raise_order_body_budget() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let payload = json!({
+        "token": order.status_token, "approve": false, "message": "Synthetic feedback",
+        "turnstile_token": PASS,
+    })
+    .to_string();
+    let request = |size: usize| {
+        let mut body = payload.as_bytes().to_vec();
+        body.resize(size * 1024, b' ');
+        ApiRequest::new("POST", "/api/orders/feedback")
+            .header("content-type", "application/json")
+            .body(body)
+    };
+    assert_eq!(env.call(request(90)).await.status, 200);
+    assert_eq!(env.call(request(97)).await.status, 413);
+    assert_eq!(
+        env.call(ApiRequest::new("POST", "/api/orders").body(vec![b' '; 33 * 1024]))
+            .await
+            .status,
+        413,
+    );
+}
+
+#[tokio::test]
+async fn security_unexpiring_fixture_token_is_refused_and_purged() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    {
+        let mut state = env.store.state.borrow_mut();
+        assert_eq!(state.tokens.len(), 1);
+        // The in-memory store represents a missing legacy expiry with an empty string.
+        state.tokens.values_mut().next().unwrap().1.clear();
+    }
+    assert_eq!(env.status(&order.status_token).await.status, 404);
+    assert_eq!(env.purge().await.tokens, 1);
+    assert!(env.store.state.borrow().tokens.is_empty());
+}
+
+#[tokio::test]
+async fn security_maximum_valid_signature_fits_the_feedback_budget() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let proof = upload(&env, &order.order_number).await;
+    let signature = SignatureInput {
+        mode: SignatureMode::Drawn,
+        name: "Synthetic fixture".into(),
+        strokes: (0..MAX_SIGNATURE_STROKES)
+            .map(|_| (0..20).map(|i| [550 + i, 170 + i]).collect())
+            .collect(),
+    };
+    assert_eq!(
+        signature.strokes.iter().map(Vec::len).sum::<usize>(),
+        MAX_SIGNATURE_POINTS,
+    );
+    assert!(
+        signature.validate().is_empty(),
+        "fixture signature must be valid"
+    );
+    let mut body = serde_json::to_vec(&FeedbackRequest {
+        token: order.status_token,
+        proof_id: Some(proof),
+        approve: true,
+        signature: Some(signature),
+        turnstile_token: PASS.into(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(body.len() <= 90 * 1024);
+    body.resize(90 * 1024, b' ');
+    assert_eq!(
+        env.call(
+            ApiRequest::new("POST", "/api/orders/feedback")
+                .header("content-type", "application/json")
+                .body(body)
+        )
+        .await
+        .status,
+        200,
     );
 }
