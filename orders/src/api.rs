@@ -759,10 +759,12 @@ pub struct OrderStatusView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print_price_proof: Option<i64>,
     /// When the cancellation period ends ([`crate::agreement::CANCELLATION_DAYS`] after the
-    /// order date). `None` once the order is completed or cancelled.
+    /// customer signed the sales agreement). `None` before signing (they may cancel at any time
+    /// then) and once the order is completed or cancelled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_until: Option<String>,
-    /// Whether the customer can still cancel: the order is open and the period hasn't ended.
+    /// Whether the customer can still cancel: the order is open and unsigned, or the period
+    /// hasn't ended.
     #[serde(default)]
     pub can_cancel: bool,
 }

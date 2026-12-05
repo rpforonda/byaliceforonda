@@ -523,7 +523,7 @@ impl Ctx<'_> {
             Some(pid) => self.quote(&o.pii)?.for_proof(pid),
             None => Quote::default(),
         };
-        let cancel_until = cancel_until(o);
+        let (can_cancel, cancel_until) = cancel_window(row, &self.now());
         let mut messages = Vec::new();
         for m in self
             .store
@@ -555,8 +555,8 @@ impl Ctx<'_> {
             photo_permission: o.photo_permission,
             print_price: print_price.items,
             print_price_proof: print_price.proof_id,
-            cancel_until: cancel_until.clone(),
-            can_cancel: cancel_until.is_some_and(|until| self.now() < until),
+            cancel_until,
+            can_cancel,
             proofs: {
                 let mut v = Vec::with_capacity(proofs.len());
                 for p in proofs {
@@ -1212,14 +1212,21 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     Ok(json(200, &ctx.status_view(&row).await?))
 }
 
-/// When the customer's cancellation period ends, while the order is still open: the order date
-/// plus [`orders::agreement::CANCELLATION_DAYS`]. `None` for a closed order, or an order date that isn't
-/// RFC 3339 (it can't be cancelled here then, only by email).
-fn cancel_until(o: &NewOrder) -> Option<String> {
-    if FeedbackWrite::CLOSED.contains(&o.status) {
-        return None;
+/// The customer's cancellation period runs [`orders::agreement::CANCELLATION_DAYS`] from
+/// signing the sales agreement (approving a proof); before that they may cancel at any time.
+/// Returns (may cancel now, when the period ends once signed). A closed order can't be
+/// cancelled, and neither can one whose signing time isn't RFC 3339 (only by email then).
+fn cancel_window(row: &OrderRow, now: &str) -> (bool, Option<String>) {
+    if FeedbackWrite::CLOSED.contains(&row.order.status) {
+        return (false, None);
     }
-    add_days(&o.created_at, orders::agreement::CANCELLATION_DAYS)
+    match &row.signed_at {
+        None => (true, None),
+        Some(signed) => {
+            let until = add_days(signed, orders::agreement::CANCELLATION_DAYS);
+            (until.as_deref().is_some_and(|u| now < u), until)
+        }
+    }
 }
 
 /// The customer cancels their order within the cancellation period.
@@ -1242,9 +1249,9 @@ async fn cancel(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         ));
     }
     let now = ctx.now();
-    match cancel_until(&row.order) {
-        Some(until) if now < until => {}
-        Some(until) => {
+    match cancel_window(&row, &now) {
+        (true, _) => {}
+        (false, Some(until)) => {
             return Err(error(
                 409,
                 &format!(
@@ -1253,7 +1260,7 @@ async fn cancel(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                 ),
             ));
         }
-        None => {
+        (false, None) => {
             return Err(error(
                 409,
                 "This order can't be cancelled here. Please send us a message instead.",

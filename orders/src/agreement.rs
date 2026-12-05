@@ -43,7 +43,8 @@ pub const RETURNS: &str = "Custom-made or personalized items may not be eligible
 exchange unless they arrive damaged or contain an error caused by Hoksi Haus. Any issues should \
 be reported within 7 days of receiving the order.";
 
-/// Days after the order date that the customer may cancel it, on the status page or by email.
+/// Days after signing the sales agreement (approving a proof) that the customer may cancel, on
+/// the status page or by email. Before signing they may cancel at any time.
 pub const CANCELLATION_DAYS: i64 = 14;
 
 pub const CANCELLATION_TITLE: &str = "Cancellation rights";

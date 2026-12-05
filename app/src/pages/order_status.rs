@@ -517,8 +517,9 @@ fn OrderView(ctx: Ctx) -> impl IntoView {
     }
 }
 
-/// Cancelling within the cancellation period, behind a confirmation. Shown while the order is
-/// open; the button stays visible but disabled once the period has ended.
+/// Cancelling, behind a confirmation: any time before signing, then within the cancellation
+/// period. Shown while the order is open; the button stays visible but disabled once the period
+/// has ended.
 #[component]
 fn CancelOrder(ctx: Ctx) -> impl IntoView {
     let error = RwSignal::new(String::new());
@@ -547,20 +548,35 @@ fn CancelOrder(ctx: Ctx) -> impl IntoView {
         let _ = (ts, token);
     };
     move || {
-        let (number, until, can) = ctx.order.with(|o| {
-            o.as_ref()
-                .map(|o| (o.order_number.clone(), o.cancel_until.clone(), o.can_cancel))
+        let (number, until, can, open) = ctx.order.with(|o| {
+            o.as_ref().map(|o| {
+                (
+                    o.order_number.clone(),
+                    o.cancel_until.clone(),
+                    o.can_cancel,
+                    !matches!(o.status, OrderStatus::Completed | OrderStatus::Cancelled),
+                )
+            })
         })?;
-        let until = fmt_date_time(&until?);
-        let hint = if can {
-            format!(
+        if !open {
+            return None;
+        }
+        let hint = match (can, until.map(|u| fmt_date_time(&u))) {
+            (true, Some(until)) => format!(
                 "You can cancel this order without penalty until {until}. Cancelling can't be undone."
-            )
-        } else {
-            format!(
+            ),
+            (true, None) => format!(
+                "You can cancel this order without penalty. Once you approve a proof and sign, you have {} days to cancel.",
+                orders::agreement::CANCELLATION_DAYS
+            ),
+            (false, Some(until)) => format!(
                 "The {}-day cancellation period ended on {until}. To change or stop this order, send us a message.",
                 orders::agreement::CANCELLATION_DAYS
-            )
+            ),
+            (false, None) => {
+                "This order can't be cancelled here. To change or stop it, send us a message."
+                    .into()
+            }
         };
         Some(view! {
             <section aria-labelledby="cancel-heading" class="hoksi-card mt-8 p-5">
