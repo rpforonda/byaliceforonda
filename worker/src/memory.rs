@@ -365,16 +365,27 @@ impl Store for MemoryStore {
                 o.signed_at = Some(w.now.into());
             })?;
         }
+        // Mirrors D1: the status update is guarded on the status as read, and a write without
+        // a proof reports whether that update matched.
+        let mut status_moved = true;
         if let Some((from, to)) = w.status {
             let mut s = self.state.borrow_mut();
-            if let Some(o) = s
+            match s
                 .orders
                 .iter_mut()
                 .find(|o| o.id == w.order_id && o.order.status == from)
             {
-                o.order.status = to;
-                o.updated_at = w.now.into();
+                Some(o) => {
+                    o.order.status = to;
+                    o.updated_at = w.now.into();
+                }
+                None => status_moved = false,
             }
+        }
+        if let Some(kind) = w.clear_proof_type
+            && status_moved
+        {
+            self.clear_proof_data(w.order_id, kind).await?;
         }
         if let Some((pid, state)) = w.proof
             && let Some((m, _)) = self
@@ -386,7 +397,7 @@ impl Store for MemoryStore {
         {
             m.state = state;
         }
-        Ok(true)
+        Ok(w.proof.is_some() || status_moved)
     }
     async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64> {
         let id = self.next_id();

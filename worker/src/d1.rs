@@ -667,6 +667,26 @@ impl Store for D1Store {
                 ],
             )?);
         }
+        if let Some(kind) = w.clear_proof_type {
+            // Before the status update, which changes what the guard reads; like that update, only
+            // while the order still has the status it was read with.
+            let from = w.status.map_or(JsValue::NULL, |(from, _)| s(from.as_str()));
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET data = X'', size = 0 WHERE order_id = ?1 AND content_type = ?3 \
+                     AND (?5 IS NULL OR EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status = ?5)) \
+                     AND {guard}"
+                ),
+                &[
+                    n(w.order_id),
+                    pid.clone(),
+                    s(kind),
+                    JsValue::NULL,
+                    from,
+                    inv.clone(),
+                ],
+            )?);
+        }
         if let Some((from, to)) = w.status {
             stmts.push(self.stmt(
                 &format!(

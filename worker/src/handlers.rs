@@ -1189,6 +1189,7 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         status: moved,
         signature_enc: signature_enc.as_deref(),
         invoice_enc: checked_invoice,
+        clear_proof_type: None,
         now: &now,
     };
     if !ctx.store.apply_feedback(&write).await.map_err(store_err)? {
@@ -1274,6 +1275,9 @@ async fn cancel(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         status: Some((status, OrderStatus::Cancelled)),
         signature_enc: None,
         invoice_enc: None,
+        // 3D proofs are the customer's design files: they go as soon as the order closes, in the
+        // same write, so a cancelled order never keeps them.
+        clear_proof_type: Some(orders::MODEL_PROOF_TYPE),
         now: &now,
     };
     if !ctx.store.apply_feedback(&write).await.map_err(store_err)? {
@@ -1282,11 +1286,6 @@ async fn cancel(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             "Your order changed in the meantime. Please reload the page and try again.",
         ));
     }
-    // 3D proofs are the customer's design files: they go as soon as the order closes.
-    ctx.store
-        .clear_proof_data(row.id, orders::MODEL_PROOF_TYPE)
-        .await
-        .map_err(store_err)?;
     ctx.notifier.notify(Notice::Cancelled {
         order_number: row.order.order_number.clone(),
     });
