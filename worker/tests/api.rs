@@ -3054,13 +3054,14 @@ async fn customer_cancel_releases_booking_wipes_model_and_notifies_once() {
         )
         .await;
     assert_eq!(r.status, 410);
-    let st = env.store.state.borrow();
     assert!(
-        st.proofs
+        env.store
+            .state
+            .borrow()
+            .proofs
             .iter()
             .any(|(m, data)| m.id == id && data.is_empty())
     );
-    drop(st);
     assert_eq!(
         env.call(cancel_order_request(&o.status_token, PASS))
             .await
