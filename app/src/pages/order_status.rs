@@ -16,7 +16,7 @@ use leptos::prelude::*;
 use orders::api::{
     MessageView, OrderStatus, OrderStatusView, ProofState, ProofView, SignatureInput, SignatureMode,
 };
-use orders::form::BallType;
+use orders::form::{BallType, OrderKind};
 
 pub fn meta() -> PageMeta {
     PageMeta::new(
@@ -685,7 +685,15 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     // signature.
     let model = proof.content_type == orders::MODEL_PROOF_TYPE;
     let print = proof.print;
+    let print_proof = proof.content_type == orders::PRINT_PROOF_TYPE;
     let priced = move || !print_price(ctx, id).is_empty();
+    // On a 3D print order only the print proof is signed, and only once its price is here.
+    // The model is approved without signing; any other proof can only take change requests.
+    let three_d = ctx
+        .order
+        .with_untracked(|o| o.as_ref().is_some_and(|o| o.kind == OrderKind::Print3d));
+    let approvable = model || print_proof || !three_d;
+    let sign_blocked = move || print_proof && !priced();
 
     let approve_model = move || {
         send(ctx, Some(id), true, String::new(), None, error, move || {
@@ -785,13 +793,14 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                 .then(|| {
                     view! {
                         <div class="mt-4 flex flex-wrap gap-3">
+                            {approvable.then(|| view! {
                             <button
                                 type="button"
                                 class="hoksi-button compact"
                                 aria-expanded=(!model).then_some(move || sign_open.get().to_string())
                                 aria-controls=(!model).then(|| format!("sign-form-{id}"))
                                 popovertarget=model.then(|| format!("approve-model-{id}"))
-                                prop:disabled=move || print.is_some() && !priced()
+                                prop:disabled=sign_blocked
                                 on:click=move |_| {
                                     if !model {
                                         sign_open.update(|o| *o = !*o);
@@ -801,6 +810,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             >
                                 {if model { "Approve this model" } else { "Approve this proof" }}
                             </button>
+                            })}
                             <button
                                 type="button"
                                 class="order-button-outline"
@@ -826,7 +836,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                         <form
                             id=format!("sign-form-{id}")
                             class="mt-4"
-                            class:hidden=move || model || !sign_open.get()
+                            class:hidden=move || model || !approvable || sign_blocked() || !sign_open.get()
                             on:submit=approve
                             novalidate
                         >
@@ -853,7 +863,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             <button
                                 type="submit"
                                 class="hoksi-button compact mt-4"
-                                prop:disabled=move || ctx.busy.get()
+                                prop:disabled=move || ctx.busy.get() || sign_blocked()
                             >
                                 {move || if ctx.busy.get() { "sending…" } else { "approve and sign" }}
                             </button>

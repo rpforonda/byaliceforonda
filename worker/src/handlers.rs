@@ -1074,7 +1074,7 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         ));
     }
     // Approving is signing the sales agreement, except for a 3D model: its print proof is
-    // signed later. The proof's type is known only after the lookup below, so the signature is
+    // signed later, and only once the studio has saved its price. The proof's type is known only after the lookup below, so the signature is
     // checked there.
     let mut signature = if r.approve { r.signature.clone() } else { None };
     // The saved prices a print approval was checked against.
@@ -1103,6 +1103,15 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                     // Approving the model only: the print proof, with the price, comes next.
                     model_only = true;
                     signature = None;
+                } else if r.approve
+                    && row.order.kind == OrderKind::Print3d
+                    && p.content_type != orders::PRINT_PROOF_TYPE
+                {
+                    // A 3D print is signed only on its print proof, once the price is shown.
+                    return Err(error(
+                        409,
+                        "This order is signed on the print proof, once its details and price are ready. You can approve the model now.",
+                    ));
                 } else if r.approve {
                     let problems = signature
                         .as_ref()
