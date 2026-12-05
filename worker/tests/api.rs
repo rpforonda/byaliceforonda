@@ -3001,3 +3001,270 @@ async fn model_approval_ignores_an_unused_signature() {
     let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v.status, OrderStatus::Confirmed);
 }
+
+fn cancel_order_request(token: &str, turnstile: &str) -> ApiRequest {
+    ApiRequest::new("POST", "/api/orders/cancel").json(&CancelRequest {
+        token: token.into(),
+        turnstile_token: turnstile.into(),
+    })
+}
+
+#[tokio::test]
+async fn customer_cancel_releases_booking_wipes_model_and_notifies_once() {
+    let env = TestEnv::new();
+    let o = place_custom_print(&env).await;
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic model",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let id = d.view.proofs[0].id;
+    // Model-only approval reserves the day but is not the signed agreement.
+    let r = env
+        .call(approve_print_step(&o.status_token, id, None))
+        .await;
+    assert_eq!(r.status, 200);
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Confirmed);
+    assert!(v.signed_at.is_none());
+    assert_eq!(unavailable(&env).await, ["2027-01-20"]);
+    let fetch = || ApiRequest::new("GET", &format!("/api/admin/proofs/{id}"));
+    assert_eq!(env.admin(fetch()).await.body, tetra_mesh());
+    env.clock.advance_secs(30 * 86_400);
+    let r = env.status(&o.status_token).await;
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert!(v.can_cancel && v.cancel_until.is_none());
+
+    let r = env.call(cancel_order_request(&o.status_token, PASS)).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Cancelled);
+    assert!(v.cancel_until.is_none());
+    assert!(!v.can_cancel);
+    assert!(unavailable(&env).await.is_empty());
+    let r = env
+        .call(
+            ApiRequest::new("GET", &format!("/api/orders/proofs/{id}"))
+                .header("x-order-token", &o.status_token),
+        )
+        .await;
+    assert_eq!(r.status, 410);
+    let st = env.store.state.borrow();
+    assert!(
+        st.proofs
+            .iter()
+            .any(|(m, data)| m.id == id && data.is_empty())
+    );
+    drop(st);
+    assert_eq!(
+        env.call(cancel_order_request(&o.status_token, PASS))
+            .await
+            .status,
+        409
+    );
+    let notices = env.notices.0.borrow();
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| matches!(
+                n, Notice::Cancelled { order_number } if order_number == &o.order_number
+            ))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn signed_cancellation_deadline_starts_at_signing_and_is_exclusive() {
+    let env = TestEnv::new();
+    assert_eq!(orders::agreement::CANCELLATION_DAYS, 14);
+    let before = env.place().await;
+    let r = env
+        .submit(&OrderRequest {
+            needed_by: "2027-01-21".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 201);
+    let exact: OrderCreated = serde_json::from_slice(&r.body).unwrap();
+    let prior_proof = upload(&env, &before.order_number).await;
+    let exact_proof = upload(&env, &exact.order_number).await;
+
+    let status = |r: ApiResponse| serde_json::from_slice::<OrderStatusView>(&r.body).unwrap();
+    let v = status(env.status(&exact.status_token).await);
+    assert!(v.cancel_until.is_none() && v.can_cancel);
+    // Sign on day 2, so a creation-based calculation can't pass.
+    env.clock.advance_secs(2 * 86_400);
+    for (order, proof) in [(&before, prior_proof), (&exact, exact_proof)] {
+        let r = env
+            .call(approve_print_step(
+                &order.status_token,
+                proof,
+                sig_for(true),
+            ))
+            .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let v = status(r);
+        assert_eq!(v.signed_at.as_deref(), Some("2026-12-04T09:00:00Z"));
+        assert_eq!(v.cancel_until.as_deref(), Some("2026-12-18T09:00:00Z"));
+        assert!(v.can_cancel);
+    }
+    env.clock.advance_secs(14 * 86_400 - 1);
+    assert!(status(env.status(&exact.status_token).await).can_cancel);
+    assert_eq!(
+        env.call(cancel_order_request(&before.status_token, PASS))
+            .await
+            .status,
+        200
+    );
+    env.clock.advance_secs(1);
+    let v = status(env.status(&exact.status_token).await);
+    assert!(!v.can_cancel);
+    assert_eq!(v.cancel_until.as_deref(), Some("2026-12-18T09:00:00Z"));
+    assert_eq!(
+        env.call(cancel_order_request(&exact.status_token, PASS))
+            .await
+            .status,
+        409
+    );
+    env.clock.advance_secs(1);
+    assert!(!status(env.status(&exact.status_token).await).can_cancel);
+    assert_eq!(
+        env.call(cancel_order_request(&exact.status_token, PASS))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(
+        status(env.status(&exact.status_token).await).status,
+        OrderStatus::InProgress
+    );
+}
+
+#[tokio::test]
+async fn cancellation_refuses_closed_orders_invalid_tokens_and_failed_turnstile() {
+    let env = TestEnv::new();
+    let o = env.place().await;
+    for token in ["", "invalid-synthetic-token"] {
+        assert_eq!(
+            env.call(cancel_order_request(token, PASS)).await.status,
+            404
+        );
+    }
+    assert_eq!(
+        env.call(cancel_order_request(&o.status_token, "wrong"))
+            .await
+            .status,
+        403
+    );
+    let r = env.status(&o.status_token).await;
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Received);
+    let r = env
+        .admin(patch(&o.order_number, &set_status(OrderStatus::Completed)))
+        .await;
+    assert_eq!(r.status, 200);
+    let r = env.status(&o.status_token).await;
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert!(!v.can_cancel && v.cancel_until.is_none());
+    assert_eq!(
+        env.call(cancel_order_request(&o.status_token, PASS))
+            .await
+            .status,
+        409
+    );
+    assert!(
+        !env.notices
+            .0
+            .borrow()
+            .iter()
+            .any(|n| matches!(n, Notice::Cancelled { .. }))
+    );
+}
+
+#[tokio::test]
+async fn cancellation_and_feedback_share_one_request_budget() {
+    let env = TestEnv::new();
+    let o = env.place().await;
+    for _ in 0..handlers::LIMIT_FEEDBACK {
+        let feedback = ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+            token: o.status_token.clone(),
+            proof_id: None,
+            approve: false,
+            message: "Synthetic comment".into(),
+            signature: None,
+            turnstile_token: PASS.into(),
+        });
+        assert_eq!(env.call(feedback).await.status, 200);
+    }
+    let tc = env.turnstile.calls.get();
+    let r = env.call(cancel_order_request(&o.status_token, PASS)).await;
+    assert_eq!(r.status, 429);
+    assert_eq!(
+        env.turnstile.calls.get(),
+        tc,
+        "limit must be checked before Turnstile"
+    );
+    let r = env.status(&o.status_token).await;
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Received);
+}
+
+#[tokio::test]
+async fn stale_cancellation_guard_reports_no_transition_after_an_open_status_change() {
+    use worker_api::store::{FeedbackWrite, Store};
+
+    let env = TestEnv::new();
+    let o = place_custom_print(&env).await;
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic pending model",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let detail: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let model = detail.view.proofs[0].id;
+    let fetch = || ApiRequest::new("GET", &format!("/api/admin/proofs/{model}"));
+    assert_eq!(env.admin(fetch()).await.body, tetra_mesh());
+    let before = env
+        .store
+        .order_by_number(&o.order_number)
+        .await
+        .unwrap()
+        .unwrap();
+    let r = env
+        .admin(patch(&o.order_number, &set_status(OrderStatus::Confirmed)))
+        .await;
+    assert_eq!(r.status, 200);
+    let stale = FeedbackWrite {
+        order_id: before.id,
+        message: None,
+        proof: None,
+        status: Some((before.order.status, OrderStatus::Cancelled)),
+        signature_enc: None,
+        invoice_enc: None,
+        clear_proof_type: Some(orders::MODEL_PROOF_TYPE),
+        now: "2026-12-02T09:00:01Z",
+    };
+    let changed = env.store.apply_feedback(&stale).await.unwrap();
+    let after = env
+        .store
+        .order_by_number(&o.order_number)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.order.status, OrderStatus::Confirmed);
+    assert_eq!(env.admin(fetch()).await.body, tetra_mesh());
+    assert!(
+        !changed,
+        "a stale write must not report cancellation success"
+    );
+}

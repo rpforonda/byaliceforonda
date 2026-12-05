@@ -170,6 +170,13 @@ pub struct FeedbackRequest {
     pub turnstile_token: String,
 }
 
+/// The customer cancels their order within the cancellation period.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequest {
+    pub token: String,
+    pub turnstile_token: String,
+}
+
 /// Signature pad size: points are in this coordinate space, origin top left.
 pub const SIGNATURE_WIDTH: u16 = 600;
 pub const SIGNATURE_HEIGHT: u16 = 200;
@@ -751,6 +758,15 @@ pub struct OrderStatusView {
     /// The print proof that [`Self::print_price`] is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print_price_proof: Option<i64>,
+    /// When the cancellation period ends ([`crate::agreement::CANCELLATION_DAYS`] after the
+    /// customer signed the sales agreement). `None` before signing (they may cancel at any time
+    /// then) and once the order is completed or cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_until: Option<String>,
+    /// Whether the customer can still cancel: the order is open and unsigned, or the period
+    /// hasn't ended.
+    #[serde(default)]
+    pub can_cancel: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

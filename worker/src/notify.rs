@@ -25,6 +25,10 @@ pub enum Notice {
     InvoiceWaiting {
         order_number: String,
     },
+    /// The customer cancelled the order on the status page.
+    Cancelled {
+        order_number: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,9 @@ impl Notice {
             Notice::InvoiceWaiting { order_number } => {
                 format!("Invoice waiting for prices on order {order_number}")
             }
+            Notice::Cancelled { order_number } => {
+                format!("Order {order_number} cancelled by the customer")
+            }
         }
     }
 
@@ -70,6 +77,10 @@ impl Notice {
             Notice::InvoiceWaiting { .. } => (
                 "The order is in progress, but its invoice hasn't gone out: add the prices on \
                  the admin page (or set the SELLER_ details) and it goes out when you save.",
+                format!("{origin}/admin"),
+            ),
+            Notice::Cancelled { .. } => (
+                "The customer cancelled the order. The day it held is free again.",
                 format!("{origin}/admin"),
             ),
         };

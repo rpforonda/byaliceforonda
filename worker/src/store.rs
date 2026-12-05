@@ -142,6 +142,9 @@ pub struct FeedbackWrite<'a> {
     /// The saved prices (encrypted) as read when an approval was checked against them: the
     /// write only goes through if they haven't changed since.
     pub invoice_enc: Option<&'a str>,
+    /// Proofs of this content type lose their data in the same write: the customer's 3D model
+    /// files when the write closes the order.
+    pub clear_proof_type: Option<&'a str>,
     pub now: &'a str,
 }
 

@@ -30,6 +30,14 @@ compatibility_date = "2026-11-01"
 # every deploy replaces the Worker's variables with exactly the [vars] below. Secrets are kept
 # either way. A name in [vars] still overwrites the dashboard value on each deploy.
 keep_vars = true
+# Served only on catchupwithalice.com (www redirects to it with a zone Redirect Rule).
+# Off: the *.workers.dev address and per-version preview URLs, so the site has one address.
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "catchupwithalice.com", custom_domain = true },
+  { pattern = "www.catchupwithalice.com", custom_domain = true },
+]
 
 [build]
 command = "bash scripts/ensure-tools.sh && PATH=\"$HOME/.cargo/bin:$PATH\" bash -c 'bash scripts/build.sh && cd worker && worker-build --release'"
