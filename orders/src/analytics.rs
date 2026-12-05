@@ -74,6 +74,9 @@ pub mod metric {
     /// How many days that day's `*_28d` figures cover. Stored with every set of period figures;
     /// a day without it means 28.
     pub const PERIOD: &str = "period_days";
+    /// The figures a day's `PERIOD` applies to. One day's period figures always share a period.
+    pub const PERIOD_FIGURES: [&str; 4] =
+        [REACH_28D, VIEWS_28D, INTERACTIONS_28D, ACCOUNTS_ENGAGED_28D];
     /// TikTok: lifetime likes across all videos.
     pub const LIKES_TOTAL: &str = "likes_total";
     /// One day's figures, for the charts.
@@ -127,15 +130,19 @@ pub fn metric_label(name: &str) -> &str {
 /// A period figure's label when it covers `days` days ("Reach, 30 days"); `None` for figures
 /// without a period. With 28 days it matches `metric_label`.
 pub fn period_label(name: &str, days: u32) -> Option<String> {
-    let what = match name {
+    period_figure_name(name).map(|what| format!("{what}, {days} days"))
+}
+
+/// A period figure's name without its period: "Reach".
+pub fn period_figure_name(name: &str) -> Option<&'static str> {
+    Some(match name {
         metric::REACH_28D => "Reach",
         metric::VIEWS_28D => "Views",
         metric::INTERACTIONS_28D => "Interactions",
         metric::ACCOUNTS_ENGAGED_28D => "Accounts engaged",
         "engagement_rate" => "Engagement rate",
         _ => return None,
-    };
-    Some(format!("{what}, {days} days"))
+    })
 }
 
 /// The days a stored `metric::PERIOD` value stands for, when it is one of `PERIOD_CHOICES`.

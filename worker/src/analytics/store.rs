@@ -2,7 +2,7 @@
 
 use crate::store::StoreResult;
 use async_trait::async_trait;
-use orders::analytics::Platform;
+use orders::analytics::{PERIOD_DAYS, Platform, metric};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountRow {
@@ -48,6 +48,8 @@ pub trait AnalyticsStore {
         error: &str,
     ) -> StoreResult<()>;
     /// Stores one day's values; a value already stored for that day and metric is replaced.
+    /// When the values set a period other than the day's stored one, the day's other period
+    /// figures are removed in the same write (see [`superseded`]), and their names returned.
     async fn put_daily(
         &self,
         platform: Platform,
@@ -55,7 +57,7 @@ pub trait AnalyticsStore {
         values: &[(String, f64)],
         source: &str,
         now: &str,
-    ) -> StoreResult<()>;
+    ) -> StoreResult<Vec<String>>;
     /// Stores many days' values at once: (day, metric, value). Replaces what's stored for the
     /// same day and metric.
     async fn put_daily_rows(
@@ -64,15 +66,18 @@ pub trait AnalyticsStore {
         rows: &[(String, String, f64)],
         source: &str,
         now: &str,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<Vec<String>> {
         let mut by_day: std::collections::BTreeMap<&str, Vec<(String, f64)>> = Default::default();
         for (day, m, v) in rows {
             by_day.entry(day).or_default().push((m.clone(), *v));
         }
+        let mut removed = Vec::new();
         for (day, values) in by_day {
-            self.put_daily(platform, day, &values, source, now).await?;
+            removed.extend(self.put_daily(platform, day, &values, source, now).await?);
         }
-        Ok(())
+        removed.sort_unstable();
+        removed.dedup();
+        Ok(removed)
     }
     /// Every daily value on or after `from` (YYYY-MM-DD), oldest first.
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>>;
@@ -92,4 +97,30 @@ pub trait AnalyticsStore {
     async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>>;
     async fn set_analytics_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()>;
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()>;
+}
+
+/// The stored period figures a write must remove so that one day's period figures share one
+/// period: when `values` sets a period that differs from the day's stored one (28 when none is
+/// stored), every stored period figure that `values` doesn't replace. `stored` is that day's rows.
+pub fn superseded(stored: &[(&str, f64)], values: &[(String, f64)]) -> Vec<String> {
+    let Some(new) = values
+        .iter()
+        .find(|(m, _)| m == metric::PERIOD)
+        .map(|(_, v)| *v)
+    else {
+        return Vec::new();
+    };
+    let old = stored
+        .iter()
+        .find(|(m, _)| *m == metric::PERIOD)
+        .map_or(f64::from(PERIOD_DAYS), |(_, v)| *v);
+    if old == new {
+        return Vec::new();
+    }
+    stored
+        .iter()
+        .map(|(m, _)| *m)
+        .filter(|m| metric::PERIOD_FIGURES.contains(m) && !values.iter().any(|(n, _)| n == m))
+        .map(str::to_owned)
+        .collect()
 }

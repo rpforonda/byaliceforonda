@@ -1,9 +1,9 @@
 //! [`Store`] on Cloudflare D1 (schema: migrations/0001_init.sql).
 
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow, superseded};
 use crate::store::*;
 use async_trait::async_trait;
-use orders::analytics::Platform;
+use orders::analytics::{Platform, metric};
 use orders::api::{Author, InquiryStatus, OrderStatus};
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
@@ -1050,22 +1050,49 @@ impl AnalyticsStore for D1Analytics {
         values: &[(String, f64)],
         source: &str,
         now: &str,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<Vec<String>> {
         if values.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let stmts = values
+        #[derive(Deserialize)]
+        struct Raw {
+            metric: String,
+            value: f64,
+        }
+        let removed = if values.iter().any(|(m, _)| m == metric::PERIOD) {
+            let stored: Vec<Raw> = self
+                .all(
+                    "SELECT metric, value FROM analytics_daily WHERE platform = ?1 AND day = ?2",
+                    &[s(platform.key()), s(day)],
+                )
+                .await?;
+            let stored: Vec<(&str, f64)> = stored
+                .iter()
+                .map(|r| (r.metric.as_str(), r.value))
+                .collect();
+            superseded(&stored, values)
+        } else {
+            Vec::new()
+        };
+        // One batch, so the removal and the new figures land together.
+        let mut stmts = removed
             .iter()
-            .map(|(m, v)| {
+            .map(|m| {
                 self.stmt(
-                    "INSERT OR REPLACE INTO analytics_daily (platform, day, metric, value, source, fetched_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    &[s(platform.key()), s(day), s(m), f(*v), s(source), s(now)],
+                    "DELETE FROM analytics_daily WHERE platform = ?1 AND day = ?2 AND metric = ?3",
+                    &[s(platform.key()), s(day), s(m)],
                 )
             })
             .collect::<StoreResult<Vec<_>>>()?;
+        for (m, v) in values {
+            stmts.push(self.stmt(
+                "INSERT OR REPLACE INTO analytics_daily (platform, day, metric, value, source, fetched_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                &[s(platform.key()), s(day), s(m), f(*v), s(source), s(now)],
+            )?);
+        }
         self.db.batch(stmts).await.map_err(err)?;
-        Ok(())
+        Ok(removed)
     }
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>> {
         #[derive(Deserialize)]
@@ -1140,8 +1167,44 @@ impl AnalyticsStore for D1Analytics {
         rows: &[(String, String, f64)],
         source: &str,
         now: &str,
-    ) -> StoreResult<()> {
-        let stmts = rows
+    ) -> StoreResult<Vec<String>> {
+        // Days that set a period lose their other period figures, as in `put_daily`.
+        let period_days: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter(|(_, m, _)| m == metric::PERIOD)
+            .map(|(d, _, _)| d.as_str())
+            .collect();
+        let mut removed: Vec<(String, String)> = Vec::new();
+        if let Some(first) = period_days.first() {
+            let stored = self.daily_since(platform, first).await?;
+            for day in &period_days {
+                let had: Vec<(&str, f64)> = stored
+                    .iter()
+                    .filter(|r| r.day == *day)
+                    .map(|r| (r.metric.as_str(), r.value))
+                    .collect();
+                let values: Vec<(String, f64)> = rows
+                    .iter()
+                    .filter(|(d, _, _)| d == day)
+                    .map(|(_, m, v)| (m.clone(), *v))
+                    .collect();
+                removed.extend(
+                    superseded(&had, &values)
+                        .into_iter()
+                        .map(|m| (day.to_string(), m)),
+                );
+            }
+        }
+        let mut stmts = removed
+            .iter()
+            .map(|(d, m)| {
+                self.stmt(
+                    "DELETE FROM analytics_daily WHERE platform = ?1 AND day = ?2 AND metric = ?3",
+                    &[s(platform.key()), s(d), s(m)],
+                )
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        let inserts = rows
             .chunks(JSON_ROWS_PER_STATEMENT * 5)
             .map(|chunk| {
                 let json = serde_json::to_string(chunk).map_err(err)?;
@@ -1153,10 +1216,14 @@ impl AnalyticsStore for D1Analytics {
                 )
             })
             .collect::<StoreResult<Vec<_>>>()?;
+        stmts.extend(inserts);
         if !stmts.is_empty() {
             self.db.batch(stmts).await.map_err(err)?;
         }
-        Ok(())
+        let mut names: Vec<String> = removed.into_iter().map(|(_, m)| m).collect();
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
     }
     async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>> {
         let rows: Vec<RawPost> = self

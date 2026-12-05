@@ -14,7 +14,7 @@ pub use crate::time::days_from_civil;
 use crate::time::{rfc3339, utc_date};
 use orders::analytics::{
     ImportResult, ManualFigures, PERIOD_CHOICES, PERIOD_DAYS, Platform, metric, metric_label,
-    period_label, post_metric_label,
+    period_figure_name, period_label, post_metric_label,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -750,10 +750,11 @@ pub async fn upload(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
             }
             let mut all = rows;
             all.extend(derived);
-            store
+            let removed = store
                 .put_daily_rows(p, &all, "import", &stamp)
                 .await
                 .map_err(store_err)?;
+            result.notes.extend(removed_note(&removed));
         }
         Parsed::Posts(posts) => {
             let mut undated = 0;
@@ -812,6 +813,21 @@ pub async fn upload(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
     Ok(json(200, &result))
 }
 
+/// Says which stored figures a write removed because they covered another period.
+fn removed_note(removed: &[String]) -> Option<String> {
+    let names: Vec<&str> = removed
+        .iter()
+        .filter_map(|m| period_figure_name(m))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Removed the stored {} for that day, because the new figures cover a different \
+             period. Type them again for this period if you have them.",
+            names.join(", ")
+        )
+    })
+}
+
 /// `POST /api/admin/analytics/{platform}/manual`: figures typed from the insights screen.
 pub async fn manual(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiResponse> {
     let store = db(ctx)?;
@@ -856,12 +872,13 @@ pub async fn manual(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
         .iter()
         .map(|(k, v)| (k.to_string(), v.round()))
         .collect();
-    store
+    let removed = store
         .put_daily(p, &day, &rows, "manual", &stamp)
         .await
         .map_err(store_err)?;
     note_import(store, p, &f.username, &stamp).await?;
     let result = ImportResult {
+        notes: removed_note(&removed).into_iter().collect(),
         kind: "manual".into(),
         from: day.clone(),
         to: day,
