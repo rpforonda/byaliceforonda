@@ -74,7 +74,6 @@ pub struct Config {
     /// INSTAGRAM_APP_SECRET secret (the dashboard then can't connect Instagram).
     pub instagram: Option<crate::analytics::instagram::App>,
     pub tiktok: Option<crate::analytics::tiktok::App>,
-    pub facebook: Option<crate::analytics::facebook::App>,
 }
 
 pub struct Ctx<'a> {
@@ -1025,6 +1024,24 @@ impl Quote {
     }
 }
 
+/// What a proof shows, for replacing an earlier proof with a new version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProofKind {
+    Picture,
+    Model,
+    Print,
+}
+
+impl ProofKind {
+    fn of(content_type: &str) -> Self {
+        match content_type {
+            orders::MODEL_PROOF_TYPE => Self::Model,
+            orders::PRINT_PROOF_TYPE => Self::Print,
+            _ => Self::Picture,
+        }
+    }
+}
+
 /// The newest print proof of an order.
 fn latest_print_proof(proofs: &[ProofMeta]) -> Option<i64> {
     proofs
@@ -1720,6 +1737,18 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
         return Err(error(400, "Print proofs are for 3D print orders."));
     }
     let now = ctx.now();
+    // The new proof replaces the earlier ones of its kind that weren't approved: one version
+    // to look at, and less space used.
+    let kind = ProofKind::of(&declared);
+    let replaced: Vec<i64> = ctx
+        .store
+        .proofs_for_order(row.id)
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .filter(|p| p.state != ProofState::Approved && ProofKind::of(&p.content_type) == kind)
+        .map(|p| p.id)
+        .collect();
     let meta = ProofMeta {
         id: 0,
         order_id: row.id,
@@ -1729,8 +1758,13 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
         content_type: declared,
         size: data.len() as i64,
     };
+    // Added before the old ones go, so a failure part-way leaves both rather than neither.
     ctx.store
         .insert_proof(&meta, &ctx.enc_bytes(&data)?)
+        .await
+        .map_err(store_err)?;
+    ctx.store
+        .delete_proofs(row.id, &replaced)
         .await
         .map_err(store_err)?;
     ctx.store

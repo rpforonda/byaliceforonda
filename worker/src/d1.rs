@@ -588,6 +588,26 @@ impl Store for D1Store {
         )
         .await
     }
+    async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ids = serde_json::to_string(ids).map_err(|e| StoreError::Other(e.to_string()))?;
+        let doomed = "SELECT id FROM proofs WHERE order_id = ?1 AND state != 'approved' \
+                      AND id IN (SELECT value FROM json_each(?2))";
+        let stmts = vec![
+            self.stmt(
+                &format!("UPDATE messages SET proof_id = NULL WHERE proof_id IN ({doomed})"),
+                &[n(order_id), s(&ids)],
+            )?,
+            self.stmt(
+                &format!("DELETE FROM proofs WHERE id IN ({doomed})"),
+                &[n(order_id), s(&ids)],
+            )?,
+        ];
+        self.db.batch(stmts).await.map_err(err)?;
+        Ok(())
+    }
     async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
         let bytes = js_sys::Uint8Array::from(data_enc);
         self.run(

@@ -152,11 +152,6 @@ fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
                  secret before TikTok can be connected."
                     .to_string()
             }
-            orders::analytics::Platform::Facebook => {
-                "Not connected. The Worker needs FACEBOOK_APP_ID and the FACEBOOK_APP_SECRET \
-                 secret before the Facebook Page can be connected."
-                    .to_string()
-            }
         }
     };
     let has_data = !p.latest.is_empty();
@@ -375,7 +370,7 @@ fn Audience(audience: Vec<AudienceBreakdown>) -> impl IntoView {
 /// Where each platform's export is, in the admin's words.
 fn export_help(p: Platform) -> &'static str {
     match p {
-        Platform::Instagram | Platform::Facebook => {
+        Platform::Instagram => {
             "On a computer: Meta Business Suite › Insights › Export data, for this account. \
              Upload each CSV as it downloads (one file per figure, and the content file for \
              posts), without renaming or opening it in Excel first."
@@ -429,12 +424,6 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
         ],
         Platform::Tiktok => vec![
             ("followers", RwSignal::new(String::new())),
-            ("views_28d", RwSignal::new(String::new())),
-            ("interactions_28d", RwSignal::new(String::new())),
-        ],
-        Platform::Facebook => vec![
-            ("followers", RwSignal::new(String::new())),
-            ("reach_28d", RwSignal::new(String::new())),
             ("views_28d", RwSignal::new(String::new())),
             ("interactions_28d", RwSignal::new(String::new())),
         ],
@@ -658,7 +647,6 @@ mod net {
         match p {
             Platform::Instagram => Some("https://www.instagram.com/oauth/authorize?"),
             Platform::Tiktok => Some("https://www.tiktok.com/v2/auth/authorize/?"),
-            Platform::Facebook => Some("https://www.facebook.com/v26.0/dialog/oauth?"),
         }
     }
 

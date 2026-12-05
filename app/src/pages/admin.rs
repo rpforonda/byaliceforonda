@@ -819,7 +819,7 @@ fn Upload(d: DetailCtx) -> impl IntoView {
         <form class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4" on:submit=upload>
             <h4 class="font-black lowercase">"upload a proof"</h4>
             <p class="mt-1 text-sm">
-                "A photo, or an STL for a 3D print. The customer turns 3D proofs in the browser; they're deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it."
+                "A photo, or an STL for a 3D print. The customer turns 3D proofs in the browser; they're deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it. A new proof replaces the earlier one of the same kind (photo, model or print) unless that one was approved."
             </p>
             // The native file field is easy to miss on a phone, so a button-styled label opens it.
             <input

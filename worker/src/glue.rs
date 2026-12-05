@@ -10,8 +10,7 @@
 //! separated by commas), SELLER_IBAN, and optionally SELLER_PHONE, SELLER_EMAIL, SELLER_BIC,
 //! SELLER_TAX_NOTE.
 //! Analytics: binding ANALYTICS_DB (its own D1 database), var INSTAGRAM_APP_ID, secret
-//! INSTAGRAM_APP_SECRET, var TIKTOK_CLIENT_KEY, secret TIKTOK_CLIENT_SECRET, vars FACEBOOK_APP_ID,
-//! FACEBOOK_CONFIG_ID (optional), FACEBOOK_PAGE_ID (optional), secret FACEBOOK_APP_SECRET.
+//! INSTAGRAM_APP_SECRET, var TIKTOK_CLIENT_KEY, secret TIKTOK_CLIENT_SECRET.
 
 use crate::access::{JwksCache, JwksSource};
 use crate::analytics::HttpClient;
@@ -232,18 +231,6 @@ fn config(env: &Env) -> Config {
             (Some(client_key), Some(client_secret)) => Some(crate::analytics::tiktok::App {
                 client_key,
                 client_secret,
-            }),
-            _ => None,
-        },
-        facebook: match (
-            env_str(env, "FACEBOOK_APP_ID"),
-            env_str(env, "FACEBOOK_APP_SECRET"),
-        ) {
-            (Some(app_id), Some(app_secret)) => Some(crate::analytics::facebook::App {
-                app_id,
-                app_secret,
-                config_id: env_str(env, "FACEBOOK_CONFIG_ID"),
-                page_id: env_str(env, "FACEBOOK_PAGE_ID"),
             }),
             _ => None,
         },
