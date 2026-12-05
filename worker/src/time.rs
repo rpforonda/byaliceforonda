@@ -37,6 +37,37 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Days since 1970-01-01 of a (year, month, day) (H. Hinnant's days_from_civil).
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(m);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `rfc3339` ("2026-12-02T09:30:00Z") moved `days` whole days, at the same time of day. `None`
+/// unless it starts with a real "YYYY-MM-DD" date followed by a time.
+pub fn add_days(rfc3339: &str, days: i64) -> Option<String> {
+    let (date, time) = (rfc3339.get(..10)?, rfc3339.get(10..)?);
+    let bytes = date.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || !time.starts_with('T') {
+        return None;
+    }
+    let y: i64 = date.get(..4)?.parse().ok()?;
+    let m: u32 = date.get(5..7)?.parse().ok()?;
+    let d: u32 = date.get(8..10)?.parse().ok()?;
+    let day = days_from_civil(y, m, d);
+    // Reject dates that don't exist (2026-02-30), which would otherwise roll over.
+    if civil_from_days(day) != (y, m, d) {
+        return None;
+    }
+    let (y, m, d) = civil_from_days(day + days);
+    Some(format!("{y:04}-{m:02}-{d:02}{time}"))
+}
+
 /// "2026-12-02T09:30:00Z"
 pub fn rfc3339(ms: i64) -> String {
     let secs = ms.div_euclid(1000);

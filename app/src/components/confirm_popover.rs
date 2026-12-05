@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 
 /// The popover itself. Open it with a button whose `popovertarget` is `id`. Its own buttons
-/// close it: "cancel" does nothing more, the confirm button also runs `on_confirm`. Esc or a click
+/// close it: the dismiss button ("cancel" unless `dismiss` says otherwise) does nothing more, the confirm button also runs `on_confirm`. Esc or a click
 /// outside closes it too.
 #[component]
 pub fn ConfirmPopover<F>(
@@ -16,6 +16,9 @@ pub fn ConfirmPopover<F>(
     detail: String,
     /// The confirm button's label, naming the act.
     confirm: &'static str,
+    /// The dismiss button's label, when "cancel" would be confusing (cancelling an order).
+    #[prop(optional)]
+    dismiss: Option<&'static str>,
     on_confirm: F,
 ) -> impl IntoView
 where
@@ -36,7 +39,7 @@ where
                     popovertargetaction="hide"
                     autofocus
                 >
-                    "cancel"
+                    {dismiss.unwrap_or("cancel")}
                 </button>
                 <button
                     type="button"

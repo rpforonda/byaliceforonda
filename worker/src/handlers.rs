@@ -6,7 +6,7 @@ use crate::crypto::{self, Keyring};
 use crate::http::{ApiRequest, ApiResponse};
 use crate::notify::{FeedbackKind, Notice, Notifier};
 use crate::store::*;
-use crate::time::{Clock, rfc3339, utc_date};
+use crate::time::{Clock, add_days, rfc3339, utc_date};
 use crate::turnstile::Turnstile;
 use orders::api::*;
 use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
@@ -523,6 +523,7 @@ impl Ctx<'_> {
             Some(pid) => self.quote(&o.pii)?.for_proof(pid),
             None => Quote::default(),
         };
+        let cancel_until = cancel_until(o);
         let mut messages = Vec::new();
         for m in self
             .store
@@ -554,6 +555,8 @@ impl Ctx<'_> {
             photo_permission: o.photo_permission,
             print_price: print_price.items,
             print_price_proof: print_price.proof_id,
+            cancel_until: cancel_until.clone(),
+            can_cancel: cancel_until.is_some_and(|until| self.now() < until),
             proofs: {
                 let mut v = Vec::with_capacity(proofs.len());
                 for p in proofs {
@@ -747,6 +750,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         ("POST", ["api", "orders"]) => submit(ctx, req).await,
         ("POST", ["api", "orders", "status"]) => status(ctx, req).await,
         ("POST", ["api", "orders", "feedback"]) => feedback(ctx, req).await,
+        ("POST", ["api", "orders", "cancel"]) => cancel(ctx, req).await,
         ("GET", ["api", "orders", "proofs", id]) => customer_proof(ctx, req, id).await,
         ("POST", ["api", "inquiries"]) => submit_inquiry(ctx, req).await,
         (
@@ -758,7 +762,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             | ["api", "gallery", _]
             | ["api", "stats"]
             | ["api", "orders"]
-            | ["api", "orders", "status" | "lookup" | "feedback"],
+            | ["api", "orders", "status" | "lookup" | "feedback" | "cancel"],
         )
         | (_, ["api", "orders", "proofs", _])
         | (_, ["api", "inquiries"]) => Err(error(405, "Method not allowed.")),
@@ -1204,6 +1208,81 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     if matches!(moved, Some((_, OrderStatus::InProgress))) {
         ctx.started(&row.order.order_number).await?;
     }
+    let row = ctx.reload(&row.order.order_number).await?;
+    Ok(json(200, &ctx.status_view(&row).await?))
+}
+
+/// When the customer's cancellation period ends, while the order is still open: the order date
+/// plus [`orders::agreement::CANCELLATION_DAYS`]. `None` for a closed order, or an order date that isn't
+/// RFC 3339 (it can't be cancelled here then, only by email).
+fn cancel_until(o: &NewOrder) -> Option<String> {
+    if FeedbackWrite::CLOSED.contains(&o.status) {
+        return None;
+    }
+    add_days(&o.created_at, orders::agreement::CANCELLATION_DAYS)
+}
+
+/// The customer cancels their order within the cancellation period.
+async fn cancel(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
+    let r: CancelRequest = parse_json(req)?;
+    ctx.keys()?;
+    ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
+    ctx.turnstile(
+        req,
+        &r.turnstile_token,
+        orders::turnstile_action::ORDER_STATUS,
+    )
+    .await?;
+    let row = ctx.order_by_token(&r.token).await?;
+    let status = row.order.status;
+    if FeedbackWrite::CLOSED.contains(&status) {
+        return Err(error(
+            409,
+            "This order is already closed, so it can't be cancelled.",
+        ));
+    }
+    let now = ctx.now();
+    match cancel_until(&row.order) {
+        Some(until) if now < until => {}
+        Some(until) => {
+            return Err(error(
+                409,
+                &format!(
+                    "The cancellation period for this order ended on {}. Please send us a message instead.",
+                    orders::agreement::long_date(&until[..10])
+                ),
+            ));
+        }
+        None => {
+            return Err(error(
+                409,
+                "This order can't be cancelled here. Please send us a message instead.",
+            ));
+        }
+    }
+    let write = FeedbackWrite {
+        order_id: row.id,
+        message: None,
+        proof: None,
+        status: Some((status, OrderStatus::Cancelled)),
+        signature_enc: None,
+        invoice_enc: None,
+        now: &now,
+    };
+    if !ctx.store.apply_feedback(&write).await.map_err(store_err)? {
+        return Err(error(
+            409,
+            "Your order changed in the meantime. Please reload the page and try again.",
+        ));
+    }
+    // 3D proofs are the customer's design files: they go as soon as the order closes.
+    ctx.store
+        .clear_proof_data(row.id, orders::MODEL_PROOF_TYPE)
+        .await
+        .map_err(store_err)?;
+    ctx.notifier.notify(Notice::Cancelled {
+        order_number: row.order.order_number.clone(),
+    });
     let row = ctx.reload(&row.order.order_number).await?;
     Ok(json(200, &ctx.status_view(&row).await?))
 }

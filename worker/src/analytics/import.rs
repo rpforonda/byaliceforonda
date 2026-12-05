@@ -10,6 +10,7 @@ use super::store::{AccountRow, AnalyticsStore, PostRow};
 use super::{DAY_MS, admin_view, db};
 use crate::handlers::{Ctx, MAX_JSON_BYTES, R, error, json, store_err};
 use crate::http::{ApiRequest, ApiResponse};
+pub use crate::time::days_from_civil;
 use crate::time::{rfc3339, utc_date};
 use orders::analytics::{
     ImportResult, ManualFigures, Platform, metric, metric_label, post_metric_label,
@@ -294,16 +295,6 @@ fn month_of(word: &str) -> Option<u32> {
         .position(|m| m.starts_with(w))
         .or_else(|| MONATE.iter().position(|m| m.starts_with(w)))
         .map(|i| i as u32 + 1)
-}
-
-pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m = i64::from(m);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(d) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 fn ymd(y: i64, m: u32, d: u32) -> Option<String> {

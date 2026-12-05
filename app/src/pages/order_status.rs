@@ -512,6 +512,80 @@ fn OrderView(ctx: Ctx) -> impl IntoView {
                 <CommentBox ctx=ctx show_check=Signal::derive(move || !has_pending()) />
             </Show>
         </section>
+
+        <CancelOrder ctx=ctx />
+    }
+}
+
+/// Cancelling within the cancellation period, behind a confirmation. Shown while the order is
+/// open; the button stays visible but disabled once the period has ended.
+#[component]
+fn CancelOrder(ctx: Ctx) -> impl IntoView {
+    let error = RwSignal::new(String::new());
+    let cancel = move || {
+        if ctx.busy.get_untracked() {
+            return;
+        }
+        let Some(ts) = ctx.turnstile.get_untracked() else {
+            error.set(CHECK_PENDING.into());
+            return;
+        };
+        let Some(token) = ctx.token.get_untracked() else {
+            return;
+        };
+        error.set(String::new());
+        #[cfg(feature = "hydrate")]
+        net::cancel(
+            ctx,
+            orders::api::CancelRequest {
+                token,
+                turnstile_token: ts,
+            },
+            error,
+        );
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (ts, token);
+    };
+    move || {
+        let (number, until, can) = ctx.order.with(|o| {
+            o.as_ref()
+                .map(|o| (o.order_number.clone(), o.cancel_until.clone(), o.can_cancel))
+        })?;
+        let until = fmt_date_time(&until?);
+        let hint = if can {
+            format!(
+                "You can cancel this order without penalty until {until}. Cancelling can't be undone."
+            )
+        } else {
+            format!(
+                "The {}-day cancellation period ended on {until}. To change or stop this order, send us a message.",
+                orders::agreement::CANCELLATION_DAYS
+            )
+        };
+        Some(view! {
+            <section aria-labelledby="cancel-heading" class="hoksi-card mt-8 p-5">
+                <h2 id="cancel-heading" class="text-lg font-black lowercase">"cancel order"</h2>
+                <p id="cancel-hint" class="text-sm">{hint}</p>
+                <button
+                    type="button"
+                    class="order-button-outline compact mt-3"
+                    aria-describedby="cancel-hint"
+                    popovertarget="cancel-order"
+                    prop:disabled=move || !can || ctx.busy.get()
+                >
+                    "cancel order"
+                </button>
+                <ConfirmPopover
+                    id="cancel-order".to_string()
+                    question=format!("Cancel order {number}?")
+                    detail="Your order is cancelled without penalty, and the date you booked is released. This can't be undone."
+                    confirm="cancel order"
+                    dismiss="keep my order"
+                    on_confirm=cancel
+                />
+                <div class="mt-2"><ErrorText error=error /></div>
+            </section>
+        })
     }
 }
 
@@ -962,7 +1036,8 @@ mod net {
     use leptos::prelude::*;
     use leptos::task::spawn_local;
     use orders::api::{
-        ApiError, FeedbackRequest, LookupRequest, LookupResponse, OrderStatusView, StatusRequest,
+        ApiError, CancelRequest, FeedbackRequest, LookupRequest, LookupResponse, OrderStatusView,
+        StatusRequest,
     };
 
     const NOT_FOUND_LINK: &str = "That status link didn't work. You can look up your order below.";
@@ -1099,9 +1174,26 @@ mod net {
         error: RwSignal<String>,
         on_success: impl FnOnce() + 'static,
     ) {
+        post_for_view(ctx, "/api/orders/feedback", req, error, on_success);
+    }
+
+    pub(super) fn cancel(ctx: Ctx, req: CancelRequest, error: RwSignal<String>) {
+        post_for_view(ctx, "/api/orders/cancel", req, error, move || {
+            ctx.notice.set("Your order is cancelled.".into());
+        });
+    }
+
+    /// Posts `req` and shows the order the Worker sends back.
+    fn post_for_view<T: serde::Serialize + 'static>(
+        ctx: Ctx,
+        url: &'static str,
+        req: T,
+        error: RwSignal<String>,
+        on_success: impl FnOnce() + 'static,
+    ) {
         ctx.busy.set(true);
         spawn_local(async move {
-            let response = match gloo_net::http::Request::post("/api/orders/feedback").json(&req) {
+            let response = match gloo_net::http::Request::post(url).json(&req) {
                 Ok(r) => r.send().await.ok(),
                 Err(_) => None,
             };
