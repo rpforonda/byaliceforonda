@@ -74,7 +74,6 @@ pub struct Config {
     /// INSTAGRAM_APP_SECRET secret (the dashboard then can't connect Instagram).
     pub instagram: Option<crate::analytics::instagram::App>,
     pub tiktok: Option<crate::analytics::tiktok::App>,
-    pub facebook: Option<crate::analytics::facebook::App>,
 }
 
 pub struct Ctx<'a> {

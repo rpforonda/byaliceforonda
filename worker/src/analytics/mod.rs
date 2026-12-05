@@ -8,7 +8,6 @@
 //! Without the `ANALYTICS_DB` binding every analytics endpoint answers 503 and the cron skips
 //! collection, so the Worker deploys and runs the same with or without it.
 
-pub mod facebook;
 pub mod import;
 pub mod instagram;
 pub mod store;
@@ -134,7 +133,6 @@ fn can_connect(ctx: &Ctx<'_>, p: Platform) -> bool {
     match p {
         Platform::Instagram => ctx.config.instagram.is_some(),
         Platform::Tiktok => ctx.config.tiktok.is_some(),
-        Platform::Facebook => ctx.config.facebook.is_some(),
     }
 }
 
@@ -198,7 +196,6 @@ fn missing_app(p: Platform) -> &'static str {
     match p {
         Platform::Instagram => "Set INSTAGRAM_APP_ID and the INSTAGRAM_APP_SECRET secret first.",
         Platform::Tiktok => "Set TIKTOK_CLIENT_KEY and the TIKTOK_CLIENT_SECRET secret first.",
-        Platform::Facebook => "Set FACEBOOK_APP_ID and the FACEBOOK_APP_SECRET secret first.",
     }
 }
 
@@ -219,10 +216,9 @@ async fn connect(ctx: &Ctx<'_>, p: Platform) -> R<ApiResponse> {
         .map_err(store_err)?;
     let redirect = format!("{}{}", ctx.origin, callback_path(p));
     let c = ctx.config;
-    let url = match (p, &c.instagram, &c.tiktok, &c.facebook) {
-        (Platform::Instagram, Some(app), _, _) => instagram::authorize_url(app, &redirect, &state),
-        (Platform::Tiktok, _, Some(app), _) => tiktok::authorize_url(app, &redirect, &state),
-        (Platform::Facebook, _, _, Some(app)) => facebook::authorize_url(app, &redirect, &state),
+    let url = match (p, &c.instagram, &c.tiktok) {
+        (Platform::Instagram, Some(app), _) => instagram::authorize_url(app, &redirect, &state),
+        (Platform::Tiktok, _, Some(app)) => tiktok::authorize_url(app, &redirect, &state),
         _ => return Err(error(409, missing_app(p))),
     };
     Ok(json(200, &ConnectUrl { url }))
@@ -297,8 +293,8 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
     let code = code.trim_end_matches("#_");
     let redirect = format!("{}{}", ctx.origin, callback_path(p));
     let c = ctx.config;
-    let (account_id, username) = match (p, &c.instagram, &c.tiktok, &c.facebook) {
-        (Platform::Instagram, Some(app), _, _) => {
+    let (account_id, username) = match (p, &c.instagram, &c.tiktok) {
+        (Platform::Instagram, Some(app), _) => {
             let (token, user_id) =
                 instagram::exchange_code(ctx.http, app, &redirect, code, now).await?;
             save_secret(ctx, p, &ig_token_json(&token)).await?;
@@ -310,22 +306,11 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
             };
             (id, profile.username)
         }
-        (Platform::Tiktok, _, Some(app), _) => {
+        (Platform::Tiktok, _, Some(app)) => {
             let token = tiktok::exchange_code(ctx.http, app, &redirect, code, now).await?;
             save_secret(ctx, p, &tt_token_json(&token)).await?;
             let profile = tiktok::profile(ctx.http, &token.access_token).await?;
             (token.open_id, profile.username)
-        }
-        (Platform::Facebook, _, _, Some(app)) => {
-            let token = facebook::exchange_code(ctx.http, app, &redirect, code).await?;
-            save_secret(ctx, p, &fb_token_json(&token)).await?;
-            let page = facebook::page(ctx.http, &token).await?;
-            let name = if page.username.is_empty() {
-                token.name
-            } else {
-                page.username
-            };
-            (token.page_id, name)
         }
         _ => return Err(missing_app(p).into()),
     };
@@ -398,18 +383,6 @@ fn ig_token(v: &serde_json::Value) -> instagram::Token {
     }
 }
 
-fn fb_token_json(t: &facebook::PageToken) -> serde_json::Value {
-    serde_json::json!({ "t": t.access_token, "id": t.page_id, "name": t.name })
-}
-
-fn fb_token(v: &serde_json::Value) -> facebook::PageToken {
-    facebook::PageToken {
-        access_token: v["t"].as_str().unwrap_or_default().to_string(),
-        page_id: v["id"].as_str().unwrap_or_default().to_string(),
-        name: v["name"].as_str().unwrap_or_default().to_string(),
-    }
-}
-
 fn tt_token_json(t: &tiktok::Token) -> serde_json::Value {
     serde_json::json!({
         "t": t.access_token, "exp": t.expires_at,
@@ -446,7 +419,6 @@ async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
     let result = match p {
         Platform::Instagram => sync_instagram(ctx, store, now).await,
         Platform::Tiktok => sync_tiktok(ctx, store, now).await,
-        Platform::Facebook => sync_facebook(ctx, store, now).await,
     };
     let problem = match result {
         Ok(warnings) => warnings.join(" "),
@@ -729,140 +701,6 @@ async fn sync_tiktok(
     Ok(warnings)
 }
 
-/// Facebook Page: followers, 28-day viewers, views and engagements, yesterday's viewers and
-/// views for the charts, and recent posts.
-async fn sync_facebook(
-    ctx: &Ctx<'_>,
-    store: &dyn AnalyticsStore,
-    now: i64,
-) -> Result<Vec<String>, String> {
-    let mut warnings = Vec::new();
-    let token = load_secret(ctx, store, Platform::Facebook)
-        .await?
-        .map(|v| fb_token(&v))
-        .ok_or("Facebook isn't connected. Connect it on the admin page.")?;
-    let http = ctx.http;
-    let page = facebook::page(http, &token).await?;
-    let today = utc_date(now);
-    let stamp = rfc3339(now);
-    let mut vals: Vec<(String, f64)> = page
-        .followers
-        .map(|f| (metric::FOLLOWERS.to_string(), f))
-        .into_iter()
-        .collect();
-
-    let until = now / 1000;
-    let day_start = until.div_euclid(86_400) * 86_400;
-    match facebook::page_insights(
-        http,
-        &token,
-        "page_total_media_view_unique,page_media_view,page_post_engagements",
-        "days_28",
-        day_start - 86_400,
-        day_start,
-    )
-    .await
-    {
-        Ok(totals) => vals.extend(totals.into_iter().filter_map(|(k, v)| {
-            let m = match k.as_str() {
-                "page_total_media_view_unique" => metric::REACH_28D,
-                "page_media_view" => metric::VIEWS_28D,
-                "page_post_engagements" => metric::INTERACTIONS_28D,
-                _ => return None,
-            };
-            Some((m.to_string(), v))
-        })),
-        Err(e) => warnings.push(format!("28-day figures: {e}")),
-    }
-    store
-        .put_daily(Platform::Facebook, &today, &vals, "api", &stamp)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let yesterday = utc_date((day_start - 86_400) * 1000);
-    match facebook::page_insights(
-        http,
-        &token,
-        "page_total_media_view_unique,page_media_view",
-        "day",
-        day_start - 86_400,
-        day_start,
-    )
-    .await
-    {
-        Ok(day) => {
-            let day: Vec<(String, f64)> = day
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    let m = match k.as_str() {
-                        "page_total_media_view_unique" => metric::REACH_DAY,
-                        "page_media_view" => metric::VIEWS_DAY,
-                        _ => return None,
-                    };
-                    Some((m.to_string(), v))
-                })
-                .collect();
-            store
-                .put_daily(Platform::Facebook, &yesterday, &day, "api", &stamp)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        Err(e) => warnings.push(format!("Daily viewers: {e}")),
-    }
-
-    match facebook::recent_posts(http, &token, 25).await {
-        Ok(list) => {
-            let mut posts = Vec::with_capacity(list.len());
-            let mut insight_error = None;
-            for (i, p) in list.into_iter().enumerate() {
-                let mut metrics: Vec<(String, f64)> = Vec::new();
-                if i < facebook::MAX_POST_INSIGHTS && insight_error.is_none() {
-                    match facebook::post_insights(http, &token, &p.id).await {
-                        Ok(v) => metrics = v,
-                        Err(e) => insight_error = Some(e),
-                    }
-                }
-                metrics.extend(p.reactions.map(|v| ("reactions".to_string(), v)));
-                metrics.extend(p.comments.map(|v| ("comments".to_string(), v)));
-                metrics.extend(p.shares.map(|v| ("shares".to_string(), v)));
-                posts.push(PostRow {
-                    post_id: p.id,
-                    kind: "post".into(),
-                    posted_at: p.created_time,
-                    permalink: p.permalink,
-                    caption: p.message,
-                    metrics,
-                });
-            }
-            if let Some(e) = insight_error {
-                warnings.push(format!("Post insights: {e}"));
-            }
-            store
-                .put_posts(Platform::Facebook, &posts, &stamp)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        Err(e) => warnings.push(format!("Recent posts: {e}")),
-    }
-
-    if !page.username.is_empty()
-        && let Some(mut acct) = store
-            .analytics_accounts()
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|a| a.platform == Platform::Facebook)
-        && acct.username != page.username
-    {
-        acct.username = page.username;
-        store
-            .put_analytics_account(&acct)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(warnings)
-}
-
 // ---- views -------------------------------------------------------------------------------------
 
 fn stat(key: &str, value: f64, unit: Unit, note: &str) -> Stat {
@@ -913,7 +751,7 @@ fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
 /// The figure each post is ranked by: reach where the platform reports it, views otherwise.
 fn rank_metric(p: Platform) -> &'static str {
     match p {
-        Platform::Instagram | Platform::Facebook => "reach",
+        Platform::Instagram => "reach",
         Platform::Tiktok => "views",
     }
 }
@@ -1049,7 +887,7 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
         }
         let mut stats = vec![stat(metric::FOLLOWERS, followers, Unit::Count, "")];
         let period = match p {
-            Platform::Instagram | Platform::Facebook => metric::REACH_28D,
+            Platform::Instagram => metric::REACH_28D,
             Platform::Tiktok => metric::VIEWS_28D,
         };
         if let Some((_, v)) = l.get(period) {

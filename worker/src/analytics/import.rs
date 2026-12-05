@@ -1,7 +1,7 @@
 //! Reading the platforms' own insights exports (CSV) into the common data model.
 //!
 //! Files are recognised by their column headers, not by a fixed layout, so the same reader takes
-//! Meta Business Suite's exports (Instagram and Facebook: one file per metric with "Date" and
+//! Meta Business Suite's exports (Instagram: one file per metric with "Date" and
 //! "Primary" columns, or a per-post content file) and TikTok Studio's downloads (a daily overview,
 //! follower history, per-video content). A header the reader doesn't know is left out and named
 //! in the summary, never guessed.
@@ -805,15 +805,7 @@ pub async fn upload(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
                     posted_at: post.posted_at,
                     permalink: post.permalink,
                     caption: post.caption,
-                    metrics: post
-                        .metrics
-                        .into_iter()
-                        .map(|(k, v)| match (p, k.as_str()) {
-                            // Facebook calls them reactions; the API stores them so too.
-                            (Platform::Facebook, "likes") => ("reactions".to_string(), v),
-                            _ => (k, v),
-                        })
-                        .collect(),
+                    metrics: post.metrics.into_iter().collect(),
                 })
                 .collect();
             if rows.is_empty() {

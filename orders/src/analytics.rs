@@ -20,17 +20,15 @@ use serde::{Deserialize, Serialize};
 pub enum Platform {
     Instagram,
     Tiktok,
-    Facebook,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 3] = [Platform::Instagram, Platform::Tiktok, Platform::Facebook];
+    pub const ALL: [Platform; 2] = [Platform::Instagram, Platform::Tiktok];
 
     pub fn key(self) -> &'static str {
         match self {
             Platform::Instagram => "instagram",
             Platform::Tiktok => "tiktok",
-            Platform::Facebook => "facebook",
         }
     }
 
@@ -42,7 +40,6 @@ impl Platform {
         match self {
             Platform::Instagram => "Instagram",
             Platform::Tiktok => "TikTok",
-            Platform::Facebook => "Facebook",
         }
     }
 }
@@ -60,9 +57,9 @@ pub mod metric {
     pub const FOLLOWERS: &str = "followers";
     pub const FOLLOWING: &str = "following";
     pub const POSTS: &str = "posts";
-    /// Instagram, Facebook: unique accounts reached in the last 28 days.
+    /// Instagram: unique accounts reached in the last 28 days.
     pub const REACH_28D: &str = "reach_28d";
-    /// Times content was shown or played in the last 28 days (Instagram, Facebook views;
+    /// Times content was shown or played in the last 28 days (Instagram views;
     /// TikTok from the API: views of videos posted in that time; TikTok from an imported Studio
     /// file: all video views in that time, as TikTok Studio counts them).
     pub const VIEWS_28D: &str = "views_28d";
@@ -129,8 +126,8 @@ pub fn post_metric_label(name: &str) -> &str {
     }
 }
 
-/// Engagement rate as each platform's figures allow: interactions divided by reach (Instagram,
-/// Facebook) or by views (TikTok), over the same 28 days. `None` without both figures.
+/// Engagement rate as each platform's figures allow: interactions divided by reach (Instagram)
+/// or by views (TikTok), over the same 28 days. `None` without both figures.
 pub fn engagement_rate(
     platform: Platform,
     interactions: Option<f64>,
@@ -138,7 +135,7 @@ pub fn engagement_rate(
     views: Option<f64>,
 ) -> Option<f64> {
     let base = match platform {
-        Platform::Instagram | Platform::Facebook => reach?,
+        Platform::Instagram => reach?,
         Platform::Tiktok => views?,
     };
     let i = interactions?;
@@ -148,7 +145,7 @@ pub fn engagement_rate(
 /// How each platform's engagement rate is worked out, shown next to it.
 pub fn engagement_note(platform: Platform) -> &'static str {
     match platform {
-        Platform::Instagram | Platform::Facebook => "interactions ÷ accounts reached, last 28 days",
+        Platform::Instagram => "interactions ÷ accounts reached, last 28 days",
         Platform::Tiktok => "likes, comments and shares ÷ views, videos from the last 28 days",
     }
 }
