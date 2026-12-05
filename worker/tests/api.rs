@@ -2407,6 +2407,126 @@ async fn imports_exports_and_typed_figures_into_the_same_model() {
     );
 }
 
+impl TestEnv {
+    async fn manual(&self, platform: &str, body: &str) -> ApiResponse {
+        self.admin(
+            ApiRequest::new("POST", &format!("/api/admin/analytics/{platform}/manual"))
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", "application/json")
+                .body(body.to_string()),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn typed_figures_name_the_period_they_cover() {
+    let env = TestEnv::new();
+
+    // Instagram's Edits export covers 30 days and rounds its figures ("3.2K").
+    let r = env
+        .manual(
+            "instagram",
+            r#"{"day":"2026-12-01","username":"ketchupmitalice","followers":3200,"reach_28d":50000,"interactions_28d":5569,"period_days":30}"#,
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(
+        res.stored,
+        ["Followers", "Reach, 30 days", "Interactions, 30 days"]
+    );
+    let ig = &res.analytics.platforms[0];
+    let label = |k: &str| {
+        ig.latest
+            .iter()
+            .find(|s| s.key == k)
+            .map(|s| (s.label.clone(), s.value))
+    };
+    assert_eq!(label("followers"), Some(("Followers".into(), 3200.0)));
+    assert_eq!(label("reach_28d"), Some(("Reach, 30 days".into(), 50000.0)));
+    let rate = ig
+        .latest
+        .iter()
+        .find(|s| s.key == "engagement_rate")
+        .unwrap();
+    assert_eq!(rate.label, "Engagement rate, 30 days");
+    assert!(rate.note.ends_with("last 30 days"), "{}", rate.note);
+    // The period is how the figures are labelled, never a figure of its own.
+    assert!(ig.latest.iter().all(|s| s.key != "period_days"));
+
+    // Brands see the same period on the public page.
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    let s: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    let labels: Vec<&str> = s.platforms[0]
+        .stats
+        .iter()
+        .map(|x| x.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Followers", "Reach, 30 days", "Engagement rate, 30 days"]
+    );
+
+    // Typing 28-day figures for the same day puts the 28-day labels back.
+    let r = env
+        .manual(
+            "instagram",
+            r#"{"day":"2026-12-01","reach_28d":48000,"interactions_28d":5000}"#,
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let a = env.analytics().await;
+    let reach = a.platforms[0]
+        .latest
+        .iter()
+        .find(|s| s.key == "reach_28d")
+        .unwrap();
+    assert_eq!(reach.label, "Reach, 28 days");
+
+    // A period the insights screens don't offer is refused, and nothing is stored.
+    let r = env
+        .manual(
+            "tiktok",
+            r#"{"day":"2026-12-01","views_28d":900,"period_days":29}"#,
+        )
+        .await;
+    assert_eq!(r.status, 400);
+    assert!(String::from_utf8_lossy(&r.body).contains("30"));
+    let a = env.analytics().await;
+    assert!(a.platforms[1].latest.is_empty());
+
+    // An imported TikTok Studio file adds up 28 days, so it labels its day 28 days again.
+    let r = env
+        .manual(
+            "tiktok",
+            r#"{"day":"2026-12-01","views_28d":900,"period_days":30}"#,
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let mut csv = String::from("Date,Video views,Likes,Comments,Shares\n");
+    for d in last_28_days() {
+        csv.push_str(&format!("{d},100,5,2,1\n"));
+    }
+    let r = env.import("tiktok", "Overview.csv", csv.into_bytes()).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    assert!(
+        res.stored.iter().all(|l| l != "Days covered"),
+        "{:?}",
+        res.stored
+    );
+    let views = res.analytics.platforms[1]
+        .latest
+        .iter()
+        .find(|s| s.key == "views_28d")
+        .unwrap();
+    assert_eq!(
+        (views.label.as_str(), views.value),
+        ("Views, 28 days", 2800.0)
+    );
+}
+
 /// A tetrahedron in the 3D proof format: 4 vertices, 4 triangles.
 fn tetra_mesh() -> Vec<u8> {
     let mut b = b"HHM1".to_vec();

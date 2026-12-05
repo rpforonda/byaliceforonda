@@ -7,8 +7,8 @@ use super::admin::Ctx;
 use crate::pages::order_status::{fmt_date, fmt_date_time};
 use leptos::prelude::*;
 use orders::analytics::{
-    AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, Platform, PostStats, Series,
-    Stat, Unit, metric_label,
+    AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, PERIOD_CHOICES, PERIOD_DAYS,
+    Platform, PostStats, Series, Stat, Unit, metric_label, parse_number, period_label,
 };
 
 /// 1234 → "1,234"; 0.0345 as a percent → "3.5%".
@@ -371,9 +371,10 @@ fn Audience(audience: Vec<AudienceBreakdown>) -> impl IntoView {
 fn export_help(p: Platform) -> &'static str {
     match p {
         Platform::Instagram => {
-            "On a computer: Meta Business Suite › Insights › Export data, for this account. \
-             Upload each CSV as it downloads (one file per figure, and the content file for \
-             posts), without renaming or opening it in Excel first."
+            "CSV export needs a paid Meta One plan. Without it, export the account insights PDF \
+             from the Edits app and type its figures below, with the period set to the days the \
+             PDF covers (30 days). With Meta One: Meta Business Suite › Insights › Export data, \
+             and upload each CSV as it downloads, without renaming or opening it in Excel first."
         }
         Platform::Tiktok => {
             "On a computer: TikTok Studio › Analytics › Download data, as CSV. Upload the \
@@ -414,6 +415,7 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
     let status = RwSignal::new(String::new());
     let input = NodeRef::<leptos::html::Input>::new();
     let day = RwSignal::new(String::new());
+    let period = RwSignal::new(PERIOD_DAYS);
     let figures: Vec<(&'static str, RwSignal<String>)> = match platform {
         Platform::Instagram => vec![
             ("followers", RwSignal::new(String::new())),
@@ -447,15 +449,20 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
         ev.prevent_default();
         let mut f = orders::analytics::ManualFigures {
             day: day.get_untracked(),
+            period_days: Some(period.get_untracked()),
             ..Default::default()
         };
         for (k, s) in &fields {
-            let text: String = s
-                .get_untracked()
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
-            let v = text.parse::<f64>().ok();
+            let text = s.get_untracked();
+            let text = text.trim();
+            let v = if text.is_empty() {
+                None
+            } else if let Some(v) = parse_number(text) {
+                Some(v)
+            } else {
+                status.set(format!("Couldn't read \"{text}\" as a number."));
+                return;
+            };
             match *k {
                 "followers" => f.followers = v,
                 "reach_28d" => f.reach_28d = v,
@@ -471,9 +478,10 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
         }
         if f.values().is_empty() {
             status.set("Type at least one figure.".into());
+        } else {
+            #[cfg(feature = "hydrate")]
+            net::manual(a, platform, f, status);
         }
-        #[cfg(feature = "hydrate")]
-        net::manual(a, platform, f, status);
     };
     view! {
         <details class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4">
@@ -495,12 +503,32 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
             </label>
             <form class="mt-5" on:submit=save>
                 <p class="text-sm">
-                    "Figures the exports leave out, as the insights screen shows them with the range \
-                     set to the last 28 days. Leave any blank."
+                    "Figures as the insights screen or PDF shows them, for the period they cover. \
+                     Leave any blank."
                 </p>
                 <div class="mt-3 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
                     <label class="text-sm font-semibold">
-                        "last day of the 28"
+                        "period"
+                        <select
+                            class="order-input mt-1"
+                            on:change=move |ev| {
+                                if let Ok(d) = event_target_value(&ev).parse::<u32>() {
+                                    period.set(d);
+                                }
+                            }
+                        >
+                            {PERIOD_CHOICES
+                                .into_iter()
+                                .map(|d| view! {
+                                    <option value=d.to_string() selected=d == PERIOD_DAYS>
+                                        {format!("last {d} days")}
+                                    </option>
+                                })
+                                .collect_view()}
+                        </select>
+                    </label>
+                    <label class="text-sm font-semibold">
+                        "last day covered"
                         <input
                             type="date"
                             class="order-input mt-1"
@@ -512,7 +540,10 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
                         .into_iter()
                         .map(|(k, s)| view! {
                             <label class="text-sm font-semibold">
-                                {metric_label(k).to_string()}
+                                {move || {
+                                    period_label(k, period.get())
+                                        .unwrap_or_else(|| metric_label(k).to_string())
+                                }}
                                 <input
                                     type="text"
                                     inputmode="numeric"

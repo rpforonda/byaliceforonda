@@ -47,12 +47,17 @@ impl Platform {
 /// Largest insights export the admin page uploads (bytes).
 pub const MAX_IMPORT_BYTES: usize = 1_000_000;
 
-/// Days covered by the period figures (reach, views, interactions, engagement rate).
+/// Days covered by the period figures (reach, views, interactions, engagement rate), unless the
+/// day's `metric::PERIOD` says otherwise.
 pub const PERIOD_DAYS: u32 = 28;
 
+/// Periods figures may be typed for: the ranges the platforms' insights screens and exports
+/// offer (Instagram's Edits app exports 30 days).
+pub const PERIOD_CHOICES: [u32; 6] = [7, 14, 28, 30, 60, 90];
+
 /// Stored metric names. Account metrics are stored once per day; `*_28d` ones are the platform's
-/// own figure for the 28 days up to that day (reach can't be added up across days: the same
-/// person reached on two days counts once).
+/// own figure for the period up to that day: 28 days, or the days that day's `PERIOD` gives
+/// (reach can't be added up across days: the same person reached on two days counts once).
 pub mod metric {
     pub const FOLLOWERS: &str = "followers";
     pub const FOLLOWING: &str = "following";
@@ -66,6 +71,9 @@ pub mod metric {
     /// Likes, comments, shares, saves and replies in the last 28 days.
     pub const INTERACTIONS_28D: &str = "interactions_28d";
     pub const ACCOUNTS_ENGAGED_28D: &str = "accounts_engaged_28d";
+    /// How many days that day's `*_28d` figures cover. Stored with every set of period figures;
+    /// a day without it means 28.
+    pub const PERIOD: &str = "period_days";
     /// TikTok: lifetime likes across all videos.
     pub const LIKES_TOTAL: &str = "likes_total";
     /// One day's figures, for the charts.
@@ -105,6 +113,7 @@ pub fn metric_label(name: &str) -> &str {
         metric::PROFILE_VISITS_DAY => "Profile visits per day",
         metric::INTERACTIONS_DAY => "Interactions per day",
         "engagement_rate" => "Engagement rate, 28 days",
+        metric::PERIOD => "Days covered",
         "likes" => "Likes",
         "reactions" => "Reactions",
         "comments" => "Comments",
@@ -113,6 +122,56 @@ pub fn metric_label(name: &str) -> &str {
         "total_interactions" => "Interactions",
         _ => name,
     }
+}
+
+/// A period figure's label when it covers `days` days ("Reach, 30 days"); `None` for figures
+/// without a period. With 28 days it matches `metric_label`.
+pub fn period_label(name: &str, days: u32) -> Option<String> {
+    let what = match name {
+        metric::REACH_28D => "Reach",
+        metric::VIEWS_28D => "Views",
+        metric::INTERACTIONS_28D => "Interactions",
+        metric::ACCOUNTS_ENGAGED_28D => "Accounts engaged",
+        "engagement_rate" => "Engagement rate",
+        _ => return None,
+    };
+    Some(format!("{what}, {days} days"))
+}
+
+/// The days a stored `metric::PERIOD` value stands for, when it is one of `PERIOD_CHOICES`.
+pub fn period_days(value: f64) -> Option<u32> {
+    PERIOD_CHOICES.into_iter().find(|d| f64::from(*d) == value)
+}
+
+/// A count from "1,234", "1.234", "1 234", "12.5K", "1.2M", "3%"-free text; `None` when empty.
+/// Shared by the export reader and the admin page's typed figures.
+pub fn parse_number(s: &str) -> Option<f64> {
+    let s: String = s
+        .trim()
+        .trim_matches('"')
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\u{a0}' && *c != '\u{202f}')
+        .collect();
+    if s.is_empty() || s == "-" || s == "--" {
+        return None;
+    }
+    let (body, mult) = match s.chars().last()? {
+        'k' | 'K' => (&s[..s.len() - 1], 1_000.0),
+        'm' | 'M' => (&s[..s.len() - 1], 1_000_000.0),
+        _ => (s.as_str(), 1.0),
+    };
+    let groups_of_three = |sep: char| {
+        let parts: Vec<&str> = body.split(sep).collect();
+        parts.len() > 1 && parts[1..].iter().all(|p| p.len() == 3)
+    };
+    let cleaned = if mult == 1.0 && groups_of_three(',') {
+        body.replace(',', "")
+    } else if mult == 1.0 && groups_of_three('.') {
+        body.replace('.', "")
+    } else {
+        body.replace(',', ".")
+    };
+    cleaned.parse::<f64>().ok().map(|v| v * mult)
 }
 
 /// A single post's figure: its lifetime count, so no period in the label.
@@ -142,11 +201,13 @@ pub fn engagement_rate(
     (base > 0.0).then(|| i / base)
 }
 
-/// How each platform's engagement rate is worked out, shown next to it.
-pub fn engagement_note(platform: Platform) -> &'static str {
+/// How each platform's engagement rate is worked out over `days` days, shown next to it.
+pub fn engagement_note(platform: Platform, days: u32) -> String {
     match platform {
-        Platform::Instagram => "interactions ÷ accounts reached, last 28 days",
-        Platform::Tiktok => "likes, comments and shares ÷ views, videos from the last 28 days",
+        Platform::Instagram => format!("interactions ÷ accounts reached, last {days} days"),
+        Platform::Tiktok => {
+            format!("likes, comments and shares ÷ views, videos from the last {days} days")
+        }
     }
 }
 
@@ -181,7 +242,7 @@ pub struct PublicPlatform {
 // ---- admin dashboard ---------------------------------------------------------------------------
 
 /// Figures typed in from a platform's insights screen, for what its exports leave out.
-/// Period figures are the platform's own 28-day totals ending on `day`.
+/// Period figures are the platform's own totals for the `period_days` ending on `day`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ManualFigures {
     /// YYYY-MM-DD: the last day the figures cover.
@@ -193,12 +254,21 @@ pub struct ManualFigures {
     pub views_28d: Option<f64>,
     pub interactions_28d: Option<f64>,
     pub accounts_engaged_28d: Option<f64>,
+    /// Days the period figures cover; `PERIOD_DAYS` when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_days: Option<u32>,
 }
 
 impl ManualFigures {
-    /// (stored metric name, value) for each figure given.
+    /// Days the period figures cover.
+    pub fn period(&self) -> u32 {
+        self.period_days.unwrap_or(PERIOD_DAYS)
+    }
+
+    /// (stored metric name, value) for each figure given, plus the period when any period
+    /// figure is given, so the day's figures say what they cover.
     pub fn values(&self) -> Vec<(&'static str, f64)> {
-        [
+        let mut out: Vec<(&'static str, f64)> = [
             (metric::FOLLOWERS, self.followers),
             (metric::REACH_28D, self.reach_28d),
             (metric::VIEWS_28D, self.views_28d),
@@ -207,7 +277,11 @@ impl ManualFigures {
         ]
         .into_iter()
         .filter_map(|(k, v)| Some((k, v?)))
-        .collect()
+        .collect();
+        if out.iter().any(|(k, _)| *k != metric::FOLLOWERS) {
+            out.push((metric::PERIOD, f64::from(self.period())));
+        }
+        out
     }
 }
 
@@ -319,5 +393,99 @@ mod tests {
             engagement_rate(Platform::Instagram, None, Some(10.0), None),
             None
         );
+    }
+    #[test]
+    fn period_labels_name_their_days_and_match_the_28_day_labels() {
+        assert_eq!(
+            period_label(metric::REACH_28D, 30).as_deref(),
+            Some("Reach, 30 days")
+        );
+        assert_eq!(period_label(metric::FOLLOWERS, 30), None);
+        for k in [
+            metric::REACH_28D,
+            metric::VIEWS_28D,
+            metric::INTERACTIONS_28D,
+            metric::ACCOUNTS_ENGAGED_28D,
+            "engagement_rate",
+        ] {
+            assert_eq!(
+                period_label(k, PERIOD_DAYS).as_deref(),
+                Some(metric_label(k))
+            );
+        }
+        assert_eq!(
+            engagement_note(Platform::Instagram, 30),
+            "interactions ÷ accounts reached, last 30 days"
+        );
+    }
+
+    #[test]
+    fn stored_periods_are_only_the_offered_choices() {
+        assert_eq!(period_days(30.0), Some(30));
+        assert_eq!(period_days(28.0), Some(28));
+        assert_eq!(period_days(29.0), None);
+        assert_eq!(period_days(30.5), None);
+        assert_eq!(period_days(-28.0), None);
+        assert!(PERIOD_CHOICES.contains(&PERIOD_DAYS));
+    }
+
+    #[test]
+    fn typed_figures_store_their_period_only_with_period_figures() {
+        let only_followers = ManualFigures {
+            day: "2026-12-04".into(),
+            followers: Some(3200.0),
+            period_days: Some(30),
+            ..Default::default()
+        };
+        assert_eq!(only_followers.values(), vec![(metric::FOLLOWERS, 3200.0)]);
+
+        let month = ManualFigures {
+            reach_28d: Some(50_000.0),
+            period_days: Some(30),
+            ..only_followers.clone()
+        };
+        assert_eq!(
+            month.values(),
+            vec![
+                (metric::FOLLOWERS, 3200.0),
+                (metric::REACH_28D, 50_000.0),
+                (metric::PERIOD, 30.0)
+            ]
+        );
+
+        let default_period = ManualFigures {
+            period_days: None,
+            ..month
+        };
+        assert_eq!(default_period.period(), PERIOD_DAYS);
+        assert!(
+            default_period
+                .values()
+                .contains(&(metric::PERIOD, f64::from(PERIOD_DAYS)))
+        );
+    }
+
+    #[test]
+    fn typed_figures_without_a_period_still_read() {
+        let f: ManualFigures =
+            serde_json::from_str(r#"{"day":"2026-12-04","followers":1,"reach_28d":2}"#).unwrap();
+        assert_eq!(f.period_days, None);
+        assert_eq!(f.period(), PERIOD_DAYS);
+    }
+
+    #[test]
+    fn numbers() {
+        assert_eq!(parse_number("1,234"), Some(1234.0));
+        assert_eq!(parse_number("1.234"), Some(1234.0));
+        assert_eq!(parse_number("1 234 567"), Some(1_234_567.0));
+        assert_eq!(parse_number("12.5K"), Some(12_500.0));
+        assert_eq!(parse_number("3.2K"), Some(3_200.0));
+        assert_eq!(parse_number("107K"), Some(107_000.0));
+        assert_eq!(parse_number("4,8K"), Some(4_800.0));
+        assert_eq!(parse_number("1.2M"), Some(1_200_000.0));
+        assert_eq!(parse_number("0,5"), Some(0.5));
+        assert_eq!(parse_number(""), None);
+        assert_eq!(parse_number("--"), None);
+        assert_eq!(parse_number("abc"), None);
     }
 }
