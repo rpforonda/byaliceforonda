@@ -13,11 +13,12 @@ use crate::http::{ApiRequest, ApiResponse};
 pub use crate::time::days_from_civil;
 use crate::time::{rfc3339, utc_date};
 use orders::analytics::{
-    ImportResult, ManualFigures, Platform, metric, metric_label, post_metric_label,
+    ImportResult, ManualFigures, PERIOD_CHOICES, PERIOD_DAYS, Platform, metric, metric_label,
+    period_label, post_metric_label,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use orders::analytics::MAX_IMPORT_BYTES;
+pub use orders::analytics::{MAX_IMPORT_BYTES, parse_number};
 /// Most data rows read from one file.
 pub const MAX_ROWS: usize = 5_000;
 
@@ -359,36 +360,6 @@ pub fn parse_date(s: &str, today: &str) -> Option<String> {
     }
 }
 
-/// A count from "1,234", "1.234", "1 234", "12.5K", "1.2M", "3%"-free text; `None` when empty.
-pub fn parse_number(s: &str) -> Option<f64> {
-    let s: String = s
-        .trim()
-        .trim_matches('"')
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '\u{a0}' && *c != '\u{202f}')
-        .collect();
-    if s.is_empty() || s == "-" || s == "--" {
-        return None;
-    }
-    let (body, mult) = match s.chars().last()? {
-        'k' | 'K' => (&s[..s.len() - 1], 1_000.0),
-        'm' | 'M' => (&s[..s.len() - 1], 1_000_000.0),
-        _ => (s.as_str(), 1.0),
-    };
-    let groups_of_three = |sep: char| {
-        let parts: Vec<&str> = body.split(sep).collect();
-        parts.len() > 1 && parts[1..].iter().all(|p| p.len() == 3)
-    };
-    let cleaned = if mult == 1.0 && groups_of_three(',') {
-        body.replace(',', "")
-    } else if mult == 1.0 && groups_of_three('.') {
-        body.replace('.', "")
-    } else {
-        body.replace(',', ".")
-    };
-    cleaned.parse::<f64>().ok().map(|v| v * mult)
-}
-
 /// The day-level metric a field is stored as.
 pub fn day_metric(f: Field) -> Option<&'static str> {
     Some(match f {
@@ -658,6 +629,12 @@ pub fn derived_totals(rows: &[(String, String, f64)]) -> Vec<(String, String, f6
     if let Some((d, v)) = period_total(&inter) {
         out.push((d, metric::INTERACTIONS_28D.to_string(), v));
     }
+    // These are 28-day totals, whatever period was typed for those days before.
+    let days: BTreeSet<String> = out.iter().map(|r| r.0.clone()).collect();
+    out.extend(
+        days.into_iter()
+            .map(|d| (d, metric::PERIOD.to_string(), f64::from(PERIOD_DAYS))),
+    );
     out
 }
 
@@ -706,7 +683,7 @@ async fn note_import(
 }
 
 fn labels<'a>(names: impl Iterator<Item = &'a str>, post: bool) -> Vec<String> {
-    let set: BTreeSet<&str> = names.collect();
+    let set: BTreeSet<&str> = names.filter(|n| *n != metric::PERIOD).collect();
     set.into_iter()
         .map(|n| {
             if post {
@@ -858,6 +835,12 @@ pub async fn manual(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
                 "Give the last day the figures cover, no later than today.",
             )
         })?;
+    if f.period_days.is_some_and(|d| !PERIOD_CHOICES.contains(&d)) {
+        return Err(error(
+            400,
+            "Choose a period the insights screen offers: 7, 14, 28, 30, 60 or 90 days.",
+        ));
+    }
     let values = f.values();
     if values.is_empty() {
         return Err(error(400, "Type at least one figure."));
@@ -883,7 +866,11 @@ pub async fn manual(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
         from: day.clone(),
         to: day,
         days: 1,
-        stored: labels(values.iter().map(|(k, _)| *k), false),
+        stored: values
+            .iter()
+            .filter(|(k, _)| *k != metric::PERIOD)
+            .map(|(k, _)| period_label(k, f.period()).unwrap_or_else(|| metric_label(k).into()))
+            .collect(),
         analytics: admin_view(ctx).await?,
         ..Default::default()
     };
@@ -912,17 +899,6 @@ mod tests {
             assert_eq!(parse_date(s, TODAY).as_deref(), Some(want), "{s}");
         }
         assert_eq!(parse_date("Total", TODAY), None);
-    }
-
-    #[test]
-    fn numbers() {
-        assert_eq!(parse_number("1,234"), Some(1234.0));
-        assert_eq!(parse_number("1.234"), Some(1234.0));
-        assert_eq!(parse_number("1 234 567"), Some(1_234_567.0));
-        assert_eq!(parse_number("12.5K"), Some(12_500.0));
-        assert_eq!(parse_number("0,5"), Some(0.5));
-        assert_eq!(parse_number(""), None);
-        assert_eq!(parse_number("--"), None);
     }
 
     #[test]

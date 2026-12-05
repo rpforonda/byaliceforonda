@@ -485,11 +485,17 @@ async fn sync_instagram(
     )
     .await
     {
-        Ok(totals) => vals.extend(
-            totals
-                .into_iter()
-                .filter_map(|(k, v)| Some((instagram::period_metric(&k)?.to_string(), v))),
-        ),
+        Ok(totals) => {
+            let before = vals.len();
+            vals.extend(
+                totals
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((instagram::period_metric(&k)?.to_string(), v))),
+            );
+            if vals.len() > before {
+                vals.push((metric::PERIOD.into(), f64::from(PERIOD_DAYS)));
+            }
+        }
         Err(e) => warnings.push(format!("28-day figures: {e}")),
     }
     store
@@ -652,6 +658,7 @@ async fn sync_tiktok(
             }
             vals.push((metric::VIEWS_28D.into(), views));
             vals.push((metric::INTERACTIONS_28D.into(), inter));
+            vals.push((metric::PERIOD.into(), f64::from(PERIOD_DAYS)));
             let posts: Vec<PostRow> = videos
                 .into_iter()
                 .map(|v| PostRow {
@@ -713,6 +720,24 @@ fn stat(key: &str, value: f64, unit: Unit, note: &str) -> Stat {
     }
 }
 
+/// The days each day's period figures cover, for the days that stored one.
+fn periods(daily: &[DailyValue]) -> BTreeMap<&str, u32> {
+    daily
+        .iter()
+        .filter(|d| d.metric == metric::PERIOD)
+        .filter_map(|d| Some((d.day.as_str(), period_days(d.value)?)))
+        .collect()
+}
+
+/// A figure from `day`, labelled with the period that day's figures cover ("Reach, 30 days").
+fn day_stat(key: &str, day: &str, value: f64, periods: &BTreeMap<&str, u32>) -> Stat {
+    let days = periods.get(day).copied().unwrap_or(PERIOD_DAYS);
+    Stat {
+        label: period_label(key, days).unwrap_or_else(|| metric_label(key).into()),
+        ..stat(key, value, Unit::Count, "")
+    }
+}
+
 /// The latest stored value of each metric: (day, value).
 fn latest(daily: &[DailyValue]) -> BTreeMap<&str, (&str, f64)> {
     let mut out = BTreeMap::new();
@@ -722,9 +747,9 @@ fn latest(daily: &[DailyValue]) -> BTreeMap<&str, (&str, f64)> {
     out
 }
 
-/// The latest engagement rate, from one day's 28-day interactions and reach (or views): the
+/// The latest engagement rate, from one day's period interactions and reach (or views): the
 /// latest day that has both, so figures from different days (an import and a typed figure) never
-/// mix.
+/// mix. It names that day's period.
 fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
     let mut days: BTreeMap<&str, [Option<f64>; 3]> = BTreeMap::new();
     for d in daily {
@@ -736,16 +761,21 @@ fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
         };
         days.entry(d.day.as_str()).or_default()[i] = Some(d.value);
     }
-    let r = days
-        .values()
+    let (day, r) = days
+        .iter()
         .rev()
-        .find_map(|[i, r, v]| engagement_rate(p, *i, *r, *v))?;
-    Some(stat(
-        "engagement_rate",
-        r,
-        Unit::Percent,
-        engagement_note(p),
-    ))
+        .find_map(|(day, [i, r, v])| Some((*day, engagement_rate(p, *i, *r, *v)?)))?;
+    let period = periods(daily).get(day).copied().unwrap_or(PERIOD_DAYS);
+    Some(Stat {
+        label: period_label("engagement_rate", period)
+            .unwrap_or_else(|| metric_label("engagement_rate").into()),
+        ..stat(
+            "engagement_rate",
+            r,
+            Unit::Percent,
+            &engagement_note(p, period),
+        )
+    })
 }
 
 /// The figure each post is ranked by: reach where the platform reports it, views otherwise.
@@ -766,9 +796,10 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
         let acct = accounts.iter().find(|a| a.platform == p);
         let daily = store.daily_since(p, &from).await.map_err(store_err)?;
         let l = latest(&daily);
+        let per = periods(&daily);
         let mut stats: Vec<Stat> = LATEST
             .iter()
-            .filter_map(|k| l.get(k).map(|(_, v)| stat(k, *v, Unit::Count, "")))
+            .filter_map(|k| l.get(k).map(|(day, v)| day_stat(k, day, *v, &per)))
             .collect();
         stats.extend(rate(p, &daily));
         let series = CHARTED
@@ -890,8 +921,8 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
             Platform::Instagram => metric::REACH_28D,
             Platform::Tiktok => metric::VIEWS_28D,
         };
-        if let Some((_, v)) = l.get(period) {
-            stats.push(stat(period, *v, Unit::Count, ""));
+        if let Some((period_day, v)) = l.get(period) {
+            stats.push(day_stat(period, period_day, *v, &periods(&daily)));
         }
         stats.extend(rate(p, &daily));
         out.platforms.push(PublicPlatform {
