@@ -49,10 +49,12 @@ pub const CANCELLATION_DAYS: i64 = 14;
 
 pub const CANCELLATION_TITLE: &str = "Cancellation rights";
 /// Every order keeps this right (Ro, Dec 3), as on the paper sales agreement. The order form
-/// shows it before ordering too.
-pub const CANCELLATION: &str = "The customer may cancel this contract within 14 days after the \
-date of the contract without penalty or obligation. The contract must be cancelled by written \
-notice to Hoksi Haus by email.";
+/// shows it before ordering too. Worded for how cancelling works (Ro, Dec 5): any time before
+/// signing, then [`CANCELLATION_DAYS`] days, on the status page or by email.
+pub const CANCELLATION: &str = "The customer may cancel this order without penalty or \
+obligation at any time before approving a proof and signing this agreement, and within 14 days \
+after signing. To cancel, use the \"cancel order\" button on the order status page or email \
+Hoksi Haus.";
 
 pub const PHOTO_TITLE: &str = "Photo and social media permission";
 pub const PHOTO_YES: &str = "Yes: I give Hoksi Haus permission to photograph my order and/or \
