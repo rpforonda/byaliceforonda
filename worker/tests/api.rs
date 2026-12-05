@@ -3131,6 +3131,13 @@ async fn removing_unsigned_proofs_keeps_workflow_status_and_feedback_text() {
 async fn removing_the_priced_print_requires_a_new_quote_for_its_replacement() {
     let env = TestEnv::new();
     let o = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &o).await;
+    assert_eq!(
+        env.call(approve_print_step(&o.status_token, model, None))
+            .await
+            .status,
+        200
+    );
     let upload_print = |p: PrintProof| {
         proof_req(
             &o.order_number,
@@ -3159,7 +3166,7 @@ async fn removing_the_priced_print_requires_a_new_quote_for_its_replacement() {
     let r = env.admin(upload_print(first)).await;
     assert_eq!(r.status, 200);
     let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
-    let old = d.view.proofs[0].id;
+    let old = d.view.proofs.iter().find(|p| p.print.is_some()).unwrap().id;
     assert_eq!(env.admin(price(2172)).await.status, 200);
     let v: OrderStatusView =
         serde_json::from_slice(&env.status(&o.status_token).await.body).unwrap();
@@ -3207,7 +3214,10 @@ async fn removing_the_priced_print_requires_a_new_quote_for_its_replacement() {
     assert_eq!(r.status, 200);
     let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v.status, OrderStatus::InProgress);
-    assert_eq!(v.proofs[0].state, ProofState::Approved);
+    assert_eq!(
+        v.proofs.iter().find(|p| p.id == new).unwrap().state,
+        ProofState::Approved
+    );
 }
 
 #[tokio::test]
@@ -3579,4 +3589,225 @@ async fn stale_cancellation_guard_reports_no_transition_after_an_open_status_cha
         !changed,
         "a stale write must not report cancellation success"
     );
+}
+
+async fn put_sequence_model(env: &TestEnv, order: &OrderCreated) -> i64 {
+    let r = env
+        .admin(proof_req(
+            &order.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic model",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    d.view
+        .proofs
+        .iter()
+        .find(|p| p.content_type == orders::MODEL_PROOF_TYPE)
+        .unwrap()
+        .id
+}
+
+fn sequence_invoice_events(env: &TestEnv) -> (usize, usize) {
+    let waiting = env
+        .notices
+        .0
+        .borrow()
+        .iter()
+        .filter(|n| matches!(n, Notice::InvoiceWaiting { .. }))
+        .count();
+    let sent = env
+        .mails
+        .0
+        .borrow()
+        .iter()
+        .filter(|(_, c)| matches!(c, Confirmation::Invoice { .. }))
+        .count();
+    (waiting, sent)
+}
+
+async fn put_sequence_print(env: &TestEnv, order: &OrderCreated) -> i64 {
+    let raw = serde_json::to_vec(&PrintProof::new(60.0, 14_400).unwrap()).unwrap();
+    let r = env
+        .admin(proof_req(
+            &order.order_number,
+            orders::PRINT_PROOF_TYPE,
+            &raw,
+            "Synthetic slice",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    d.view.proofs.iter().find(|p| p.print.is_some()).unwrap().id
+}
+
+async fn quote_sequence_print(env: &TestEnv, order: &OrderCreated) -> Vec<InvoiceItem> {
+    let items = vec![InvoiceItem {
+        description: "Synthetic print".into(),
+        quantity: 1,
+        unit_price_cents: 2172,
+    }];
+    assert_eq!(
+        env.admin(patch(
+            &order.order_number,
+            &AdminUpdate {
+                invoice_items: Some(items.clone()),
+                ..Default::default()
+            }
+        ))
+        .await
+        .status,
+        200
+    );
+    items
+}
+
+#[tokio::test]
+async fn approving_model_does_not_sign_but_visible_current_slice_quote_does() {
+    let mut env = TestEnv::new();
+    env.config.seller = Some(worker_api::invoice::Seller {
+        name: "Synthetic Seller".into(),
+        address: "Teststr. 1, 12345 Teststadt".into(),
+        iban: "DE00 0000 0000 0000 0000 00".into(),
+        ..Default::default()
+    });
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
+    let r = env
+        .call(approve_print_step(
+            &order.status_token,
+            model,
+            sig_for(true),
+        ))
+        .await;
+    assert_eq!(
+        r.status, 200,
+        "a model approval ignores an unused signature"
+    );
+    let approved: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(
+        approved
+            .proofs
+            .iter()
+            .find(|p| p.id == model)
+            .unwrap()
+            .state,
+        ProofState::Approved
+    );
+    assert!(approved.signed_at.is_none() && approved.can_cancel && approved.cancel_until.is_none());
+    assert!(approved.print_price_proof.is_none() && approved.print_price.is_empty());
+    assert_eq!(sequence_invoice_events(&env), (0, 0));
+
+    let print = put_sequence_print(&env, &order).await;
+    let before = env.status(&order.status_token).await.json_value();
+    assert_eq!(
+        env.call(approve_print_step(
+            &order.status_token,
+            print,
+            sig_for(true)
+        ))
+        .await
+        .status,
+        409
+    );
+    assert_eq!(env.status(&order.status_token).await.json_value(), before);
+    assert_eq!(sequence_invoice_events(&env), (0, 0));
+
+    let items = quote_sequence_print(&env, &order).await;
+    let visible: OrderStatusView =
+        serde_json::from_slice(&env.status(&order.status_token).await.body).unwrap();
+    assert_eq!(visible.print_price_proof, Some(print));
+    assert_eq!(visible.print_price, items);
+    assert!(visible.signed_at.is_none() && visible.cancel_until.is_none());
+
+    env.clock.advance_secs(86_400);
+    let r = env
+        .call(approve_print_step(
+            &order.status_token,
+            print,
+            sig_for(true),
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let signed: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(signed.status, OrderStatus::InProgress);
+    assert_eq!(signed.signed_at.as_deref(), Some("2026-12-03T09:00:00Z"));
+    assert_eq!(signed.cancel_until.as_deref(), Some("2026-12-17T09:00:00Z"));
+    assert!(signed.can_cancel);
+    assert_eq!(sequence_invoice_events(&env), (0, 1));
+}
+
+#[tokio::test]
+async fn a_priced_slice_does_not_replace_model_approval() {
+    let env = TestEnv::new();
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
+    assert_eq!(
+        env.call(approve_print_step(&order.status_token, model, None))
+            .await
+            .status,
+        200
+    );
+    let print = put_sequence_print(&env, &order).await;
+    quote_sequence_print(&env, &order).await;
+    // Make this a persisted out-of-order case without assuming the admin may upload
+    // or price a new slice early once the production rule is in place.
+    {
+        let mut state = env.store.state.borrow_mut();
+        state
+            .proofs
+            .iter_mut()
+            .find(|(p, _)| p.id == model)
+            .unwrap()
+            .0
+            .state = ProofState::Pending;
+    }
+    let before = env.status(&order.status_token).await.json_value();
+    let r = env
+        .call(approve_print_step(
+            &order.status_token,
+            print,
+            sig_for(true),
+        ))
+        .await;
+    assert_eq!(
+        r.status, 409,
+        "a saved print price does not replace model approval"
+    );
+    assert_eq!(env.status(&order.status_token).await.json_value(), before);
+    assert_eq!(sequence_invoice_events(&env), (0, 0));
+}
+
+#[tokio::test]
+async fn legacy_photo_on_print_order_cannot_start_signing() {
+    let env = TestEnv::new();
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
+    assert_eq!(
+        env.call(approve_print_step(&order.status_token, model, None))
+            .await
+            .status,
+        200
+    );
+    let id = put_sequence_print(&env, &order).await;
+    // Simulate a pending photo retained from before proof kinds were restricted.
+    {
+        let mut state = env.store.state.borrow_mut();
+        let (p, data) = state.proofs.iter_mut().find(|(p, _)| p.id == id).unwrap();
+        p.content_type = "image/png".into();
+        p.size = i64::try_from(PNG.len()).unwrap();
+        *data = PNG.to_vec();
+    }
+    let before = env.status(&order.status_token).await.json_value();
+    let r = env
+        .call(approve_print_step(&order.status_token, id, sig_for(true)))
+        .await;
+    assert_eq!(
+        r.status, 409,
+        "pending photo cannot be used to sign a 3D print order"
+    );
+    assert_eq!(env.status(&order.status_token).await.json_value(), before);
+    assert_eq!(sequence_invoice_events(&env), (0, 0));
 }
