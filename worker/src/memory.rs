@@ -1,0 +1,694 @@
+//! In-memory [`Store`] for tests and native runs. Mirrors the D1 schema's behaviour (unique
+//! order numbers, newest-first lists).
+
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
+use crate::store::*;
+use async_trait::async_trait;
+use orders::analytics::Platform;
+use orders::api::{InquiryStatus, OrderStatus, ProofState};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Default, Debug)]
+pub struct MemoryState {
+    pub orders: Vec<OrderRow>,
+    /// token hash → (order id, expires at)
+    pub tokens: HashMap<String, (i64, String)>,
+    pub proofs: Vec<(ProofMeta, Vec<u8>)>,
+    pub messages: Vec<MessageRow>,
+    pub inquiries: Vec<InquiryRow>,
+    pub rate_limits: HashMap<(String, i64), u32>,
+    pub blocked_days: Vec<String>,
+    pub settings: HashMap<String, String>,
+    /// id → (content type, bytes)
+    pub gallery: BTreeMap<i64, (String, Vec<u8>)>,
+    pub analytics: AnalyticsMemory,
+    next_id: i64,
+}
+
+#[derive(Default, Debug)]
+pub struct AnalyticsMemory {
+    pub accounts: Vec<AccountRow>,
+    /// (platform, day, metric) → value
+    pub daily: BTreeMap<(&'static str, String, String), f64>,
+    pub posts: Vec<(Platform, PostRow)>,
+    pub audience: Vec<(Platform, String, String, f64)>,
+    pub settings: HashMap<String, String>,
+}
+
+#[derive(Default, Debug)]
+pub struct MemoryStore {
+    pub state: RefCell<MemoryState>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn order_count(&self) -> usize {
+        self.state.borrow().orders.len()
+    }
+    pub fn inquiry_count(&self) -> usize {
+        self.state.borrow().inquiries.len()
+    }
+    fn with_inquiry(&self, id: i64, f: impl FnOnce(&mut InquiryRow)) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        let q = s
+            .inquiries
+            .iter_mut()
+            .find(|q| q.id == id)
+            .ok_or(StoreError::Other("no such inquiry".into()))?;
+        f(q);
+        Ok(())
+    }
+    fn next_id(&self) -> i64 {
+        let mut s = self.state.borrow_mut();
+        s.next_id += 1;
+        s.next_id
+    }
+    fn with_order(&self, id: i64, f: impl FnOnce(&mut OrderRow)) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        let o = s
+            .orders
+            .iter_mut()
+            .find(|o| o.id == id)
+            .ok_or(StoreError::Other("no such order".into()))?;
+        f(o);
+        Ok(())
+    }
+}
+
+#[async_trait(?Send)]
+impl Store for MemoryStore {
+    async fn insert_order(&self, order: &NewOrder) -> StoreResult<i64> {
+        if self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .any(|o| o.order.order_number == order.order_number)
+        {
+            return Err(StoreError::Conflict);
+        }
+        let id = self.next_id();
+        self.state.borrow_mut().orders.push(OrderRow {
+            id,
+            updated_at: order.created_at.clone(),
+            order: order.clone(),
+            signed_at: None,
+            invoice_sent_at: None,
+        });
+        Ok(id)
+    }
+    async fn order_by_number(&self, n: &str) -> StoreResult<Option<OrderRow>> {
+        Ok(self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .find(|o| o.order.order_number == n)
+            .cloned())
+    }
+    async fn order_by_token_hash(&self, h: &str, now: &str) -> StoreResult<Option<OrderRow>> {
+        let s = self.state.borrow();
+        Ok(s.tokens
+            .get(h)
+            .filter(|(_, exp)| exp.as_str() > now)
+            .and_then(|(id, _)| s.orders.iter().find(|o| o.id == *id))
+            .cloned())
+    }
+    async fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>> {
+        let mut v: Vec<OrderRow> = self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .filter(|o| status.is_none_or(|s| o.order.status == s))
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| {
+            b.order
+                .created_at
+                .cmp(&a.order.created_at)
+                .then(b.id.cmp(&a.id))
+        });
+        Ok(v)
+    }
+    async fn set_order_status(&self, id: i64, status: OrderStatus, now: &str) -> StoreResult<()> {
+        self.with_order(id, |o| {
+            o.order.status = status;
+            o.updated_at = now.into();
+        })
+    }
+    async fn set_admin_notes(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.with_order(id, |o| {
+            o.order.pii.admin_notes_enc = enc.into();
+            o.updated_at = now.into();
+        })
+    }
+    async fn set_order_pii(&self, id: i64, pii: &OrderPii) -> StoreResult<()> {
+        self.with_order(id, |o| o.order.pii = pii.clone())
+    }
+    async fn orders_by_email_hmac(&self, h: &str) -> StoreResult<Vec<OrderRow>> {
+        let mut v = self.list_orders(None).await?;
+        v.retain(|o| o.order.pii.email_hmac == h);
+        Ok(v)
+    }
+    async fn set_invoice(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.with_order(id, |o| {
+            o.order.pii.invoice_enc = enc.into();
+            o.updated_at = now.into();
+        })
+    }
+    async fn set_invoice_sent(&self, id: i64, at: &str) -> StoreResult<()> {
+        self.with_order(id, |o| o.invoice_sent_at = Some(at.into()))
+    }
+    async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
+        let mut v: Vec<(String, String)> = self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .filter(|o| {
+                DATE_HOLDING.contains(&o.order.status) && o.order.needed_by.as_str() >= from
+            })
+            .map(|o| (o.order.needed_by.clone(), o.order.order_number.clone()))
+            .collect();
+        v.sort();
+        Ok(v)
+    }
+    async fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>> {
+        let mut v: Vec<String> = self
+            .state
+            .borrow()
+            .blocked_days
+            .iter()
+            .filter(|d| d.as_str() >= from)
+            .cloned()
+            .collect();
+        v.sort();
+        Ok(v)
+    }
+    async fn block_day(&self, day: &str, _now: &str) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        if !s.blocked_days.iter().any(|d| d == day) {
+            s.blocked_days.push(day.into());
+        }
+        Ok(())
+    }
+    async fn unblock_day(&self, day: &str) -> StoreResult<()> {
+        self.state.borrow_mut().blocked_days.retain(|d| d != day);
+        Ok(())
+    }
+    async fn setting(&self, key: &str) -> StoreResult<Option<String>> {
+        Ok(self.state.borrow().settings.get(key).cloned())
+    }
+    async fn insert_gallery_image(
+        &self,
+        _created_at: &str,
+        content_type: &str,
+        data: &[u8],
+    ) -> StoreResult<i64> {
+        let id = self.next_id();
+        self.state
+            .borrow_mut()
+            .gallery
+            .insert(id, (content_type.into(), data.to_vec()));
+        Ok(id)
+    }
+    async fn gallery_image(&self, id: i64) -> StoreResult<Option<(String, Vec<u8>)>> {
+        Ok(self.state.borrow().gallery.get(&id).cloned())
+    }
+    async fn gallery_image_ids(&self) -> StoreResult<Vec<i64>> {
+        Ok(self.state.borrow().gallery.keys().copied().collect())
+    }
+    async fn delete_gallery_image(&self, id: i64) -> StoreResult<()> {
+        self.state.borrow_mut().gallery.remove(&id);
+        Ok(())
+    }
+    async fn set_setting(&self, key: &str, value: &str, _now: &str) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .settings
+            .insert(key.into(), value.into());
+        Ok(())
+    }
+    async fn insert_token(
+        &self,
+        order_id: i64,
+        h: &str,
+        _now: &str,
+        expires_at: &str,
+    ) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .tokens
+            .insert(h.to_string(), (order_id, expires_at.to_string()));
+        Ok(())
+    }
+    async fn revoke_tokens(&self, order_id: i64) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .tokens
+            .retain(|_, (id, _)| *id != order_id);
+        Ok(())
+    }
+    async fn insert_proof(&self, meta: &ProofMeta, data: &[u8]) -> StoreResult<i64> {
+        let id = self.next_id();
+        let mut m = meta.clone();
+        m.id = id;
+        self.state.borrow_mut().proofs.push((m, data.to_vec()));
+        Ok(id)
+    }
+    async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>> {
+        Ok(self
+            .state
+            .borrow()
+            .proofs
+            .iter()
+            .filter(|(m, _)| m.order_id == order_id)
+            .map(|(m, _)| m.clone())
+            .collect())
+    }
+    async fn proof_meta(&self, id: i64) -> StoreResult<Option<ProofMeta>> {
+        Ok(self
+            .state
+            .borrow()
+            .proofs
+            .iter()
+            .find(|(m, _)| m.id == id)
+            .map(|(m, _)| m.clone()))
+    }
+    async fn proof_data(&self, id: i64) -> StoreResult<Option<Vec<u8>>> {
+        Ok(self
+            .state
+            .borrow()
+            .proofs
+            .iter()
+            .find(|(m, _)| m.id == id)
+            .map(|(_, d)| d.clone()))
+    }
+    async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>> {
+        Ok(self
+            .state
+            .borrow()
+            .proofs
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect())
+    }
+    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()> {
+        for (m, d) in self.state.borrow_mut().proofs.iter_mut() {
+            if m.order_id == order_id && m.content_type == content_type {
+                m.size = 0;
+                d.clear();
+            }
+        }
+        Ok(())
+    }
+    async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        let doomed: Vec<i64> = s
+            .proofs
+            .iter()
+            .filter(|(m, _)| {
+                m.order_id == order_id && m.state != ProofState::Approved && ids.contains(&m.id)
+            })
+            .map(|(m, _)| m.id)
+            .collect();
+        s.proofs.retain(|(m, _)| !doomed.contains(&m.id));
+        for m in &mut s.messages {
+            if m.proof_id.is_some_and(|p| doomed.contains(&p)) {
+                m.proof_id = None;
+            }
+        }
+        Ok(())
+    }
+    async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
+        if let Some((m, d)) = self
+            .state
+            .borrow_mut()
+            .proofs
+            .iter_mut()
+            .find(|(m, _)| m.id == id)
+        {
+            m.note = note_enc.into();
+            *d = data_enc.to_vec();
+        }
+        Ok(())
+    }
+    async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
+        let open = {
+            let s = self.state.borrow();
+            let order_ok = s.orders.iter().any(|o| {
+                o.id == w.order_id
+                    && !w.blocking().contains(&o.order.status)
+                    && w.invoice_enc
+                        .is_none_or(|enc| o.order.pii.invoice_enc == enc)
+            });
+            let proof_ok = w.proof.is_none_or(|(pid, _)| {
+                s.proofs.iter().any(|(m, _)| {
+                    m.id == pid && m.order_id == w.order_id && m.state == ProofState::Pending
+                })
+            });
+            order_ok && proof_ok
+        };
+        if !open {
+            return Ok(false);
+        }
+        if let Some(m) = w.message {
+            self.insert_message(m).await?;
+        }
+        if let Some(sig) = w.signature_enc {
+            self.with_order(w.order_id, |o| {
+                o.order.pii.signature_enc = sig.into();
+                o.signed_at = Some(w.now.into());
+            })?;
+        }
+        // Mirrors D1: the status update is guarded on the status as read, and a write without
+        // a proof reports whether that update matched.
+        let mut status_moved = true;
+        if let Some((from, to)) = w.status {
+            let mut s = self.state.borrow_mut();
+            match s
+                .orders
+                .iter_mut()
+                .find(|o| o.id == w.order_id && o.order.status == from)
+            {
+                Some(o) => {
+                    o.order.status = to;
+                    o.updated_at = w.now.into();
+                }
+                None => status_moved = false,
+            }
+        }
+        if let Some(kind) = w.clear_proof_type
+            && status_moved
+        {
+            self.clear_proof_data(w.order_id, kind).await?;
+        }
+        if let Some((pid, state)) = w.proof
+            && let Some((m, _)) = self
+                .state
+                .borrow_mut()
+                .proofs
+                .iter_mut()
+                .find(|(m, _)| m.id == pid)
+        {
+            m.state = state;
+        }
+        Ok(w.proof.is_some() || status_moved)
+    }
+    async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64> {
+        let id = self.next_id();
+        let mut m = msg.clone();
+        m.id = id;
+        self.state.borrow_mut().messages.push(m);
+        Ok(id)
+    }
+    async fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>> {
+        Ok(self
+            .state
+            .borrow()
+            .messages
+            .iter()
+            .filter(|m| m.order_id == order_id)
+            .cloned()
+            .collect())
+    }
+    async fn all_messages(&self) -> StoreResult<Vec<MessageRow>> {
+        Ok(self.state.borrow().messages.clone())
+    }
+    async fn set_message_body(&self, id: i64, enc: &str) -> StoreResult<()> {
+        if let Some(m) = self
+            .state
+            .borrow_mut()
+            .messages
+            .iter_mut()
+            .find(|m| m.id == id)
+        {
+            m.body_enc = enc.into();
+        }
+        Ok(())
+    }
+    async fn insert_inquiry(&self, q: &NewInquiry) -> StoreResult<i64> {
+        if self
+            .state
+            .borrow()
+            .inquiries
+            .iter()
+            .any(|r| r.inquiry.reference == q.reference)
+        {
+            return Err(StoreError::Conflict);
+        }
+        let id = self.next_id();
+        self.state.borrow_mut().inquiries.push(InquiryRow {
+            id,
+            updated_at: q.created_at.clone(),
+            inquiry: q.clone(),
+        });
+        Ok(id)
+    }
+    async fn inquiry_by_reference(&self, r: &str) -> StoreResult<Option<InquiryRow>> {
+        Ok(self
+            .state
+            .borrow()
+            .inquiries
+            .iter()
+            .find(|q| q.inquiry.reference == r)
+            .cloned())
+    }
+    async fn list_inquiries(&self, status: Option<InquiryStatus>) -> StoreResult<Vec<InquiryRow>> {
+        let mut v: Vec<InquiryRow> = self
+            .state
+            .borrow()
+            .inquiries
+            .iter()
+            .filter(|q| status.is_none_or(|s| q.inquiry.status == s))
+            .cloned()
+            .collect();
+        v.sort_by(|a, b| {
+            b.inquiry
+                .created_at
+                .cmp(&a.inquiry.created_at)
+                .then(b.id.cmp(&a.id))
+        });
+        Ok(v)
+    }
+    async fn set_inquiry_status(
+        &self,
+        id: i64,
+        status: InquiryStatus,
+        now: &str,
+    ) -> StoreResult<()> {
+        self.with_inquiry(id, |q| {
+            q.inquiry.status = status;
+            q.updated_at = now.into();
+        })
+    }
+    async fn set_inquiry_admin_notes(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
+        self.with_inquiry(id, |q| {
+            q.inquiry.pii.admin_notes_enc = enc.into();
+            q.updated_at = now.into();
+        })
+    }
+    async fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()> {
+        self.with_inquiry(id, |q| q.inquiry.pii = pii.clone())
+    }
+    async fn delete_order(&self, order_id: i64) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        s.orders.retain(|o| o.id != order_id);
+        s.proofs.retain(|(m, _)| m.order_id != order_id);
+        s.messages.retain(|m| m.order_id != order_id);
+        s.tokens.retain(|_, (id, _)| *id != order_id);
+        Ok(())
+    }
+    async fn delete_inquiry(&self, id: i64) -> StoreResult<()> {
+        self.state.borrow_mut().inquiries.retain(|q| q.id != id);
+        Ok(())
+    }
+    async fn purge(&self, b: &PurgeBefore) -> StoreResult<PurgeReport> {
+        let doomed: Vec<i64> = self
+            .state
+            .borrow()
+            .orders
+            .iter()
+            .filter(|o| {
+                let closed = matches!(
+                    o.order.status,
+                    OrderStatus::Completed | OrderStatus::Cancelled
+                );
+                (closed && o.updated_at < b.closed_orders) || o.updated_at < b.any_order
+            })
+            .map(|o| o.id)
+            .collect();
+        for id in &doomed {
+            self.delete_order(*id).await?;
+        }
+        let mut s = self.state.borrow_mut();
+        let q_before = s.inquiries.len();
+        s.inquiries.retain(|q| q.updated_at >= b.inquiries);
+        let t_before = s.tokens.len();
+        s.tokens.retain(|_, (_, exp)| exp.as_str() > b.now.as_str());
+        Ok(PurgeReport {
+            orders: doomed.len() as u32,
+            inquiries: (q_before - s.inquiries.len()) as u32,
+            tokens: (t_before - s.tokens.len()) as u32,
+        })
+    }
+    async fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32> {
+        let mut s = self.state.borrow_mut();
+        let c = s
+            .rate_limits
+            .entry((key.to_string(), window_start))
+            .or_insert(0);
+        *c += 1;
+        Ok(*c)
+    }
+    async fn rate_limit_prune(&self, before: i64) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .rate_limits
+            .retain(|(_, w), _| *w >= before);
+        Ok(())
+    }
+}
+
+#[async_trait(?Send)]
+impl AnalyticsStore for MemoryStore {
+    async fn analytics_accounts(&self) -> StoreResult<Vec<AccountRow>> {
+        Ok(self.state.borrow().analytics.accounts.clone())
+    }
+    async fn put_analytics_account(&self, row: &AccountRow) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        s.analytics.accounts.retain(|a| a.platform != row.platform);
+        s.analytics.accounts.push(row.clone());
+        Ok(())
+    }
+    async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .analytics
+            .accounts
+            .retain(|a| a.platform != platform);
+        Ok(())
+    }
+    async fn set_analytics_sync(
+        &self,
+        platform: Platform,
+        at: &str,
+        error: &str,
+    ) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        if let Some(a) = s
+            .analytics
+            .accounts
+            .iter_mut()
+            .find(|a| a.platform == platform)
+        {
+            a.last_sync_at = Some(at.into());
+            a.last_error = error.into();
+        }
+        Ok(())
+    }
+    async fn put_daily(
+        &self,
+        platform: Platform,
+        day: &str,
+        values: &[(String, f64)],
+        _source: &str,
+        _now: &str,
+    ) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        for (m, v) in values {
+            s.analytics
+                .daily
+                .insert((platform.key(), day.into(), m.clone()), *v);
+        }
+        Ok(())
+    }
+    async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>> {
+        Ok(self
+            .state
+            .borrow()
+            .analytics
+            .daily
+            .iter()
+            .filter(|((p, d, _), _)| *p == platform.key() && d.as_str() >= from)
+            .map(|((_, d, m), v)| DailyValue {
+                day: d.clone(),
+                metric: m.clone(),
+                value: *v,
+            })
+            .collect())
+    }
+    async fn put_posts(
+        &self,
+        platform: Platform,
+        posts: &[PostRow],
+        _now: &str,
+    ) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        for p in posts {
+            s.analytics
+                .posts
+                .retain(|(pl, q)| !(*pl == platform && q.post_id == p.post_id));
+            s.analytics.posts.push((platform, p.clone()));
+        }
+        Ok(())
+    }
+    async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>> {
+        let mut v: Vec<PostRow> = self
+            .state
+            .borrow()
+            .analytics
+            .posts
+            .iter()
+            .filter(|(pl, p)| *pl == platform && p.posted_at.as_str() >= from)
+            .map(|(_, p)| p.clone())
+            .collect();
+        v.sort_by(|a, b| b.posted_at.cmp(&a.posted_at));
+        Ok(v)
+    }
+    async fn put_audience(
+        &self,
+        platform: Platform,
+        _day: &str,
+        rows: &[(String, String, f64)],
+    ) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        s.analytics.audience.retain(|(p, ..)| *p != platform);
+        for (b, k, v) in rows {
+            s.analytics
+                .audience
+                .push((platform, b.clone(), k.clone(), *v));
+        }
+        Ok(())
+    }
+    async fn audience(&self, platform: Platform) -> StoreResult<Vec<(String, String, f64)>> {
+        Ok(self
+            .state
+            .borrow()
+            .analytics
+            .audience
+            .iter()
+            .filter(|(p, ..)| *p == platform)
+            .map(|(_, b, k, v)| (b.clone(), k.clone(), *v))
+            .collect())
+    }
+    async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>> {
+        Ok(self.state.borrow().analytics.settings.get(key).cloned())
+    }
+    async fn set_analytics_setting(&self, key: &str, value: &str, _now: &str) -> StoreResult<()> {
+        self.state
+            .borrow_mut()
+            .analytics
+            .settings
+            .insert(key.into(), value.into());
+        Ok(())
+    }
+    async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
+        self.state.borrow_mut().analytics.settings.remove(key);
+        Ok(())
+    }
+}

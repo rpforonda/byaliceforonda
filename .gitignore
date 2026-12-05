@@ -1,13 +1,14 @@
-# Node / SvelteKit
+# Rust build output
+target/
+# Generated site (scripts/build.sh): static pages, wasm, css. Cloudflare serves it.
+dist/
+# Worker build output (worker-build)
+worker/build/
+# Node (only for the Tailwind CLI and wrangler)
 node_modules
-.svelte-kit
-build
-vite.config.js.timestamp-*
-vite.config.ts.timestamp-*
+# Wrangler local state (local D1 database, dev secrets)
+.wrangler/
+.dev.vars
 .DS_Store
-# Claude Code session worktrees
 .claude/
 *.log
-# Rust game engine (cosmic-dash/): cargo output and the generated wasm package
-cosmic-dash/target
-cosmic-dash/pkg

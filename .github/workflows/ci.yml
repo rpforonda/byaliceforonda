@@ -1,0 +1,40 @@
+# Build and test on every push and pull request. Deploys are done by Cloudflare Workers Builds,
+# not here.
+name: CI
+
+on:
+  push:
+    branches: [main, claude/leptos-cloudflare]
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Tests (orders, worker)
+        run: cargo test --workspace --exclude app
+      # Clippy also type-checks, so these stand in for plain `cargo check` runs.
+      - name: Lints (orders, worker, tests)
+        run: cargo clippy --workspace --exclude app --all-targets -- -D warnings
+      - name: Lints, site in the browser
+        run: cargo clippy -p app --lib --features hydrate --target wasm32-unknown-unknown -- -D warnings
+      - name: Lints, prerender
+        run: cargo clippy -p app --features ssr --bin prerender -- -D warnings
+      - name: Lints, worker for Cloudflare
+        run: cargo clippy -p worker-api --target wasm32-unknown-unknown -- -D warnings

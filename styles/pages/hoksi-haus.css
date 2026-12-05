@@ -1,0 +1,313 @@
+/* Hoksi Haus page (/hoksi-haus): moved from the page's Svelte <style> block, plus the order form.
+   .hoksi-card / .hoksi-button / .hoksi-button.compact are also used by the order status and admin
+   pages. Palette: brown #3c1f08, cream #fff6e3, hover #5a3214 (docs/DESIGN.md "Hoksi Haus palette"). */
+
+/* cream panels barely stand out from the light-blue page, so they get a brown edge */
+.hoksi-card {
+  border: 2px solid #3c1f08;
+  border-radius: 1rem;
+  background-color: #fff6e3;
+  box-shadow: 0 10px 24px rgba(60, 31, 8, 0.12);
+}
+
+.hoksi-button {
+  --pad-y: 0.625rem;
+  display: inline-block;
+  border-radius: 9999px;
+  background-color: #3c1f08;
+  padding: var(--pad-y) 1.5rem;
+  font-weight: 700;
+  text-transform: lowercase;
+  color: #fff6e3;
+  box-shadow: 0 6px 14px rgba(60, 31, 8, 0.3);
+}
+
+.hoksi-button.compact {
+  --pad-y: 0.375rem;
+  padding-inline: 1rem;
+  font-size: 0.875rem;
+}
+
+.hoksi-button:hover {
+  background-color: #5a3214;
+}
+
+.hoksi-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.hoksi-button:disabled:hover {
+  background-color: #3c1f08;
+}
+
+/* the same trim as .trim-text (app.css), here because this padding would win over it */
+@supports (text-box: trim-both cap alphabetic) {
+  .hoksi-button {
+    text-box: trim-both cap alphabetic;
+    padding-block: calc(var(--pad-y) + (1lh - 1cap) / 2);
+  }
+}
+
+.hoksi-step {
+  display: inline-flex;
+  height: 2rem;
+  width: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background-color: #3c1f08;
+  font-weight: 900;
+  color: #fff6e3;
+}
+
+/* the "new" tag beside custom 3D prints */
+.hoksi-badge {
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: 9999px;
+  background-color: #3c1f08;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff6e3;
+}
+
+/* ---------- Carousel ---------- */
+.carousel-track {
+  display: flex;
+  /* a wide photo that had to get shorter sits level with the middle of its neighbors */
+  align-items: center;
+  gap: 1rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  /* room for the cards' shadows, which the scroller would otherwise clip */
+  padding: 0.5rem 0.25rem 1.5rem;
+}
+
+.carousel-track::-webkit-scrollbar {
+  display: none;
+}
+
+.carousel-slide {
+  flex: none;
+}
+
+/* One height for every photo, each keeping its own shape (--ratio is width / height), except
+   that a wide photo gets shorter rather than wider than the screen. */
+.carousel-track .carousel-image {
+  display: block;
+  height: min(clamp(260px, 48vh, 440px), calc(85vw / var(--ratio)));
+  width: auto;
+}
+
+/* The same height with progress(): 260px on screens up to 542px tall, growing to 440px at 917px.
+   It's behind @supports, not just declared second: with a var() in it, an older browser would
+   let it override the clamp() line above and only then find it can't compute it, leaving the
+   photo with no height set at all. */
+@supports (height: calc(progress(1px, 0px, 2px) * 1px)) {
+  .carousel-track .carousel-image {
+    height: min(calc(260px + 180px * progress(100vh, 542px, 917px)), calc(85vw / var(--ratio)));
+  }
+}
+
+/* the card clips its corners, so keep the photo button's focus ring inside it */
+.banner-thumb:focus-visible {
+  outline-offset: -4px;
+}
+
+.carousel-button {
+  position: absolute;
+  top: calc(50% - 0.5rem);
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 9999px;
+  background-color: #3c1f08;
+  color: #fff6e3;
+  font-size: 1.75rem;
+  line-height: 1;
+  box-shadow: 0 6px 14px rgba(60, 31, 8, 0.3);
+}
+
+.carousel-toggle {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  background-color: #3c1f08;
+  color: #fff6e3;
+  font-size: 0.8rem;
+  line-height: 1;
+  box-shadow: 0 4px 10px rgba(60, 31, 8, 0.3);
+}
+
+.carousel-button:hover,
+.carousel-toggle:hover {
+  background-color: #5a3214;
+}
+
+/* ---------- Full-size view ----------
+   A popover per photo: the browser puts it in the top layer, centers it and closes it on Esc
+   or a click outside. */
+.lightbox {
+  /* browsers center popovers with margin: auto, which Tailwind's reset sets to 0 */
+  margin: auto;
+  max-width: 94vw;
+  max-height: 94vh;
+  padding: 0.75rem;
+  border: 2px solid #3c1f08;
+  border-radius: 1rem;
+  background-color: #fff6e3;
+  color: #3c1f08;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+.lightbox::backdrop {
+  background-color: rgba(60, 31, 8, 0.75);
+}
+
+/* As large as the screen allows for the photo's shape (--ratio is width / height). The size
+   is set before the photo loads, because a lazy image with no size is never fetched. */
+.lightbox .lightbox-image {
+  width: min(calc(94vw - 1.75rem), calc((94vh - 5rem) * var(--ratio)));
+  height: auto;
+  border-radius: 0.5rem;
+}
+
+/* ---------- Order form ---------- */
+@layer components {
+  .hoksi-form > * + * {
+    margin-top: 1.25rem;
+  }
+
+  /* the empty live regions (error summary, send problems) take no room */
+  .hoksi-form > :empty + * {
+    margin-top: 0;
+  }
+
+  .hoksi-field {
+    min-width: 0;
+  }
+
+  .hoksi-label {
+    display: block;
+    font-weight: 800;
+  }
+
+  .hoksi-hint {
+    margin-top: 0.125rem;
+    font-size: 0.875rem;
+  }
+
+  .hoksi-input {
+    display: block;
+    width: 100%;
+    margin-top: 0.375rem;
+    border: 2px solid rgba(60, 31, 8, 0.55);
+    border-radius: 0.75rem;
+    background-color: #fff;
+    padding: 0.5rem 0.75rem;
+    color: #3c1f08;
+  }
+
+  .hoksi-input:hover {
+    border-color: #3c1f08;
+  }
+
+  /* iOS Safari gives date inputs a native minimum width (wider than a phone's form) and a
+     different height when empty. Make them size like the other fields. */
+  .hoksi-input[type="date"],
+  .order-input[type="date"] {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+    line-height: 1.5;
+    min-height: calc(1.5em + 1rem + 4px);
+  }
+
+  .hoksi-input[type="date"]::-webkit-date-and-time-value,
+  .order-input[type="date"]::-webkit-date-and-time-value {
+    text-align: left;
+  }
+
+  .hoksi-input[aria-invalid="true"],
+  .hoksi-choice:has(input[aria-invalid="true"]) {
+    border-color: #b42318;
+  }
+
+  /* 5.9:1 on cream */
+  .hoksi-field-error {
+    margin-top: 0.375rem;
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: #b42318;
+  }
+
+  /* a radio as a card: the whole card is its label */
+  .hoksi-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    border: 2px solid rgba(60, 31, 8, 0.35);
+    border-radius: 0.75rem;
+    background-color: #fff;
+    padding: 0.625rem 0.875rem;
+    cursor: pointer;
+  }
+
+  .hoksi-choice:hover {
+    border-color: #3c1f08;
+  }
+
+  .hoksi-choice:has(input:checked) {
+    border-color: #3c1f08;
+    background-color: #f6e2bb;
+    box-shadow: inset 0 0 0 1px #3c1f08;
+  }
+
+  .hoksi-choice:has(input:focus-visible) {
+    outline: 3px solid #3c1f08;
+    outline-offset: 2px;
+  }
+
+  .hoksi-choice input,
+  .hoksi-check input {
+    flex: none;
+    width: 1.125rem;
+    height: 1.125rem;
+    margin-top: 0.2rem;
+    accent-color: #3c1f08;
+  }
+
+  .hoksi-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.625rem;
+    cursor: pointer;
+  }
+
+  .hoksi-alert {
+    border: 2px solid #b42318;
+    border-radius: 0.75rem;
+    background-color: #fff;
+    padding: 0.75rem 1rem;
+    color: #3c1f08;
+  }
+
+  /* the honeypot: off screen, out of the tab order and hidden from screen readers */
+  .hoksi-hp {
+    position: absolute;
+    left: -10000px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}

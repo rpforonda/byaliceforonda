@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["app", "orders", "worker", "cosmic-dash"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# One wasm-bindgen for the site, the game and the Worker. The wasm-bindgen CLI
+# used by scripts/build.sh must be this exact version.
+wasm-bindgen = "=0.2.130"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# No unsafe Rust in this repo's own code (dependencies may use it). If a case ever truly needs
+# it, allow it on that one item with a comment on why it's sound.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The prerender tool runs once per build on the build machine and is never shipped, so it
+# skips LTO and the single codegen unit: those cost over two minutes per build for no gain.
+#   cargo run --profile prerender -p app --features ssr --bin prerender
+[profile.prerender]
+inherits = "release"
+lto = false
+codegen-units = 256
+opt-level = 1
+strip = false
+
+# RSA key generation in the Worker's tests is very slow unoptimized.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+# worker-build's wasm-bindgen reads the target_features section, which `strip = true` removes;
+# wasm-opt shrinks the Worker's wasm afterwards anyway.
+[profile.release.package.worker-api]
+strip = false

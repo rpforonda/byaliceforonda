@@ -49,10 +49,26 @@ struct Zone {
 
 // Each zone tints the nebulae; a new zone every ZONE_EVERY points.
 const ZONES: [Zone; 4] = [
-    Zone { name: "Purple Nebula", a: [255.0, 143.0, 200.0], b: [143.0, 107.0, 255.0] },
-    Zone { name: "Teal Galaxy", a: [95.0, 224.0, 208.0], b: [58.0, 123.0, 213.0] },
-    Zone { name: "Rosy Starfield", a: [255.0, 180.0, 160.0], b: [255.0, 111.0, 160.0] },
-    Zone { name: "Golden Comet Belt", a: [255.0, 210.0, 141.0], b: [240.0, 154.0, 88.0] },
+    Zone {
+        name: "Purple Nebula",
+        a: [255.0, 143.0, 200.0],
+        b: [143.0, 107.0, 255.0],
+    },
+    Zone {
+        name: "Teal Galaxy",
+        a: [95.0, 224.0, 208.0],
+        b: [58.0, 123.0, 213.0],
+    },
+    Zone {
+        name: "Rosy Starfield",
+        a: [255.0, 180.0, 160.0],
+        b: [255.0, 111.0, 160.0],
+    },
+    Zone {
+        name: "Golden Comet Belt",
+        a: [255.0, 210.0, 141.0],
+        b: [240.0, 154.0, 88.0],
+    },
 ];
 const ZONE_EVERY: f64 = 500.0;
 
@@ -119,7 +135,10 @@ impl Rect {
 }
 
 fn rgba(c: [f64; 3], a: f64) -> String {
-    format!("rgba({},{},{},{})", c[0] as i32, c[1] as i32, c[2] as i32, a)
+    format!(
+        "rgba({},{},{},{})",
+        c[0] as i32, c[1] as i32, c[2] as i32, a
+    )
 }
 
 fn approach(cur: [f64; 3], target: [f64; 3], k: f64) -> [f64; 3] {
@@ -142,7 +161,7 @@ struct Character {
     name: &'static str,
     role: &'static str,
     hero: bool,
-    power: u32, // out of 5, shown on the intro screen
+    power: u32,  // out of 5, shown on the intro screen
     aspect: f64, // sprite width / height
     height: f64,
     flip: bool,
@@ -255,7 +274,11 @@ struct Active {
     max: f64,
 }
 
-const INACTIVE: Active = Active { kind: None, t: 0.0, max: 0.0 };
+const INACTIVE: Active = Active {
+    kind: None,
+    t: 0.0,
+    max: 0.0,
+};
 
 struct Player {
     y: f64,
@@ -269,7 +292,15 @@ struct Player {
 
 impl Player {
     fn new() -> Self {
-        Player { y: GROUND, vy: 0.0, on_ground: true, hold_t: 0.0, held: false, ducking: false, jumps_used: 0 }
+        Player {
+            y: GROUND,
+            vy: 0.0,
+            on_ground: true,
+            hold_t: 0.0,
+            held: false,
+            ducking: false,
+            jumps_used: 0,
+        }
     }
 }
 
@@ -290,8 +321,13 @@ struct Shard {
 
 enum ObKind {
     Rocks(Vec<RockPart>),
-    Crystal { shards: Vec<Shard>, hue: (&'static str, &'static str) },
-    Comet { spin: f64 },
+    Crystal {
+        shards: Vec<Shard>,
+        hue: (&'static str, &'static str),
+    },
+    Comet {
+        spin: f64,
+    },
 }
 
 struct Obstacle {
@@ -301,7 +337,7 @@ struct Obstacle {
     y: f64,
     w: f64,
     h: f64,
-    hit: Rect, // relative to (x, y)
+    hit: Rect,  // relative to (x, y)
     extra: f64, // own speed on top of the world's (comets fly at you)
     smashed: bool,
 }
@@ -479,7 +515,12 @@ impl Game {
 
     /// Point the engine at a (resized) canvas. `width` is the logical width the world is laid
     /// out in (480 or 720; the height is always 280) and `scale` maps it to device pixels.
-    pub fn set_context(&mut self, ctx: CanvasRenderingContext2d, width: f64, scale: f64) -> Result<(), JsValue> {
+    pub fn set_context(
+        &mut self,
+        ctx: CanvasRenderingContext2d,
+        width: f64,
+        scale: f64,
+    ) -> Result<(), JsValue> {
         ctx.set_transform(scale, 0.0, 0.0, scale, 0.0, 0.0)?;
         self.ctx = Some(ctx);
         self.w = width;
@@ -608,7 +649,13 @@ impl Game {
             self.player.vy = AIR_JUMP_V;
             self.player.hold_t = self.chr().hold_time;
             self.player.jumps_used += 1;
-            self.burst(PLAYER_X + 34.0, self.player.y - 4.0, 8, &[C::TITLE, C::GOLD, C::TEXT], 140.0);
+            self.burst(
+                PLAYER_X + 34.0,
+                self.player.y - 4.0,
+                8,
+                &[C::TITLE, C::GOLD, C::TEXT],
+                140.0,
+            );
         }
     }
 
@@ -617,10 +664,12 @@ impl Game {
     /// button goes back to the intro; otherwise it's a jump.
     pub fn tap(&mut self, x: f64, y: f64, now: f64) {
         match self.mode {
-            Mode::Ready => match (0..CHARACTERS.len()).find(|&i| self.chip_rect(i).contains(x, y)) {
-                Some(i) if i != self.sel => self.choose(i),
-                _ => self.start(now),
-            },
+            Mode::Ready => {
+                match (0..CHARACTERS.len()).find(|&i| self.chip_rect(i).contains(x, y)) {
+                    Some(i) if i != self.sel => self.choose(i),
+                    _ => self.start(now),
+                }
+            }
             Mode::Over if self.friends_button().contains(x, y) => self.choose(self.sel),
             _ => self.press_jump(now),
         }
@@ -650,19 +699,32 @@ impl Game {
         if self.mode == Mode::Paused {
             return self.resume(now);
         }
-        if self.mode != Mode::Running || self.active.kind.is_some() || self.charge < self.chr().special_cost {
+        if self.mode != Mode::Running
+            || self.active.kind.is_some()
+            || self.charge < self.chr().special_cost
+        {
             return;
         }
         self.charge = 0;
         let d = self.chr().special_duration;
-        self.active = Active { kind: Some(self.chr().special_kind), t: d, max: d };
+        self.active = Active {
+            kind: Some(self.chr().special_kind),
+            t: d,
+            max: d,
+        };
         if self.chr().special_kind == SpecialKind::Rocket {
             self.player.on_ground = false;
             self.player.vy = 0.0;
             self.player.ducking = false;
         }
         let accent = self.chr().accent;
-        self.burst(PLAYER_X + 34.0, self.player.y - 36.0, 14, &[accent, C::TITLE, C::TEXT], 180.0);
+        self.burst(
+            PLAYER_X + 34.0,
+            self.player.y - 36.0,
+            14,
+            &[accent, C::TITLE, C::TEXT],
+            180.0,
+        );
     }
 
     pub fn pause(&mut self) {
@@ -759,14 +821,44 @@ impl Game {
             })
             .collect();
         self.nebulae = vec![
-            Nebula { x: 120.0, y: 70.0, r: 150.0, use_a: true },
-            Nebula { x: 480.0, y: 130.0, r: 180.0, use_a: false },
-            Nebula { x: 820.0, y: 60.0, r: 140.0, use_a: true },
+            Nebula {
+                x: 120.0,
+                y: 70.0,
+                r: 150.0,
+                use_a: true,
+            },
+            Nebula {
+                x: 480.0,
+                y: 130.0,
+                r: 180.0,
+                use_a: false,
+            },
+            Nebula {
+                x: 820.0,
+                y: 60.0,
+                r: 140.0,
+                use_a: true,
+            },
         ];
         self.planets = vec![
-            Planet { x: 560.0, y: 66.0, r: 20.0, kind: PlanetKind::Ringed },
-            Planet { x: 960.0, y: 120.0, r: 11.0, kind: PlanetKind::Moon },
-            Planet { x: 260.0, y: 150.0, r: 8.0, kind: PlanetKind::Blue },
+            Planet {
+                x: 560.0,
+                y: 66.0,
+                r: 20.0,
+                kind: PlanetKind::Ringed,
+            },
+            Planet {
+                x: 960.0,
+                y: 120.0,
+                r: 11.0,
+                kind: PlanetKind::Moon,
+            },
+            Planet {
+                x: 260.0,
+                y: 150.0,
+                r: 8.0,
+                kind: PlanetKind::Blue,
+            },
         ];
         self.shooting = None;
         self.next_shoot = self.rng.range(2.0, 4.0);
@@ -817,7 +909,13 @@ impl Game {
             self.hi_score = self.score;
         }
         self.active = INACTIVE;
-        self.burst(PLAYER_X + 30.0, self.player.y - 40.0, 10, &[C::TITLE, C::TEXT], 120.0);
+        self.burst(
+            PLAYER_X + 30.0,
+            self.player.y - 40.0,
+            10,
+            &[C::TITLE, C::TEXT],
+            120.0,
+        );
     }
 
     fn make_blob(&mut self, w: f64, h: f64, n: usize) -> Vec<(f64, f64)> {
@@ -825,7 +923,10 @@ impl Game {
             .map(|i| {
                 let a = (i as f64 / n as f64) * PI * 2.0;
                 let r = self.rng.range(0.82, 1.0);
-                (a.cos() * (w / 2.0) * r, (a.sin() * (h / 2.0) * r).min(h / 2.0 - 2.0))
+                (
+                    a.cos() * (w / 2.0) * r,
+                    (a.sin() * (h / 2.0) * r).min(h / 2.0 - 2.0),
+                )
             })
             .collect()
     }
@@ -838,13 +939,20 @@ impl Game {
             let lanes = [GROUND - 24.0, GROUND - 60.0, GROUND - 106.0];
             let cy = lanes[(self.rng.next() * lanes.len() as f64) as usize];
             Obstacle {
-                kind: ObKind::Comet { spin: self.rng.range(0.0, 6.0) },
+                kind: ObKind::Comet {
+                    spin: self.rng.range(0.0, 6.0),
+                },
                 label: "a shooting comet",
                 x,
                 y: cy - 11.0,
                 w: 44.0,
                 h: 22.0,
-                hit: Rect { x: 6.0, y: 4.0, w: 24.0, h: 14.0 },
+                hit: Rect {
+                    x: 6.0,
+                    y: 4.0,
+                    w: 24.0,
+                    h: 14.0,
+                },
                 extra: 70.0,
                 smashed: false,
             }
@@ -861,40 +969,84 @@ impl Game {
             let mut max_h: f64 = 0.0;
             for _ in 0..count {
                 let big = self.rng.chance(0.4);
-                let w = if big { self.rng.range(32.0, 38.0) } else { self.rng.range(24.0, 30.0) };
-                let h = if big { self.rng.range(32.0, 40.0) } else { self.rng.range(20.0, 26.0) };
+                let w = if big {
+                    self.rng.range(32.0, 38.0)
+                } else {
+                    self.rng.range(24.0, 30.0)
+                };
+                let h = if big {
+                    self.rng.range(32.0, 40.0)
+                } else {
+                    self.rng.range(20.0, 26.0)
+                };
                 let pts = self.make_blob(w, h, 8);
                 let craters = [
-                    (self.rng.range(-0.25, 0.1) * w, self.rng.range(-0.2, 0.1) * h, self.rng.range(2.0, 4.0)),
-                    (self.rng.range(0.05, 0.25) * w, self.rng.range(0.0, 0.2) * h, self.rng.range(1.5, 3.0)),
+                    (
+                        self.rng.range(-0.25, 0.1) * w,
+                        self.rng.range(-0.2, 0.1) * h,
+                        self.rng.range(2.0, 4.0),
+                    ),
+                    (
+                        self.rng.range(0.05, 0.25) * w,
+                        self.rng.range(0.0, 0.2) * h,
+                        self.rng.range(1.5, 3.0),
+                    ),
                 ];
-                parts.push(RockPart { dx, w, h, pts, craters });
+                parts.push(RockPart {
+                    dx,
+                    w,
+                    h,
+                    pts,
+                    craters,
+                });
                 dx += w - 4.0;
                 max_h = max_h.max(h);
             }
             let w = dx + 4.0;
             Obstacle {
                 kind: ObKind::Rocks(parts),
-                label: if count > 1 { "some moon rocks" } else { "a moon rock" },
+                label: if count > 1 {
+                    "some moon rocks"
+                } else {
+                    "a moon rock"
+                },
                 x,
                 y: GROUND - max_h,
                 w,
                 h: max_h,
-                hit: Rect { x: 4.0, y: 5.0, w: w - 8.0, h: max_h - 5.0 },
+                hit: Rect {
+                    x: 4.0,
+                    y: 5.0,
+                    w: w - 8.0,
+                    h: max_h - 5.0,
+                },
                 extra: 0.0,
                 smashed: false,
             }
         } else {
             let count = if self.rng.chance(0.5) { 2 } else { 3 };
-            let hue = if self.rng.chance(0.5) { ("#8ff3ea", "#3fb8c9") } else { ("#ffc2e6", "#e66aae") };
+            let hue = if self.rng.chance(0.5) {
+                ("#8ff3ea", "#3fb8c9")
+            } else {
+                ("#ffc2e6", "#e66aae")
+            };
             let mut shards = Vec::with_capacity(count);
             let mut dx = 0.0;
             let mut max_h: f64 = 0.0;
             for i in 0..count {
                 let w = self.rng.range(12.0, 16.0);
-                let h = if i == 1 { self.rng.range(36.0, 46.0) } else { self.rng.range(20.0, 30.0) };
+                let h = if i == 1 {
+                    self.rng.range(36.0, 46.0)
+                } else {
+                    self.rng.range(20.0, 30.0)
+                };
                 let tilt = (i as f64 - (count as f64 - 1.0) / 2.0) * self.rng.range(3.0, 6.0);
-                shards.push(Shard { dx: dx + w / 2.0, w, h, tilt });
+                shards.push(Shard {
+                    dx: dx + w / 2.0,
+                    w,
+                    h,
+                    tilt,
+                });
                 dx += w - 3.0;
                 max_h = max_h.max(h);
             }
@@ -906,7 +1058,12 @@ impl Game {
                 y: GROUND - max_h,
                 w,
                 h: max_h,
-                hit: Rect { x: 4.0, y: 6.0, w: w - 8.0, h: max_h - 6.0 },
+                hit: Rect {
+                    x: 4.0,
+                    y: 6.0,
+                    w: w - 8.0,
+                    h: max_h - 6.0,
+                },
                 extra: 0.0,
                 smashed: false,
             }
@@ -918,14 +1075,22 @@ impl Game {
         if !matches!(ob.kind, ObKind::Comet { .. }) && self.rng.chance(0.32) {
             let y = ob.y - self.rng.range(42.0, 62.0);
             let phase = self.rng.range(0.0, 6.0);
-            self.pickups.push(Pickup { x: ob.x + ob.w / 2.0, y, phase });
+            self.pickups.push(Pickup {
+                x: ob.x + ob.w / 2.0,
+                y,
+                phase,
+            });
         }
         // ...and sometimes a little row of stars in the gap before the next one.
         if self.rng.chance(0.16) {
             let mid = ob.x + ob.w + (self.next_spawn - ob.w) / 2.0;
             for i in -1..=1 {
                 let i = i as f64;
-                self.pickups.push(Pickup { x: mid + i * 26.0, y: GROUND - 34.0, phase: i });
+                self.pickups.push(Pickup {
+                    x: mid + i * 26.0,
+                    y: GROUND - 34.0,
+                    phase: i,
+                });
             }
         }
         self.obstacles.push(ob);
@@ -935,7 +1100,11 @@ impl Game {
     fn player_metrics(&self) -> (f64, f64, f64, f64, f64) {
         let c = self.chr();
         let ducking = self.player.ducking && self.player.on_ground;
-        let (sx, sy) = if ducking { (DUCK_SX, DUCK_SY) } else { (1.0, 1.0) };
+        let (sx, sy) = if ducking {
+            (DUCK_SX, DUCK_SY)
+        } else {
+            (1.0, 1.0)
+        };
         let base_w = c.height * c.aspect;
         (base_w, base_w * sx, c.height * sy, sx, sy)
     }
@@ -947,7 +1116,12 @@ impl Game {
         let left = PLAYER_X + base_w / 2.0 - w / 2.0;
         let top = self.player.y - h;
         let (l, r) = if c.flip { (hr, hl) } else { (hl, hr) };
-        Rect { x: left + w * l, y: top + h * ht, w: w * (1.0 - l - r), h: h * (1.0 - ht - hb) }
+        Rect {
+            x: left + w * l,
+            y: top + h * ht,
+            w: w * (1.0 - l - r),
+            h: h * (1.0 - ht - hb),
+        }
     }
 
     fn burst(&mut self, x: f64, y: f64, n: usize, colors: &[&'static str], power: f64) {
@@ -982,7 +1156,11 @@ impl Game {
                     vy: self.rng.range(40.0, 110.0),
                     life: 0.4,
                     max: 0.4,
-                    color: if self.rng.chance(0.5) { "#ffb347" } else { C::TITLE },
+                    color: if self.rng.chance(0.5) {
+                        "#ffb347"
+                    } else {
+                        C::TITLE
+                    },
                     star: false,
                 };
                 self.particles.push(particle);
@@ -1083,12 +1261,20 @@ impl Game {
         self.grace = (self.grace - dt).max(0.0);
 
         let kind = self.active.kind;
-        let time_scale = if kind == Some(SpecialKind::Calm) { 0.55 } else { 1.0 };
+        let time_scale = if kind == Some(SpecialKind::Calm) {
+            0.55
+        } else {
+            1.0
+        };
         let wdt = dt * time_scale;
         self.speed = (self.speed + ACCEL * wdt).min(MAX_SPEED);
         let mv = self.speed * wdt;
         self.distance += mv;
-        let mult = if kind == Some(SpecialKind::Brave) { 2.0 } else { 1.0 };
+        let mult = if kind == Some(SpecialKind::Brave) {
+            2.0
+        } else {
+            1.0
+        };
         self.score += mv * 0.025 * mult;
 
         let milestone = (self.score / 100.0).floor() as i64;
@@ -1125,7 +1311,12 @@ impl Game {
             if ob.smashed {
                 continue;
             }
-            let hb = Rect { x: ob.x + ob.hit.x, y: ob.y + ob.hit.y, w: ob.hit.w, h: ob.hit.h };
+            let hb = Rect {
+                x: ob.x + ob.hit.x,
+                y: ob.y + ob.hit.y,
+                w: ob.hit.w,
+                h: ob.hit.h,
+            };
             if !pb.overlaps(&hb) {
                 continue;
             }
@@ -1139,15 +1330,27 @@ impl Game {
         }
         for (cx, y, h) in smashed {
             self.score += 25.0 * mult;
-            self.popups.push(Popup { x: cx, y: y - 8.0, life: 0.8, text: format!("+{}", 25.0 * mult) });
-            self.burst(cx, y + h / 2.0, 12, &[C::TITLE, C::ROCK_LIGHT, "#ff9ad5"], 200.0);
+            self.popups.push(Popup {
+                x: cx,
+                y: y - 8.0,
+                life: 0.8,
+                text: format!("+{}", 25.0 * mult),
+            });
+            self.burst(
+                cx,
+                y + h / 2.0,
+                12,
+                &[C::TITLE, C::ROCK_LIGHT, "#ff9ad5"],
+                200.0,
+            );
         }
         if let Some(label) = crashed_into {
             self.bumped_into = label;
             self.game_over(now);
             return;
         }
-        self.obstacles.retain(|ob| !ob.smashed && ob.x + ob.w > -20.0);
+        self.obstacles
+            .retain(|ob| !ob.smashed && ob.x + ob.w > -20.0);
 
         // stars
         let magnet = match kind {
@@ -1170,7 +1373,12 @@ impl Game {
                     p.y += (dy / d) * pull;
                 }
             }
-            if pb.overlaps(&Rect { x: p.x - 10.0, y: p.y - 10.0, w: 20.0, h: 20.0 }) {
+            if pb.overlaps(&Rect {
+                x: p.x - 10.0,
+                y: p.y - 10.0,
+                w: 20.0,
+                h: 20.0,
+            }) {
                 taken.push((p.x, p.y));
                 return false;
             }
@@ -1181,7 +1389,12 @@ impl Game {
             if kind.is_none() && self.charge < self.chr().special_cost {
                 self.charge += 1;
             }
-            self.popups.push(Popup { x, y: y - 12.0, life: 0.8, text: format!("+{}", 20.0 * mult) });
+            self.popups.push(Popup {
+                x,
+                y: y - 12.0,
+                life: 0.8,
+                text: format!("+{}", 20.0 * mult),
+            });
             self.burst(x, y, 8, &[C::TITLE], 110.0);
         }
 

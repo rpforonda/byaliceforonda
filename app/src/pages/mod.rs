@@ -1,0 +1,14 @@
+pub mod about;
+pub mod admin;
+pub mod admin_analytics;
+pub mod admin_inquiries;
+pub mod book;
+pub mod collaborate;
+pub mod cosmic_dash;
+pub mod freebies;
+pub mod hoksi_haus;
+pub mod home;
+pub mod not_found;
+pub mod order_status;
+pub mod privacy;
+pub mod shop;
