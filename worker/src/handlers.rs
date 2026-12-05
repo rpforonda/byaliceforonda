@@ -1074,7 +1074,7 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         ));
     }
     // Approving is signing the sales agreement, except for a 3D model: its print proof is
-    // signed later. The proof's type is known only after the lookup below, so the signature is
+    // signed later, and only once the studio has saved its price. The proof's type is known only after the lookup below, so the signature is
     // checked there.
     let mut signature = if r.approve { r.signature.clone() } else { None };
     // The saved prices a print approval was checked against.
@@ -1103,6 +1103,15 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                     // Approving the model only: the print proof, with the price, comes next.
                     model_only = true;
                     signature = None;
+                } else if r.approve
+                    && row.order.kind == OrderKind::Print3d
+                    && p.content_type != orders::PRINT_PROOF_TYPE
+                {
+                    // A 3D print is signed only on its print proof, once the price is shown.
+                    return Err(error(
+                        409,
+                        "This order is signed on the print proof, once its details and price are ready. You can approve the model now.",
+                    ));
                 } else if r.approve {
                     let problems = signature
                         .as_ref()
@@ -1111,6 +1120,23 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                         return Err(field_error(problems));
                     }
                     if p.content_type == orders::PRINT_PROOF_TYPE {
+                        // The model comes first: the print is sliced from the approved model.
+                        let model_approved = ctx
+                            .store
+                            .proofs_for_order(row.id)
+                            .await
+                            .map_err(store_err)?
+                            .iter()
+                            .any(|m| {
+                                m.content_type == orders::MODEL_PROOF_TYPE
+                                    && m.state == ProofState::Approved
+                            });
+                        if !model_approved {
+                            return Err(error(
+                                409,
+                                "Please approve the model first. You sign on the print proof after that.",
+                            ));
+                        }
                         // The customer signs for the price saved for this very proof.
                         if ctx.quote(&row.order.pii)?.for_proof(pid).items.is_empty() {
                             return Err(error(
@@ -1819,8 +1845,24 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
     if FeedbackWrite::CLOSED.contains(&row.order.status) {
         return Err(error(409, "This order is closed."));
     }
-    if print && row.order.kind != OrderKind::Print3d {
-        return Err(error(400, "Print proofs are for 3D print orders."));
+    // 3D print orders are checked as a model, then a sliced print; every other order as photos.
+    match (
+        row.order.kind == OrderKind::Print3d,
+        ProofKind::of(&declared),
+    ) {
+        (true, ProofKind::Picture) => {
+            return Err(error(
+                400,
+                "3D print orders take an STL model or a sliced .gcode or .bgcode file, not photos.",
+            ));
+        }
+        (false, ProofKind::Model | ProofKind::Print) => {
+            return Err(error(
+                400,
+                "STL and G-code proofs are only for 3D print orders. This order takes photos.",
+            ));
+        }
+        _ => {}
     }
     let now = ctx.now();
     // The new proof replaces the earlier ones of its kind that weren't approved: one version
