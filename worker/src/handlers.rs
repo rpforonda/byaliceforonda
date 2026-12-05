@@ -1120,6 +1120,23 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                         return Err(field_error(problems));
                     }
                     if p.content_type == orders::PRINT_PROOF_TYPE {
+                        // The model comes first: the print is sliced from the approved model.
+                        let model_approved = ctx
+                            .store
+                            .proofs_for_order(row.id)
+                            .await
+                            .map_err(store_err)?
+                            .iter()
+                            .any(|m| {
+                                m.content_type == orders::MODEL_PROOF_TYPE
+                                    && m.state == ProofState::Approved
+                            });
+                        if !model_approved {
+                            return Err(error(
+                                409,
+                                "Please approve the model first. You sign on the print proof after that.",
+                            ));
+                        }
                         // The customer signs for the price saved for this very proof.
                         if ctx.quote(&row.order.pii)?.for_proof(pid).items.is_empty() {
                             return Err(error(

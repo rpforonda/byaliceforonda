@@ -693,7 +693,16 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
         .order
         .with_untracked(|o| o.as_ref().is_some_and(|o| o.kind == OrderKind::Print3d));
     let approvable = model || print_proof || !three_d;
-    let sign_blocked = move || print_proof && !priced();
+    let model_approved = move || {
+        ctx.order.with(|o| {
+            o.as_ref().is_some_and(|o| {
+                o.proofs.iter().any(|p| {
+                    p.content_type == orders::MODEL_PROOF_TYPE && p.state == ProofState::Approved
+                })
+            })
+        })
+    };
+    let sign_blocked = move || print_proof && (!priced() || !model_approved());
 
     let approve_model = move || {
         send(ctx, Some(id), true, String::new(), None, error, move || {
@@ -810,6 +819,11 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             >
                                 {if model { "Approve this model" } else { "Approve this proof" }}
                             </button>
+                            })}
+                            {move || (print_proof && priced() && !model_approved()).then(|| view! {
+                                <p class="basis-full text-sm font-semibold">
+                                    "Please approve the model first. Then you can sign here."
+                                </p>
                             })}
                             <button
                                 type="button"
