@@ -1684,7 +1684,7 @@ fn Agreement(d: DetailCtx) -> impl IntoView {
                     <h3 class="text-lg font-black lowercase">"sales agreement"</h3>
                     {body}
                     <p class="mt-2 text-sm">
-                        "The customer may cancel any time before signing, and within 14 days after signing."
+                        "The customer may cancel any time before signing, and within 14 days after signing, until the order is delivered."
                     </p>
                 </section>
             }

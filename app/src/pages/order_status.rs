@@ -519,12 +519,18 @@ fn OrderView(ctx: Ctx) -> impl IntoView {
 
 /// Cancelling, behind a confirmation: any time before signing, then within the cancellation
 /// period. Shown while the order is open; the button stays visible but disabled once the period
-/// has ended.
+/// has ended. Delivery is final: on a completed (delivered) order it shows disabled with no
+/// confirmation attached, so it can't open one or send a request; the server refuses closed
+/// orders anyway. Hidden once cancelled.
 #[component]
 fn CancelOrder(ctx: Ctx) -> impl IntoView {
     let error = RwSignal::new(String::new());
     let cancel = move || {
-        if ctx.busy.get_untracked() {
+        let completed = ctx.order.with_untracked(|o| {
+            o.as_ref()
+                .is_some_and(|o| o.status == OrderStatus::Completed)
+        });
+        if ctx.busy.get_untracked() || completed {
             return;
         }
         let Some(ts) = ctx.turnstile.get_untracked() else {
@@ -548,20 +554,25 @@ fn CancelOrder(ctx: Ctx) -> impl IntoView {
         let _ = (ts, token);
     };
     move || {
-        let (number, until, can, open) = ctx.order.with(|o| {
+        let (number, until, can, status) = ctx.order.with(|o| {
             o.as_ref().map(|o| {
                 (
                     o.order_number.clone(),
                     o.cancel_until.clone(),
                     o.can_cancel,
-                    !matches!(o.status, OrderStatus::Completed | OrderStatus::Cancelled),
+                    o.status,
                 )
             })
         })?;
-        if !open {
+        if status == OrderStatus::Cancelled {
             return None;
         }
+        let completed = status == OrderStatus::Completed;
+        let can = can && !completed;
         let hint = match (can, until.map(|u| fmt_date_time(&u))) {
+            _ if completed => {
+                "This order was delivered, so it can no longer be cancelled.".to_string()
+            }
             (true, Some(until)) => format!(
                 "You can cancel this order without penalty until {until}. Cancelling can't be undone."
             ),
@@ -586,19 +597,21 @@ fn CancelOrder(ctx: Ctx) -> impl IntoView {
                     type="button"
                     class="order-button-outline compact mt-3"
                     aria-describedby="cancel-hint"
-                    popovertarget="cancel-order"
+                    popovertarget=(!completed).then_some("cancel-order")
                     prop:disabled=move || !can || ctx.busy.get()
                 >
                     "cancel order"
                 </button>
-                <ConfirmPopover
-                    id="cancel-order".to_string()
-                    question=format!("Cancel order {number}?")
-                    detail="Your order is cancelled without penalty, and the date you booked is released. This can't be undone."
-                    confirm="cancel order"
-                    dismiss="keep my order"
-                    on_confirm=cancel
-                />
+                <Show when=move || !completed>
+                    <ConfirmPopover
+                        id="cancel-order".to_string()
+                        question=format!("Cancel order {number}?")
+                        detail="Your order is cancelled without penalty, and the date you booked is released. This can't be undone."
+                        confirm="cancel order"
+                        dismiss="keep my order"
+                        on_confirm=cancel
+                    />
+                </Show>
                 <div class="mt-2"><ErrorText error=error /></div>
             </section>
         })
