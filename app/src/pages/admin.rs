@@ -71,6 +71,7 @@ fn kind_short(k: OrderKind) -> &'static str {
         OrderKind::Banner => "Banner",
         OrderKind::PaintedBall => "Ball",
         OrderKind::Print3d => "3D print",
+        OrderKind::Custom => "Custom art",
     }
 }
 

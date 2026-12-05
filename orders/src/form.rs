@@ -15,19 +15,24 @@ pub enum OrderKind {
     /// 3D print: an ornament or a custom piece in one of the [`PrintTier`] sizes, at most
     /// [`MAX_3D_PRINT_COLORS`] colours.
     Print3d,
+    /// Artwork outside the usual offers (a photo backdrop, a sign): described in the design
+    /// field, priced after the request.
+    Custom,
 }
 
 impl OrderKind {
-    pub const ALL: [OrderKind; 3] = [
+    pub const ALL: [OrderKind; 4] = [
         OrderKind::Banner,
         OrderKind::PaintedBall,
         OrderKind::Print3d,
+        OrderKind::Custom,
     ];
     pub fn label(self) -> &'static str {
         match self {
             OrderKind::Banner => "Painted banner",
             OrderKind::PaintedBall => "Painted ball",
             OrderKind::Print3d => "Custom 3D print",
+            OrderKind::Custom => "Custom artwork",
         }
     }
 }
@@ -426,6 +431,8 @@ impl OrderRequest {
                 "kind",
                 "Please choose what you'd like to order.",
             )),
+            // Everything is in the description.
+            Some(OrderKind::Custom) => {}
             Some(OrderKind::Banner) => {
                 if self.banner_size.is_none() {
                     e.push(FieldError::new(

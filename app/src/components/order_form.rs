@@ -89,6 +89,10 @@ fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
                 "Ornaments or custom pieces in 3 sizes, up to {MAX_3D_PRINT_COLORS} colours. Price quoted after your request"
             )
         }
+        OrderKind::Custom => {
+            "Other custom artwork, like a photo backdrop. Price quoted after your request"
+                .to_owned()
+        }
     }
 }
 
@@ -520,7 +524,8 @@ pub fn OrderForm() -> impl IntoView {
 
     let kind_fields = move || {
         match kind.get() {
-        None => ().into_any(),
+        // A custom request is described in the design field below.
+        None | Some(OrderKind::Custom) => ().into_any(),
         Some(OrderKind::Banner) => view! {
             {radios(
                 "banner_size",
@@ -735,7 +740,7 @@ pub fn OrderForm() -> impl IntoView {
                     Some(kind_note),
                     kind,
                     errors,
-                    "grid gap-2 sm:grid-cols-3 mt-1.5",
+                    "grid gap-2 sm:grid-cols-2 lg:grid-cols-4 mt-1.5",
                 )}
 
                 {text_input("name", "Your name", "text", "name", name, None, true)}
@@ -818,10 +823,22 @@ pub fn OrderForm() -> impl IntoView {
 
                 <div class="hoksi-field">
                     <label for="order-design" class="hoksi-label">
-                        "Describe your design"
+                        {move || {
+                            if kind.get() == Some(OrderKind::Custom) {
+                                "Describe what you'd like made"
+                            } else {
+                                "Describe your design"
+                            }
+                        }}
                     </label>
                     <p id="order-design-hint" class="hoksi-hint">
-                        "Themes, colours, characters, names and wording: anything that helps."
+                        {move || {
+                            if kind.get() == Some(OrderKind::Custom) {
+                                "What it is and what it's for, roughly how big, where it will stand or hang, and the colours, names and wording. For example: a foam-board photo backdrop for a birthday, about 2 × 1.5 m. A link to a picture you like helps too."
+                            } else {
+                                "Themes, colours, characters, names and wording: anything that helps."
+                            }
+                        }}
                     </p>
                     <textarea
                         id="order-design"

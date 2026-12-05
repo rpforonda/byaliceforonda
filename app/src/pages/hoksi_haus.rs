@@ -15,7 +15,7 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/hoksi-haus",
         "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Prints",
-        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls, and 3D printed ornaments and custom pieces. Request yours with the order form on this page.",
+        "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls, 3D printed ornaments and custom pieces, and other custom artwork such as photo backdrops. Request yours with the order form on this page.",
     )
 }
 
@@ -39,7 +39,7 @@ pub fn Page() -> impl IntoView {
                     />
                 </h1>
                 <p class="fluid-text-lg-xl mt-6 max-w-xl text-lg font-semibold md:text-xl">
-                    "Custom hand-painted banners, painted balls and 3D prints for birthdays, holidays, graduations, teams and every kind of celebration."
+                    "Custom hand-painted banners, painted balls, 3D prints and other custom artwork for birthdays, holidays, graduations, teams and every kind of celebration."
                 </p>
                 <div class="mt-6 flex flex-wrap justify-center gap-3">
                     <a href="#how-to-order" class="hoksi-button">"how to order"</a>
@@ -203,6 +203,16 @@ pub fn Page() -> impl IntoView {
                                 price_label(p.print_minimum_cents),
                             )
                         }}
+                    </p>
+                </div>
+
+                <div class="hoksi-card mx-auto mt-6 max-w-lg p-5 md:p-6">
+                    <h3 class="text-lg font-black lowercase">"other custom artwork"</h3>
+                    <p class="mt-1">
+                        "Other custom artwork, like a foam-board photo backdrop for a party or a sign for an event. Choose \"Custom artwork\" on the order form and describe what you'd like made."
+                    </p>
+                    <p class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4 font-semibold">
+                        "The price is quoted by email after your request."
                     </p>
                 </div>
             </div>
