@@ -209,7 +209,6 @@ impl TestEnv {
                 seller: None,
                 instagram: None,
                 tiktok: None,
-                facebook: None,
             },
             notices: Recorder::default(),
             mails: MailRecorder::default(),
@@ -898,9 +897,14 @@ async fn proofs_upload_fetch_and_feedback() {
     let r = env.call(fb(&a.status_token, Some(pid2), true, "")).await;
     assert_eq!(r.status, 200);
     let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(v.proofs[1].state, ProofState::Approved);
+    assert_eq!(v.proofs.len(), 1, "the superseded photo is removed");
+    assert_eq!(v.proofs[0].id, pid2);
+    assert_eq!(v.proofs[0].state, ProofState::Approved);
     assert_eq!(v.status, OrderStatus::InProgress);
     assert_eq!(v.messages.len(), 1);
+    assert_eq!(v.messages[0].body, "Bigger dinosaur please");
+    assert_eq!(v.messages[0].proof_id, None);
+    assert_eq!(env.call(fetch(&a.status_token)).await.status, 404);
 
     // Studio reply and status change.
     let r = env
@@ -932,6 +936,20 @@ async fn proofs_upload_fetch_and_feedback() {
     assert_eq!(d.view.messages.last().unwrap().author, Author::Studio);
     assert!(!env.dump().contains("Paid in cash"));
     let pid3 = upload(&env, &a.order_number).await;
+    let r = env.status(&a.status_token).await;
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.proofs.len(), 2, "an approved photo is retained");
+    assert!(
+        v.proofs
+            .iter()
+            .any(|p| p.id == pid2 && p.state == ProofState::Approved)
+    );
+    assert!(
+        v.proofs
+            .iter()
+            .any(|p| p.id == pid3 && p.state == ProofState::Pending)
+    );
+
     env.admin(
         ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", a.order_number)).json(
             &AdminUpdate {
@@ -1902,7 +1920,13 @@ impl TestEnv {
 async fn analytics_needs_the_instagram_app_before_connecting() {
     let env = TestEnv::new();
     let a = env.analytics().await;
-    assert_eq!(a.platforms.len(), 3);
+    assert_eq!(
+        a.platforms.iter().map(|p| p.platform).collect::<Vec<_>>(),
+        [
+            orders::analytics::Platform::Instagram,
+            orders::analytics::Platform::Tiktok
+        ]
+    );
     assert!(a.platforms.iter().all(|p| !p.connected && !p.can_connect));
     let r = env
         .admin(
@@ -1988,7 +2012,7 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     assert_eq!(ig.top_posts[0].metrics[0].label, "Reach");
     assert_eq!(ig.audience[0].breakdown, "age");
     assert_eq!(ig.audience[0].buckets[0], ("25-34".to_string(), 0.75));
-    assert!(!a.platforms[1].connected && !a.platforms[2].connected);
+    assert!(!a.platforms[1].connected);
 
     // Brands see followers, reach and engagement rate, never views added to reach.
     let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
@@ -2222,194 +2246,6 @@ async fn tiktok_connects_collects_and_never_adds_views_to_reach() {
     assert!(!String::from_utf8_lossy(&r.body).contains("reach"));
 }
 
-fn fake_facebook(http: &FakeHttp) {
-    http.on(
-        &[
-            "GET https://graph.facebook.com/v26.0/oauth/access_token?",
-            "code=fb-code",
-        ],
-        200,
-        json!({ "access_token": "fb-short", "token_type": "bearer", "expires_in": 3600 }),
-    );
-    http.on(
-        &[
-            "GET https://graph.facebook.com/v26.0/oauth/access_token?",
-            "grant_type=fb_exchange_token",
-            "fb_exchange_token=fb-short",
-        ],
-        200,
-        json!({ "access_token": "fb-long", "token_type": "bearer", "expires_in": 5_184_000 }),
-    );
-    http.on(
-        &["/v26.0/me/accounts?", "access_token=fb-long"],
-        200,
-        json!({ "data": [{ "id": "page-1", "name": "Alice Foronda Art", "access_token": "fb-page-token" }] }),
-    );
-    http.on(
-        &["/v26.0/page-1?", "fields=id%2Cname%2Cusername%2Cfollowers_count", "access_token=fb-page-token"],
-        200,
-        json!({ "id": "page-1", "name": "Alice Foronda Art", "username": "aliceforondaart", "followers_count": 800 }),
-    );
-    http.on(
-        &["/v26.0/page-1/insights?", "period=days_28"],
-        200,
-        json!({ "data": [
-            { "name": "page_total_media_view_unique", "period": "days_28", "values": [{ "value": 1500, "end_time": "2026-12-01T08:00:00+0000" }, { "value": 2000, "end_time": "2026-12-02T08:00:00+0000" }] },
-            { "name": "page_media_view", "period": "days_28", "values": [{ "value": 6000 }] },
-            { "name": "page_post_engagements", "period": "days_28", "values": [{ "value": 100 }] }
-        ]}),
-    );
-    http.on(
-        &["/v26.0/page-1/insights?", "period=day"],
-        200,
-        json!({ "data": [
-            { "name": "page_total_media_view_unique", "period": "day", "values": [{ "value": 70 }] },
-            { "name": "page_media_view", "period": "day", "values": [{ "value": 210 }] }
-        ]}),
-    );
-    http.on(
-        &["/v26.0/page-1/posts?"],
-        200,
-        json!({ "data": [
-            { "id": "page-1_9", "created_time": "2026-11-29T12:00:00+0000", "permalink_url": "https://www.facebook.com/aliceforondaart/posts/9", "message": "New banner", "shares": { "count": 3 },
-              "reactions": { "data": [], "summary": { "total_count": 45 } }, "comments": { "data": [], "summary": { "total_count": 6 } } }
-        ]}),
-    );
-    http.on(
-        &["/v26.0/page-1_9/insights?"],
-        200,
-        json!({ "data": [
-            { "name": "post_total_media_view_unique", "period": "lifetime", "values": [{ "value": 900 }] },
-            { "name": "post_media_view", "period": "lifetime", "values": [{ "value": 1300 }] }
-        ]}),
-    );
-}
-
-#[tokio::test]
-async fn facebook_page_connects_and_collects() {
-    let mut env = TestEnv::new();
-    env.config.facebook = Some(worker_api::analytics::facebook::App {
-        app_id: "fb-app".into(),
-        app_secret: "fb-secret".into(),
-        config_id: Some("cfg-1".into()),
-        page_id: None,
-    });
-    fake_facebook(&env.http);
-    let r = env
-        .admin(
-            ApiRequest::new("POST", "/api/admin/analytics/facebook/connect")
-                .header("sec-fetch-site", "same-origin"),
-        )
-        .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let url = r.json_value()["url"].as_str().unwrap().to_string();
-    assert!(url.starts_with("https://www.facebook.com/v26.0/dialog/oauth?client_id=fb-app&"));
-    assert!(url.contains("config_id=cfg-1") && !url.contains("scope="));
-    assert!(url.contains(
-        "redirect_uri=https%3A%2F%2Fsite.test%2Fapi%2Fadmin%2Fanalytics%2Ffacebook%2Fcallback"
-    ));
-    let state = url
-        .split("state=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap()
-        .to_string();
-    let r = env
-        .admin(ApiRequest::new(
-            "GET",
-            &format!("/api/admin/analytics/facebook/callback?code=fb-code&state={state}"),
-        ))
-        .await;
-    assert_eq!(
-        r.get_header("location"),
-        Some("/admin/?view=analytics&connected=facebook")
-    );
-    let dump = env.dump();
-    assert!(
-        !dump.contains("fb-page-token") && !dump.contains("fb-long") && !dump.contains("fb-secret")
-    );
-    for u in env.http.seen.borrow().iter() {
-        if u.contains("fb-secret") {
-            assert!(u.contains("/oauth/access_token?"), "{u}");
-        }
-    }
-
-    let a = env.analytics().await;
-    let fb = &a.platforms[2];
-    assert!(fb.connected, "{}", fb.last_error);
-    assert_eq!(fb.last_error, "");
-    assert_eq!(fb.username, "aliceforondaart");
-    let get = |k: &str| fb.latest.iter().find(|s| s.key == k).map(|s| s.value);
-    assert_eq!(get("followers"), Some(800.0));
-    assert_eq!(get("reach_28d"), Some(2000.0));
-    assert_eq!(get("views_28d"), Some(6000.0));
-    assert_eq!(get("engagement_rate"), Some(0.05));
-    assert_eq!(fb.top_posts[0].post_id, "page-1_9");
-    let labels: Vec<&str> = fb.top_posts[0]
-        .metrics
-        .iter()
-        .map(|m| m.label.as_str())
-        .collect();
-    assert_eq!(
-        labels,
-        ["Reach", "Views", "Reactions", "Comments", "Shares"]
-    );
-    let reach = fb.series.iter().find(|s| s.metric == "reach").unwrap();
-    assert_eq!(reach.points, vec![("2026-12-01".to_string(), 70.0)]);
-}
-
-#[tokio::test]
-async fn facebook_needs_one_page() {
-    let mut env = TestEnv::new();
-    env.config.facebook = Some(worker_api::analytics::facebook::App {
-        app_id: "fb-app".into(),
-        app_secret: "fb-secret".into(),
-        config_id: None,
-        page_id: None,
-    });
-    env.http.on(
-        &["/v26.0/me/accounts?"],
-        200,
-        json!({ "data": [{ "id": "a", "access_token": "x" }, { "id": "b", "access_token": "y" }] }),
-    );
-    fake_facebook(&env.http);
-    let r = env
-        .admin(
-            ApiRequest::new("POST", "/api/admin/analytics/facebook/connect")
-                .header("sec-fetch-site", "same-origin"),
-        )
-        .await;
-    let url = r.json_value()["url"].as_str().unwrap().to_string();
-    assert!(url.contains("scope=pages_show_list%2Cpages_read_engagement%2Cread_insights"));
-    let state = url
-        .split("state=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap()
-        .to_string();
-    let r = env
-        .admin(ApiRequest::new(
-            "GET",
-            &format!("/api/admin/analytics/facebook/callback?code=fb-code&state={state}"),
-        ))
-        .await;
-    assert_eq!(
-        r.get_header("location"),
-        Some("/admin/?view=analytics&connected=failed&platform=facebook")
-    );
-    let a = env.analytics().await;
-    assert!(!a.platforms[2].connected);
-    assert!(
-        a.platforms[2].last_error.contains("Several Pages"),
-        "{}",
-        a.platforms[2].last_error
-    );
-}
-
 impl TestEnv {
     async fn import(&self, platform: &str, name: &str, body: Vec<u8>) -> ApiResponse {
         self.admin(
@@ -2544,36 +2380,6 @@ async fn imports_exports_and_typed_figures_into_the_same_model() {
     assert_eq!(post.caption, "Painting a ball, part 2");
     let views = post.metrics.iter().find(|m| m.key == "views").unwrap();
     assert_eq!((views.label.as_str(), views.value), ("Views", 25000.0));
-
-    // Meta's Facebook post file: reactions stay reactions, clicks are left out.
-    let r = env
-        .import(
-            "facebook",
-            "posts.csv",
-            b"Post ID,Page ID,Page name,Title,Publish time,Post type,Permalink,Views,Reach,\"Reactions, comments and shares\",Reactions,Comments,Shares,Total clicks,Link clicks\n\
-              page-1_9,page-1,Alice Foronda,New mural,11/28/2026 07:15,Photos,https://www.facebook.com/page-1/posts/9,900,400,30,20,6,4,12,3\n"
-                .to_vec(),
-        )
-        .await;
-    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
-    let res: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
-    assert!(
-        res.skipped.contains(&"Total clicks".to_string()),
-        "{:?}",
-        res.skipped
-    );
-    let fb = &res.analytics.platforms[2];
-    assert_eq!(fb.username, "Alice Foronda");
-    let keys: Vec<&str> = fb.top_posts[0]
-        .metrics
-        .iter()
-        .map(|m| m.key.as_str())
-        .collect();
-    assert!(
-        keys.contains(&"reactions") && keys.contains(&"total_interactions"),
-        "{keys:?}"
-    );
-    assert!(!keys.contains(&"likes"));
 
     // Excel files and empty uploads are refused with a reason.
     let r = env
@@ -2814,4 +2620,384 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
             .status,
         200
     );
+}
+
+// Independent cross-checks for sliced-file quotes and the model/print proof workflow.
+async fn place_custom_print(env: &TestEnv) -> OrderCreated {
+    let r = env
+        .submit(&OrderRequest {
+            kind: Some(OrderKind::Print3d),
+            banner_size: None,
+            print_tier: Some(PrintTier::Medium),
+            print_colors: vec!["red".into(), "blue".into()],
+            ..banner()
+        })
+        .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    serde_json::from_slice(&r.body).unwrap()
+}
+
+fn approve_print_step(token: &str, id: i64, signature: Option<SignatureInput>) -> ApiRequest {
+    ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+        token: token.into(),
+        proof_id: Some(id),
+        approve: true,
+        message: String::new(),
+        signature,
+        turnstile_token: PASS.into(),
+    })
+}
+
+#[test]
+fn print_quotes_pin_rounding_optional_fees_minimum_and_input_bounds() {
+    let rates = PrintRates::default();
+    assert_eq!(rates.print_price_cents(10.0, 2400, 15), 795);
+    assert_eq!(rates.print_price_cents(60.0, 14_400, 30), 2172);
+    assert_eq!(rates.print_price_cents(300.0, 36_000, 48), 4995);
+    for grams in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(
+            rates.print_price_cents(grams, 60, 900),
+            rates.print_price_cents(0.0, 60, 600)
+        );
+    }
+    let list = PriceList::default();
+    let custom = list.print_quote(Some(PrintTier::Medium), 2.0, 300, 0, false);
+    assert_eq!(custom.len(), 2);
+    assert_eq!(custom[1].description, "Design fee, medium");
+    assert_eq!(custom[1].unit_price_cents, 5000);
+    let raised = PriceList {
+        print_minimum_cents: 8000,
+        ..PriceList::default()
+    }
+    .print_quote(Some(PrintTier::Medium), 2.0, 300, 0, false);
+    assert_eq!(raised[0].unit_price_cents, 3000);
+    for (tier, reorder) in [
+        (None, false),
+        (Some(PrintTier::Ornament), false),
+        (Some(PrintTier::Medium), true),
+    ] {
+        let quote = list.print_quote(tier, 2.0, 300, 0, reorder);
+        assert_eq!(quote.len(), 1);
+        assert_eq!(quote[0].unit_price_cents, 1500);
+    }
+    assert_eq!(
+        PrintTier::from_print_size("Medium custom piece: synthetic"),
+        Some(PrintTier::Medium)
+    );
+    assert_eq!(PrintTier::from_print_size("Unknown custom piece"), None);
+    assert_eq!(PrintProof::new(61.26, 14_703).unwrap().grams_tenths, 613);
+    assert!(PrintProof::new(5000.0, 7 * 86_400).is_ok());
+    assert!(PrintProof::new(5000.1, 7 * 86_400).is_err());
+    assert!(PrintProof::new(5000.0, 7 * 86_400 + 1).is_err());
+    assert!(PrintProof::new(-0.1, 0).is_err());
+    assert!(PrintProof::new(f64::NAN, 0).is_err());
+}
+
+#[tokio::test]
+async fn print_rates_round_trip_only_through_admin_and_bad_save_leaves_old_value() {
+    let env = TestEnv::new();
+    let rates = PrintRates {
+        filament_cents_per_kg: 0,
+        machine_cents_per_hour: MAX_LIST_PRICE_CENTS,
+        hands_on_cents_per_hour: 4500,
+        markup_percent: 500,
+    };
+    let put = |rates| {
+        ApiRequest::new("PUT", "/api/admin/prices").json(&PriceList {
+            print_rates: Some(rates),
+            ..PriceList::default()
+        })
+    };
+    let get = |path| ApiRequest::new("GET", path);
+    assert!(
+        serde_json::from_value::<PriceList>(json!({}))
+            .unwrap()
+            .print_rates
+            .is_none()
+    );
+    assert_eq!(env.admin(put(rates)).await.status, 200);
+    for bad in [
+        PrintRates {
+            filament_cents_per_kg: -1,
+            ..rates
+        },
+        PrintRates {
+            machine_cents_per_hour: MAX_LIST_PRICE_CENTS + 1,
+            ..rates
+        },
+        PrintRates {
+            hands_on_cents_per_hour: -1,
+            ..rates
+        },
+        PrintRates {
+            markup_percent: -1,
+            ..rates
+        },
+        PrintRates {
+            markup_percent: 501,
+            ..rates
+        },
+    ] {
+        assert_eq!(env.admin(put(bad)).await.status, 400);
+    }
+    let admin = env.admin(get("/api/admin/prices")).await;
+    assert_eq!(admin.status, 200);
+    assert_eq!(admin.json_value()["print_rates"], json!(rates));
+    let public = env.call(get("/api/prices")).await;
+    assert_eq!(public.status, 200);
+    assert!(public.json_value().get("print_rates").is_none());
+}
+
+#[tokio::test]
+async fn print_proof_upload_rejects_bad_inputs_and_stores_only_normalized_metadata() {
+    let env = TestEnv::new();
+    let custom = place_custom_print(&env).await;
+    let banner = env.place().await;
+    let p = PrintProof::new(60.1, 14_703).unwrap();
+    let data = serde_json::to_vec(&p).unwrap();
+    for (number, bytes) in [
+        (custom.order_number.as_str(), &b"not JSON"[..]),
+        (
+            custom.order_number.as_str(),
+            &b"{\"grams_tenths\":50001,\"seconds\":60}"[..],
+        ),
+        (banner.order_number.as_str(), data.as_slice()),
+    ] {
+        assert_eq!(
+            env.admin(proof_req(number, orders::PRINT_PROOF_TYPE, bytes, ""))
+                .await
+                .status,
+            400
+        );
+    }
+    assert!(env.store.state.borrow().proofs.is_empty());
+    let padded = format!("  {}  ", String::from_utf8(data.clone()).unwrap());
+    let r = env
+        .admin(proof_req(
+            &custom.order_number,
+            orders::PRINT_PROOF_TYPE,
+            padded.as_bytes(),
+            "Synthetic slice",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let r = env.status(&custom.status_token).await;
+    assert_eq!(r.status, 200);
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.proofs[0].print, Some(p));
+    assert!(r.json_value().get("print_price").is_none());
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/proofs/{}", v.proofs[0].id),
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.body, data);
+}
+
+#[tokio::test]
+async fn model_approval_does_not_start_production_then_priced_print_approval_does() {
+    let mut env = TestEnv::new();
+    env.config.seller = Some(worker_api::invoice::Seller {
+        name: "Test Seller".into(),
+        address: "Teststr. 1, 12345 Teststadt".into(),
+        iban: "DE00 0000 0000 0000 0000 00".into(),
+        ..Default::default()
+    });
+    let o = place_custom_print(&env).await;
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic model",
+        ))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let model = d.view.proofs.last().unwrap().id;
+    let r = env
+        .call(approve_print_step(&o.status_token, model, None))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Confirmed);
+    assert!(v.signed_at.is_none());
+    assert_eq!(
+        v.proofs.iter().find(|p| p.id == model).unwrap().state,
+        ProofState::Approved
+    );
+    let invoice_notices = || {
+        env.notices.0.borrow().iter().filter(|n| matches!(n, Notice::InvoiceWaiting{order_number} if *order_number == o.order_number)).count()
+    };
+    let invoice_mails = || {
+        env.mails
+            .0
+            .borrow()
+            .iter()
+            .filter(|(_, c)| matches!(c, Confirmation::Invoice { .. }))
+            .count()
+    };
+    assert_eq!((invoice_notices(), invoice_mails()), (0, 0));
+    let bytes = serde_json::to_vec(&PrintProof::new(60.0, 14_400).unwrap()).unwrap();
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::PRINT_PROOF_TYPE,
+            &bytes,
+            "Synthetic slice",
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let print = d.view.proofs.iter().find(|p| p.print.is_some()).unwrap().id;
+    let before = env.status(&o.status_token).await.json_value();
+    assert_eq!(
+        env.call(approve_print_step(&o.status_token, print, sig_for(true)))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(env.status(&o.status_token).await.json_value(), before);
+    assert_eq!((invoice_notices(), invoice_mails()), (0, 0));
+    let items = vec![InvoiceItem {
+        description: "Synthetic print".into(),
+        quantity: 1,
+        unit_price_cents: 2172,
+    }];
+    let r = env
+        .admin(patch(
+            &o.order_number,
+            &AdminUpdate {
+                invoice_items: Some(items.clone()),
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let r = env.status(&o.status_token).await;
+    assert_eq!(r.json_value()["print_price"], json!(items));
+    assert_eq!(r.json_value()["print_price_proof"], json!(print));
+
+    // A revised slice replaces the pending print, not the approved model.
+    // It must not show or accept the quote saved for the old slice.
+    let revised = PrintProof::new(65.0, 15_300).unwrap();
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::PRINT_PROOF_TYPE,
+            &serde_json::to_vec(&revised).unwrap(),
+            "Revised synthetic slice",
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(d.view.proofs.len(), 2);
+    assert!(
+        d.view
+            .proofs
+            .iter()
+            .any(|p| p.id == model && p.state == ProofState::Approved)
+    );
+    assert!(!d.view.proofs.iter().any(|p| p.id == print));
+    let print = d
+        .view
+        .proofs
+        .iter()
+        .find(|p| p.print == Some(revised))
+        .unwrap()
+        .id;
+    let r = env.status(&o.status_token).await;
+    let before = r.json_value();
+    assert!(before.get("print_price").is_none());
+    assert!(before.get("print_price_proof").is_none());
+    assert_eq!(
+        env.call(approve_print_step(&o.status_token, print, sig_for(true)))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(env.status(&o.status_token).await.json_value(), before);
+    assert_eq!((invoice_notices(), invoice_mails()), (0, 0));
+
+    let revised_items = vec![InvoiceItem {
+        description: "Revised synthetic print".into(),
+        quantity: 1,
+        unit_price_cents: 2400,
+    }];
+    assert_eq!(
+        env.admin(patch(
+            &o.order_number,
+            &AdminUpdate {
+                invoice_items: Some(revised_items.clone()),
+                ..Default::default()
+            }
+        ))
+        .await
+        .status,
+        200
+    );
+    let r = env.status(&o.status_token).await;
+    assert_eq!(r.json_value()["print_price"], json!(revised_items));
+    assert_eq!(r.json_value()["print_price_proof"], json!(print));
+    assert_eq!(
+        env.call(approve_print_step(&o.status_token, print, None))
+            .await
+            .status,
+        400
+    );
+    let r = env
+        .call(approve_print_step(&o.status_token, print, sig_for(true)))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::InProgress);
+    assert!(v.signed_at.is_some());
+    assert_eq!(
+        v.proofs.iter().find(|p| p.id == print).unwrap().state,
+        ProofState::Approved
+    );
+    assert_eq!(invoice_mails(), 1);
+    let r = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/orders/{}", o.order_number),
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(d.signature.unwrap().proof_id, Some(print));
+    assert_eq!(d.invoice_items, revised_items);
+    assert!(d.invoice_sent_at.is_some());
+}
+
+#[tokio::test]
+async fn model_approval_ignores_an_unused_signature() {
+    let env = TestEnv::new();
+    let o = place_custom_print(&env).await;
+    let r = env
+        .admin(proof_req(
+            &o.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "Synthetic model",
+        ))
+        .await;
+    assert_eq!(r.status, 200);
+    let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    let model = d.view.proofs.last().unwrap().id;
+    let r = env
+        .call(approve_print_step(
+            &o.status_token,
+            model,
+            Some(SignatureInput::default()),
+        ))
+        .await;
+    assert_eq!(
+        r.status, 200,
+        "optional signature must be ignored for model approval"
+    );
+    let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v.status, OrderStatus::Confirmed);
 }
