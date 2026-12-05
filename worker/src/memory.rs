@@ -306,6 +306,24 @@ impl Store for MemoryStore {
         }
         Ok(())
     }
+    async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
+        let mut s = self.state.borrow_mut();
+        let doomed: Vec<i64> = s
+            .proofs
+            .iter()
+            .filter(|(m, _)| {
+                m.order_id == order_id && m.state != ProofState::Approved && ids.contains(&m.id)
+            })
+            .map(|(m, _)| m.id)
+            .collect();
+        s.proofs.retain(|(m, _)| !doomed.contains(&m.id));
+        for m in &mut s.messages {
+            if m.proof_id.is_some_and(|p| doomed.contains(&p)) {
+                m.proof_id = None;
+            }
+        }
+        Ok(())
+    }
     async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
         if let Some((m, d)) = self
             .state

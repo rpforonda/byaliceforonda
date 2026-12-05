@@ -252,6 +252,9 @@ pub trait Store {
     /// Empties the data of the order's proofs of this content type (3D proofs, when the order
     /// closes). The rows stay, so the order's history still lists them.
     async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()>;
+    /// Deletes these proofs of the order, skipping any that were approved meanwhile. Messages
+    /// about them stay, no longer tied to a proof.
+    async fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
     /// Replaces a proof's encrypted note and image (key rotation).
     async fn set_proof_crypto(
         &self,
