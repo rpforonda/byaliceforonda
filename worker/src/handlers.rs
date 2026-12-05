@@ -1359,6 +1359,7 @@ async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R<Api
         ("PATCH", ["orders", n]) if is_json() => admin_update(ctx, req, n).await,
         ("POST", ["orders", n, "messages"]) if is_json() => admin_message(ctx, req, n).await,
         ("POST", ["orders", n, "proofs"]) if is_json() => admin_upload_proof(ctx, req, n).await,
+        ("DELETE", ["orders", n, "proofs", id]) => admin_remove_proof(ctx, n, id).await,
         ("POST", ["orders", n, "revoke-links"]) => {
             let row = ctx.reload(n).await?;
             ctx.store.revoke_tokens(row.id).await.map_err(store_err)?;
@@ -1769,6 +1770,32 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
         .map_err(store_err)?;
     ctx.store
         .set_order_status(row.id, OrderStatus::AwaitingFeedback, &now)
+        .await
+        .map_err(store_err)?;
+    Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
+}
+
+/// Removes one of the order's proofs that the customer hasn't approved. Approved proofs are the
+/// signed record and stay.
+async fn admin_remove_proof(ctx: &Ctx<'_>, n: &str, id: &str) -> R<ApiResponse> {
+    let row = ctx.reload(n).await?;
+    let id: i64 = id.parse().map_err(|_| error(404, "No such proof."))?;
+    let proof = ctx
+        .store
+        .proofs_for_order(row.id)
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| error(404, "No such proof."))?;
+    if proof.state == ProofState::Approved {
+        return Err(error(
+            409,
+            "The customer approved this proof, so it stays as the signed record.",
+        ));
+    }
+    ctx.store
+        .delete_proofs(row.id, &[id])
         .await
         .map_err(store_err)?;
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))

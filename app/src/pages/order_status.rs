@@ -6,6 +6,7 @@
 //! The prerendered page (and the first hydrate render) shows a neutral "Loading your order…"
 //! state; the page switches state only after hydration.
 
+use crate::components::confirm_popover::ConfirmPopover;
 use crate::components::model_viewer::ModelViewer;
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::{AgreementText, SignatureInputBox, Strokes};
@@ -583,8 +584,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     let print = proof.print;
     let priced = move || !print_price(ctx, id).is_empty();
 
-    let approve_model = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let approve_model = move || {
         send(ctx, Some(id), true, String::new(), None, error, move || {
             ctx.notice.set(format!(
                 "Thanks! The model in proof {number} is approved. We'll send the final print details and price next."
@@ -685,11 +685,14 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             <button
                                 type="button"
                                 class="hoksi-button compact"
-                                aria-expanded=move || sign_open.get().to_string()
-                                aria-controls=format!("sign-form-{id}")
+                                aria-expanded=(!model).then_some(move || sign_open.get().to_string())
+                                aria-controls=(!model).then(|| format!("sign-form-{id}"))
+                                popovertarget=model.then(|| format!("approve-model-{id}"))
                                 prop:disabled=move || print.is_some() && !priced()
                                 on:click=move |_| {
-                                    sign_open.update(|o| *o = !*o);
+                                    if !model {
+                                        sign_open.update(|o| *o = !*o);
+                                    }
                                     changes_open.set(false);
                                 }
                             >
@@ -709,24 +712,13 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             </button>
                         </div>
                         {model.then(|| view! {
-                            <form
-                                id=format!("sign-form-{id}")
-                                class="mt-4"
-                                class:hidden=move || !sign_open.get()
-                                on:submit=approve_model
-                                novalidate
-                            >
-                                <p class="font-semibold">
-                                    "Approving the model lets us prepare it for printing. Next you'll get the final print details and price to approve, and that's when you sign the sales agreement."
-                                </p>
-                                <button
-                                    type="submit"
-                                    class="hoksi-button compact mt-4"
-                                    prop:disabled=move || ctx.busy.get()
-                                >
-                                    {move || if ctx.busy.get() { "sending…" } else { "approve the model" }}
-                                </button>
-                            </form>
+                            <ConfirmPopover
+                                id=format!("approve-model-{id}")
+                                question=format!("Approve the model in proof {number}?")
+                                detail="Approving the model lets us prepare it for printing. Next you'll get the final print details and price to approve, and that's when you sign the sales agreement."
+                                confirm="approve the model"
+                                on_confirm=approve_model
+                            />
                         })}
                         <form
                             id=format!("sign-form-{id}")

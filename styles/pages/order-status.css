@@ -487,3 +487,22 @@
     padding: 0.25rem 0.5rem;
   }
 }
+
+/* ---------- Confirmation popover ----------
+   Shared by the order status page and the admin page. The browser puts it in the top layer,
+   centers it and closes it on Esc or a click outside. */
+.confirm-popover {
+  /* browsers center popovers with margin: auto, which Tailwind's reset sets to 0 */
+  margin: auto;
+  width: min(26rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 2px solid #3c1f08;
+  border-radius: 1rem;
+  background-color: #fff6e3;
+  color: #3c1f08;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+.confirm-popover::backdrop {
+  background-color: rgba(60, 31, 8, 0.6);
+}

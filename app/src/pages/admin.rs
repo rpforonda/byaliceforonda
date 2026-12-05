@@ -9,6 +9,7 @@
 use crate::components::calendar::{
     WEEKDAYS, day_label, month_of, month_title, month_weeks, shift_month,
 };
+use crate::components::confirm_popover::ConfirmPopover;
 use crate::components::model_viewer::ModelViewer;
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::SignatureShown;
@@ -622,6 +623,7 @@ fn StatusForm(
 
 #[component]
 fn Proofs(d: DetailCtx) -> impl IntoView {
+    let message = RwSignal::new(String::new());
     view! {
         <section aria-labelledby="admin-proofs-heading" class="hoksi-card mt-4 p-4 md:p-5">
             <h3 id="admin-proofs-heading" class="text-lg font-black lowercase">"proofs"</h3>
@@ -638,6 +640,7 @@ fn Proofs(d: DetailCtx) -> impl IntoView {
                                     .enumerate()
                                     .map(|(i, p)| {
                                         let name = format!("Proof {}", i + 1);
+                                        let remove_name = name.clone();
                                         view! {
                                             <li class="text-sm">
                                                 <div class="overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
@@ -674,6 +677,9 @@ fn Proofs(d: DetailCtx) -> impl IntoView {
                                                 <p class="mt-1">{fmt_date_time(&p.created_at)}</p>
                                                 {(!p.note.is_empty())
                                                     .then(|| view! { <p class="mt-1 whitespace-pre-line break-words">{p.note.clone()}</p> })}
+                                                {(p.state != ProofState::Approved).then(|| {
+                                                    view! { <RemoveProof d=d proof_id=p.id name=remove_name message=message /> }
+                                                })}
                                             </li>
                                         }
                                     })
@@ -684,8 +690,44 @@ fn Proofs(d: DetailCtx) -> impl IntoView {
                     }
                 })
             }}
+            <p class="mt-2 text-sm font-semibold" role="status">{move || message.get()}</p>
             <Upload d=d />
         </section>
+    }
+}
+
+/// The remove button under a proof the customer hasn't approved, with its confirmation.
+#[component]
+fn RemoveProof(
+    d: DetailCtx,
+    proof_id: i64,
+    name: String,
+    message: RwSignal<String>,
+) -> impl IntoView {
+    let popover = format!("remove-proof-{proof_id}");
+    let question = format!("Remove {name}?");
+    let remove = move || {
+        #[cfg(feature = "hydrate")]
+        net::remove_proof(d, proof_id, message);
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (d, proof_id, message);
+    };
+    view! {
+        <button
+            type="button"
+            class="order-button-outline compact mt-2"
+            popovertarget=popover.clone()
+            prop:disabled=move || d.busy.get()
+        >
+            "remove"
+        </button>
+        <ConfirmPopover
+            id=popover
+            question=question
+            detail="The customer won't see it any more, and its file is deleted. Their messages about it stay. This can't be undone."
+            confirm="remove proof"
+            on_confirm=remove
+        />
     }
 }
 
@@ -2570,6 +2612,18 @@ pub(crate) mod net {
             message,
             "Revoking…",
             "Done. Every link the customer had stopped working.".into(),
+            |_| {},
+        );
+    }
+
+    pub(super) fn remove_proof(d: DetailCtx, proof_id: i64, message: RwSignal<String>) {
+        let request = Request::delete(&order_url(d, &format!("/proofs/{proof_id}"))).build();
+        update(
+            d,
+            request,
+            message,
+            "Removing…",
+            "Proof removed.".into(),
             |_| {},
         );
     }

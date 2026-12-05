@@ -1,6 +1,7 @@
 pub mod buy_buttons;
 pub mod calendar;
 pub mod characters;
+pub mod confirm_popover;
 pub mod cosmic_dash_game;
 pub mod inquiry_form;
 pub mod mail_link;
