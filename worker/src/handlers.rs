@@ -1734,8 +1734,24 @@ async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiRe
     if FeedbackWrite::CLOSED.contains(&row.order.status) {
         return Err(error(409, "This order is closed."));
     }
-    if print && row.order.kind != OrderKind::Print3d {
-        return Err(error(400, "Print proofs are for 3D print orders."));
+    // 3D print orders are checked as a model, then a sliced print; every other order as photos.
+    match (
+        row.order.kind == OrderKind::Print3d,
+        ProofKind::of(&declared),
+    ) {
+        (true, ProofKind::Picture) => {
+            return Err(error(
+                400,
+                "3D print orders take an STL model or a sliced .gcode or .bgcode file, not photos.",
+            ));
+        }
+        (false, ProofKind::Model | ProofKind::Print) => {
+            return Err(error(
+                400,
+                "STL and G-code proofs are only for 3D print orders. This order takes photos.",
+            ));
+        }
+        _ => {}
     }
     let now = ctx.now();
     // The new proof replaces the earlier ones of its kind that weren't approved: one version

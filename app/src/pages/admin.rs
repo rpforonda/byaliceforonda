@@ -742,6 +742,11 @@ fn Upload(d: DetailCtx) -> impl IntoView {
     let picked = RwSignal::new(false);
     // The numbers from a sliced file, handed to the invoice once uploaded.
     let pending_print: RwSignal<Option<PrintProof>> = RwSignal::new(None);
+    // 3D print orders take an STL model, then a sliced print; every other order takes photos.
+    let three_d = move || {
+        d.detail
+            .with(|o| o.as_ref().map(|o| o.view.kind) == Some(OrderKind::Print3d))
+    };
 
     let on_file = move |_ev: leptos::ev::Event| {
         ready.set(None);
@@ -755,6 +760,21 @@ fn Upload(d: DetailCtx) -> impl IntoView {
             };
             picked.set(true);
             let lower = file.name().to_ascii_lowercase();
+            let sliced_or_model = [".gcode", ".bgcode", ".stl"]
+                .iter()
+                .any(|ext| lower.ends_with(ext));
+            let three_d_order = d
+                .detail
+                .with_untracked(|o| o.as_ref().map(|o| o.view.kind) == Some(OrderKind::Print3d));
+            if sliced_or_model != three_d_order {
+                status.set(if sliced_or_model {
+                    "STL and G-code files are only for 3D print orders. This order takes photos."
+                } else {
+                    "3D print orders take an STL model or a sliced .gcode or .bgcode file, not photos."
+                }
+                .into());
+                return;
+            }
             if lower.ends_with(".gcode") || lower.ends_with(".bgcode") {
                 status.set("Reading the sliced file…".into());
                 let tier = d.detail.with_untracked(|o| {
@@ -861,14 +881,18 @@ fn Upload(d: DetailCtx) -> impl IntoView {
         <form class="mt-5 border-t-2 border-[#3c1f08]/25 pt-4" on:submit=upload>
             <h4 class="font-black lowercase">"upload a proof"</h4>
             <p class="mt-1 text-sm">
-                "A photo, or an STL for a 3D print. The customer turns 3D proofs in the browser; they're deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it. A new proof replaces the earlier one of the same kind (photo, model or print) unless that one was approved."
+                {move || if three_d() {
+                    "An STL of the model first: the customer turns it in the browser, and it's deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it. A new proof replaces the earlier one of the same kind (model or print) unless that one was approved."
+                } else {
+                    "A photo of the design. A new photo replaces the earlier one unless that one was approved."
+                }}
             </p>
             // The native file field is easy to miss on a phone, so a button-styled label opens it.
             <input
                 id="proof-file"
                 node_ref=input
                 type="file"
-                accept="image/*,.stl,.gcode,.bgcode"
+                accept=move || if three_d() { ".stl,.gcode,.bgcode" } else { "image/*" }
                 class="peer sr-only"
                 aria-describedby="proof-file-status"
                 on:change=on_file
