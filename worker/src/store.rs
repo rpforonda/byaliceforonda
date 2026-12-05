@@ -34,7 +34,8 @@ pub struct OrderPii {
     pub design_enc: String,
     pub admin_notes_enc: String,
     pub email_hmac: String,
-    /// JSON `Vec<InvoiceItem>`, encrypted; "" when none yet.
+    /// The saved prices as encrypted JSON (see `StoredInvoice` in the handlers); "" when none
+    /// yet.
     pub invoice_enc: String,
     /// JSON `SignatureRecord`, encrypted; "" when not signed.
     pub signature_enc: String,
@@ -138,6 +139,9 @@ pub struct FeedbackWrite<'a> {
     pub status: Option<(OrderStatus, OrderStatus)>,
     /// The signed agreement (encrypted JSON) that comes with an approval.
     pub signature_enc: Option<&'a str>,
+    /// The saved prices (encrypted) as read when an approval was checked against them: the
+    /// write only goes through if they haven't changed since.
+    pub invoice_enc: Option<&'a str>,
     pub now: &'a str,
 }
 

@@ -322,10 +322,12 @@ impl Store for MemoryStore {
     async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
         let open = {
             let s = self.state.borrow();
-            let order_ok = s
-                .orders
-                .iter()
-                .any(|o| o.id == w.order_id && !w.blocking().contains(&o.order.status));
+            let order_ok = s.orders.iter().any(|o| {
+                o.id == w.order_id
+                    && !w.blocking().contains(&o.order.status)
+                    && w.invoice_enc
+                        .is_none_or(|enc| o.order.pii.invoice_enc == enc)
+            });
             let proof_ok = w.proof.is_none_or(|(pid, _)| {
                 s.proofs.iter().any(|(m, _)| {
                     m.id == pid && m.order_id == w.order_id && m.state == ProofState::Pending

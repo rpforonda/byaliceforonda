@@ -744,10 +744,13 @@ pub struct OrderStatusView {
     pub delivery: Option<Delivery>,
     #[serde(default)]
     pub photo_permission: Option<bool>,
-    /// The price as saved by the studio, shown with a print proof. Empty until the studio has
-    /// set it, and for orders without a print proof.
+    /// The price the studio saved for the latest print proof. Empty until the studio has set
+    /// it for that proof (a revised print proof starts unpriced), and for orders without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub print_price: Vec<InvoiceItem>,
+    /// The print proof that [`Self::print_price`] is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_price_proof: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -581,10 +581,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     // signature.
     let model = proof.content_type == orders::MODEL_PROOF_TYPE;
     let print = proof.print;
-    let priced = move || {
-        ctx.order
-            .with(|o| o.as_ref().is_some_and(|o| !o.print_price.is_empty()))
-    };
+    let priced = move || !print_price(ctx, id).is_empty();
 
     let approve_model = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -656,7 +653,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                 "Sent " <time datetime=proof.created_at.clone()>{fmt_date(&proof.created_at)}</time>
             </p>
             {if let Some(p) = print {
-                view! { <PrintDetails ctx=ctx print=p /> }.into_any()
+                view! { <PrintDetails ctx=ctx proof_id=id print=p /> }.into_any()
             } else {
                 view! {
             <div class="mt-3 overflow-hidden rounded-xl border-2 border-[#3c1f08]/25 bg-white">
@@ -800,9 +797,19 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     }
 }
 
+/// The price the studio saved for this print proof; empty when none was saved for it.
+fn print_price(ctx: Ctx, proof_id: i64) -> Vec<orders::api::InvoiceItem> {
+    ctx.order.with(|o| {
+        o.as_ref()
+            .filter(|o| o.print_price_proof == Some(proof_id))
+            .map(|o| o.print_price.clone())
+            .unwrap_or_default()
+    })
+}
+
 /// A print proof: what the final print takes, and the price the studio set for it.
 #[component]
-fn PrintDetails(ctx: Ctx, print: orders::api::PrintProof) -> impl IntoView {
+fn PrintDetails(ctx: Ctx, proof_id: i64, print: orders::api::PrintProof) -> impl IntoView {
     let colors = ctx.order.with_untracked(|o| {
         o.as_ref()
             .map(|o| o.print_colors.join(" and "))
@@ -814,9 +821,7 @@ fn PrintDetails(ctx: Ctx, print: orders::api::PrintProof) -> impl IntoView {
             <p class="mt-1">{format!("{}, from the printer's estimate.", print.summary())}</p>
             {(!colors.is_empty()).then(|| view! { <p class="mt-1">{format!("Colours: {colors}.")}</p> })}
             {move || {
-                let items = ctx
-                    .order
-                    .with(|o| o.as_ref().map(|o| o.print_price.clone()).unwrap_or_default());
+                let items = print_price(ctx, proof_id);
                 if items.is_empty() {
                     view! {
                         <p class="mt-3 font-semibold">

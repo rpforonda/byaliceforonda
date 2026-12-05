@@ -10,8 +10,8 @@ use crate::time::{Clock, rfc3339, utc_date};
 use crate::turnstile::Turnstile;
 use orders::api::*;
 use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// Largest JSON body the public and admin JSON endpoints read.
 pub const MAX_JSON_BYTES: usize = 32 * 1024;
@@ -311,12 +311,23 @@ impl Ctx<'_> {
         }
     }
 
-    fn invoice_items(&self, pii: &OrderPii) -> R<Vec<InvoiceItem>> {
+    /// The saved prices and, for a custom 3D print, the print proof they were saved for.
+    fn quote(&self, pii: &OrderPii) -> R<Quote> {
         let json = self.dec_opt(&pii.invoice_enc)?;
         if json.is_empty() {
-            return Ok(vec![]);
+            return Ok(Quote::default());
         }
-        serde_json::from_str(&json).map_err(|e| internal("invoice json", e))
+        match serde_json::from_str(&json).map_err(|e| internal("invoice json", e))? {
+            StoredInvoice::Quote(q) => Ok(q),
+            StoredInvoice::Items(items) => Ok(Quote {
+                items,
+                proof_id: None,
+            }),
+        }
+    }
+
+    fn invoice_items(&self, pii: &OrderPii) -> R<Vec<InvoiceItem>> {
+        Ok(self.quote(pii)?.items)
     }
 
     fn signature(&self, pii: &OrderPii) -> R<Option<SignatureRecord>> {
@@ -508,6 +519,11 @@ impl Ctx<'_> {
             .proofs_for_order(row.id)
             .await
             .map_err(store_err)?;
+        // A print proof shows only the price saved for it: a revised one starts unpriced.
+        let print_price = match latest_print_proof(&proofs) {
+            Some(pid) => self.quote(&o.pii)?.for_proof(pid),
+            None => Quote::default(),
+        };
         let mut messages = Vec::new();
         for m in self
             .store
@@ -537,14 +553,8 @@ impl Ctx<'_> {
             signed_at: row.signed_at.clone(),
             delivery: Some(o.delivery),
             photo_permission: o.photo_permission,
-            print_price: if proofs
-                .iter()
-                .any(|p| p.content_type == orders::PRINT_PROOF_TYPE)
-            {
-                self.invoice_items(&o.pii)?
-            } else {
-                Vec::new()
-            },
+            print_price: print_price.items,
+            print_price_proof: print_price.proof_id,
             proofs: {
                 let mut v = Vec::with_capacity(proofs.len());
                 for p in proofs {
@@ -988,6 +998,42 @@ async fn send_status_links(ctx: &Ctx<'_>, r: LinkRequest) -> R<()> {
     Ok(())
 }
 
+/// Saved prices, as stored (encrypted) on the order.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredInvoice {
+    /// Rows saved before prices named their print proof.
+    Items(Vec<InvoiceItem>),
+    Quote(Quote),
+}
+
+/// Saved prices, with the print proof they were saved for (custom 3D prints only).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Quote {
+    items: Vec<InvoiceItem>,
+    proof_id: Option<i64>,
+}
+
+impl Quote {
+    /// These prices if they were saved for this print proof, otherwise none.
+    fn for_proof(self, proof_id: i64) -> Quote {
+        if self.proof_id == Some(proof_id) && !self.items.is_empty() {
+            self
+        } else {
+            Quote::default()
+        }
+    }
+}
+
+/// The newest print proof of an order.
+fn latest_print_proof(proofs: &[ProofMeta]) -> Option<i64> {
+    proofs
+        .iter()
+        .filter(|p| p.content_type == orders::PRINT_PROOF_TYPE)
+        .map(|p| p.id)
+        .max()
+}
+
 async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let r: FeedbackRequest = parse_json_up_to(req, MAX_FEEDBACK_BYTES)?;
     let message = r.message.trim();
@@ -1006,18 +1052,12 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             "Please choose the proof you're approving.",
         ));
     }
-    // Approving is signing the sales agreement, except for a 3D model (checked below, once
-    // the proof's type is known): its print proof is signed later.
-    let mut signature = match (r.approve, &r.signature) {
-        (true, Some(sig)) => {
-            let problems = sig.validate();
-            if !problems.is_empty() {
-                return Err(field_error(problems));
-            }
-            Some(sig.clone())
-        }
-        _ => None,
-    };
+    // Approving is signing the sales agreement, except for a 3D model: its print proof is
+    // signed later. The proof's type is known only after the lookup below, so the signature is
+    // checked there.
+    let mut signature = if r.approve { r.signature.clone() } else { None };
+    // The saved prices a print approval was checked against.
+    let mut checked_invoice = None;
     ctx.keys()?;
     ctx.rate_limit(req, "feedback", LIMIT_FEEDBACK).await?;
     ctx.turnstile(
@@ -1042,16 +1082,23 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
                     // Approving the model only: the print proof, with the price, comes next.
                     model_only = true;
                     signature = None;
-                } else if r.approve && signature.is_none() {
-                    return Err(field_error(SignatureInput::default().validate()));
-                } else if r.approve
-                    && p.content_type == orders::PRINT_PROOF_TYPE
-                    && ctx.invoice_items(&row.order.pii)?.is_empty()
-                {
-                    return Err(error(
-                        409,
-                        "The price for this print isn't ready yet. Please check back soon.",
-                    ));
+                } else if r.approve {
+                    let problems = signature
+                        .as_ref()
+                        .map_or_else(|| SignatureInput::default().validate(), |s| s.validate());
+                    if !problems.is_empty() {
+                        return Err(field_error(problems));
+                    }
+                    if p.content_type == orders::PRINT_PROOF_TYPE {
+                        // The customer signs for the price saved for this very proof.
+                        if ctx.quote(&row.order.pii)?.for_proof(pid).items.is_empty() {
+                            return Err(error(
+                                409,
+                                "The price for this print isn't ready yet. Please check back soon.",
+                            ));
+                        }
+                        checked_invoice = Some(row.order.pii.invoice_enc.as_str());
+                    }
                 }
             }
             Some(p) if p.order_id == row.id => {
@@ -1120,6 +1167,7 @@ async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
         proof,
         status: moved,
         signature_enc: signature_enc.as_deref(),
+        invoice_enc: checked_invoice,
         now: &now,
     };
     if !ctx.store.apply_feedback(&write).await.map_err(store_err)? {
@@ -1489,10 +1537,22 @@ async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse
                 ..it.clone()
             })
             .collect();
+        // A custom print's prices are for its latest print proof.
+        let proof_id = if row.order.kind == OrderKind::Print3d {
+            latest_print_proof(
+                &ctx.store
+                    .proofs_for_order(row.id)
+                    .await
+                    .map_err(store_err)?,
+            )
+        } else {
+            None
+        };
         let enc = if items.is_empty() {
             String::new()
         } else {
-            ctx.enc(&serde_json::to_string(&items).map_err(|e| internal("json", e))?)?
+            let stored = StoredInvoice::Quote(Quote { items, proof_id });
+            ctx.enc(&serde_json::to_string(&stored).map_err(|e| internal("json", e))?)?
         };
         ctx.store
             .set_invoice(row.id, &enc, &now)

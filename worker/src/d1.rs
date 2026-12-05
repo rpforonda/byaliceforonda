@@ -607,8 +607,12 @@ impl Store for D1Store {
             .collect::<Vec<_>>()
             .join(", ");
         let pid = w.proof.map_or(JsValue::NULL, |(id, _)| n(id));
+        // ?6 is the saved prices as checked, or NULL; every statement binds six values, with
+        // NULL in the places it doesn't use.
+        let inv = w.invoice_enc.map_or(JsValue::NULL, s);
         let guard = format!(
-            "EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status NOT IN ({blocked})) \
+            "EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status NOT IN ({blocked}) \
+             AND (?6 IS NULL OR invoice_enc = ?6)) \
              AND (?2 IS NULL OR EXISTS (SELECT 1 FROM proofs WHERE id = ?2 AND order_id = ?1 AND state = 'pending'))"
         );
         let mut stmts = Vec::new();
@@ -624,6 +628,7 @@ impl Store for D1Store {
                     s(&m.created_at),
                     s(&enum_str(&m.author)),
                     s(&m.body_enc),
+                    inv.clone(),
                 ],
             )?);
         }
@@ -632,7 +637,14 @@ impl Store for D1Store {
                 &format!(
                     "UPDATE orders SET signature_enc = ?3, signed_at = ?4 WHERE id = ?1 AND {guard}"
                 ),
-                &[n(w.order_id), pid.clone(), s(sig), s(w.now)],
+                &[
+                    n(w.order_id),
+                    pid.clone(),
+                    s(sig),
+                    s(w.now),
+                    JsValue::NULL,
+                    inv.clone(),
+                ],
             )?);
         }
         if let Some((from, to)) = w.status {
@@ -640,7 +652,14 @@ impl Store for D1Store {
                 &format!(
                     "UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?5 AND {guard}"
                 ),
-                &[n(w.order_id), pid.clone(), s(to.as_str()), s(w.now), s(from.as_str())],
+                &[
+                    n(w.order_id),
+                    pid.clone(),
+                    s(to.as_str()),
+                    s(w.now),
+                    s(from.as_str()),
+                    inv.clone(),
+                ],
             )?);
         }
         if let Some((id, state)) = w.proof {
@@ -648,7 +667,14 @@ impl Store for D1Store {
                 &format!(
                     "UPDATE proofs SET state = ?3 WHERE id = ?2 AND order_id = ?1 AND {guard}"
                 ),
-                &[n(w.order_id), n(id), s(&enum_str(&state))],
+                &[
+                    n(w.order_id),
+                    n(id),
+                    s(&enum_str(&state)),
+                    JsValue::NULL,
+                    JsValue::NULL,
+                    inv.clone(),
+                ],
             )?);
         }
         if stmts.is_empty() {
