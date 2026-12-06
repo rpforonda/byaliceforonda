@@ -3,9 +3,12 @@
 Site for artist and author **Alice Foronda**: brand collaborations and media inquiries, the
 book (sold on Amazon), and **Hoksi Haus** custom art and 3D print orders (ornaments, and custom pieces in three sizes).
 
-This branch rebuilds the site in **Leptos** (Rust) and replaces the Google Form with a small
-**Rust Cloudflare Worker** backed by **D1**. It is meant to run on Cloudflare's free plan. The
-GitHub Pages site on `main` stays live until this is ready; nothing here changes it.
+The site is built in **Leptos** (Rust) with a small **Rust Cloudflare Worker** backed by **D1**
+for orders and inquiries, on Cloudflare's free plan. It has been live at catchupwithalice.com
+since December 2026. `claude/leptos-cloudflare` is the live branch: each push with
+deployable changes is built by GitHub Actions and deployed from `cloudflare-deploy`
+(pushes that only touch docs or Markdown files are skipped). The old SvelteKit site is
+still on `main`, no longer served.
 
 ## Stack
 
@@ -18,21 +21,25 @@ GitHub Pages site on `main` stays live until this is ready; nothing here changes
 | Static     | Workers Static Assets serve `dist/`; the Worker only runs for `/api/*` |
 | Spam       | Cloudflare Turnstile, verified by the Worker before anything is stored, plus honeypots and per-IP rate limits |
 | Admin auth | Cloudflare Access in front of `/admin` and `/api/admin/*`; the Worker also verifies the Access JWT on every admin call |
-| Email      | Optional short notices to the owner through Cloudflare Email Routing (`send_email`) |
+| Email      | Resend: customer confirmations, invoices and owner notices (Email Routing `send_email` is supported but off) |
 
 No payments are taken on the site. There are no customer accounts: orders are guest orders.
 
 ## Repository layout
 
 ```
-app/          Leptos site (pages, components, layout, SEO) + `prerender` binary
-orders/       Shared types: order form, validation, API shapes, limits, crypto
-worker/       Cloudflare Worker (handlers are platform-independent and unit-tested)
-migrations/   D1 schema
-public/       Images, favicons, game assets (copied into dist/)
-styles/       Tailwind entry and per-page CSS
-scripts/      build.sh
-cosmic-dash/  The Cosmic Dash game (Rust, compiled into the site)
+app/                  Leptos site (pages, components, layout, SEO) + `prerender` binary
+orders/               Shared types: order form, validation, API shapes, limits, filaments
+worker/               Cloudflare Worker (handlers are platform-independent and unit-tested)
+migrations/           D1 schema for orders
+migrations-analytics/ D1 schema for analytics
+public/               Images, favicons, game assets (copied into dist/)
+styles/               Tailwind entry and per-page CSS
+scripts/              build.sh, tool checks, Tailwind download
+cosmic-dash/          The Cosmic Dash game (Rust, compiled into the site)
+deploy/               Pinned Wrangler (package-lock.json) for local runs and deploys
+docs/                 DESIGN.md: colours, type, layout
+qa/                   Standalone QA checks and runbooks from past PRs
 ```
 
 ## Requirements
@@ -43,7 +50,6 @@ cosmic-dash/  The Cosmic Dash game (Rust, compiled into the site)
 - Tailwind: none to install; `scripts/tailwind.sh` downloads its standalone CLI and checks it
   against a pinned SHA-256
 - Node 20+, only to run Wrangler locally: `(cd deploy && npm ci)`
-- Optional: `wasm-opt` (Binaryen) on PATH shrinks the site's WASM
 
 ## Build, test, run locally
 
@@ -110,9 +116,10 @@ written by hand; the admin page has a "copy contact details" button for that. Se
 Email Routing on the domain (setup step 7), so it stays `off` until that is set up. Without
 Email Routing, the same notices go through Resend when `NOTIFY_TO` is set (setup step 7a).
 
-## Cloudflare setup (test on workers.dev first)
+## Cloudflare setup
 
-Nothing here touches the live site or DNS until step 8.
+These are the steps that set up the live site. They are kept for rebuilding it on a new
+account; the current account is already set up.
 
 1. **Account.** Create or sign in to a Cloudflare account (free plan).
 2. **D1.** `npx wrangler d1 create catchupwithalice-orders`, put the printed id in
@@ -169,8 +176,9 @@ Nothing here touches the live site or DNS until step 8.
    Secret). They take effect on the next request, no redeploy needed.
 8. **Cutover** (last, once the workers.dev site is approved): add `catchupwithalice.com` as a
    custom domain on the Worker, add it to the Turnstile widget and the Access application, and
-   only then move DNS away from GitHub Pages. Keep the GitHub Pages workflow on `main` until the
-   new site has been live for a while.
+   only then move DNS away from GitHub Pages. Done on December 5, 2026: `catchupwithalice.com`
+   and `www` (a 301 to the bare domain) point at the Worker, and the old GitHub Pages DNS
+   records are gone.
 
 ### Rotating the encryption key
 

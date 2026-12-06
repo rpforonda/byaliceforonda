@@ -4,8 +4,8 @@ Source: ea2ccf81acf14c8828d194b5a2fcea614d4bb813. Baseline API blob:
 0d11eedebb7de3330085b863da21fdd0116bd1ea. Updated API blob:
 335063efcb72c8281edbd333d7d04ce4cb172d09.
 
-On a clean checkout of that source, apply `qa/cancellation-tests.patch` if using
-this bundle rather than the tests-only branch. Run:
+These tests are merged into `claude/leptos-cloudflare`. From a checkout of that
+branch, run:
 
 ```sh
 cargo test --locked -p worker-api --test api

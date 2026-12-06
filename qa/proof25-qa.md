@@ -1,9 +1,8 @@
 # Proof kind, removal and model confirmation QA
 
 Pinned source: a072808d90cb629c8688b6ec3bb9351475ae09fc (PR #25).
-On a clean checkout apply proof25-tests.patch, then run:
-`cargo test --locked -p worker-api --test api`.
-The patch is already applied on the tests-only branch.
+These tests are merged into `claude/leptos-cloudflare`. From a checkout of
+that branch, run `cargo test --locked -p worker-api --test api`.
 All data for this suite is synthetic and in memory.
 
 Tests pin the proof-type matrix for all four order kinds, content and
