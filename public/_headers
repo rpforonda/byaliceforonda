@@ -1,5 +1,5 @@
 # Response headers for the static site (Cloudflare Workers static assets).
-# /api/* responses come from the Worker, which sets its own (worker/src/handlers.rs).
+# /api/* responses come from the Worker, which sets its own (worker/src/handlers/).
 #
 # Content-Security-Policy, by directive:
 #   script-src   this site, Turnstile; 'wasm-unsafe-eval' lets the page compile its own wasm

@@ -1,9 +1,11 @@
 # Cloudflare Worker for catchupwithalice.com (free plan): static site from dist/ plus the
-# Hoksi Haus /api/* endpoints in Rust (worker/), storing orders and inquiries in D1.
+# Hoksi Haus /api/* endpoints in Rust (worker/), storing orders and inquiries in D1 (DB) and
+# social stats in a second D1 database (ANALYTICS_DB).
 #
 #   bash scripts/build.sh                 # -> dist/ (no npm needed)
 #   (cd deploy && npm ci)                 # wrangler, pinned, for local dev and manual deploys
 #   deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-orders --local   (or --remote)
+#   deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-analytics --local   (or --remote)
 #   deploy/node_modules/.bin/wrangler dev # local, with .dev.vars (copy .dev.vars.example)
 #
 # Secrets (never in this file; set with `wrangler secret put NAME`):
@@ -11,12 +13,22 @@
 #   PII_ENC_KEY           base64 of 32 random bytes (AES-256-GCM key for personal data)
 #   PII_ENC_KEY_ID        id stored with each ciphertext, default "1" (letters, digits, - _)
 #   PII_HMAC_KEY          base64 of 32 random bytes (email lookup hash, rate-limit IP hash)
-#   RESEND_API_KEY        Resend API key, for customer confirmation emails (optional)
+#   RESEND_API_KEY        Resend API key, for customer emails: confirmations, status links,
+#                         invoices (optional)
 #   EMAIL_REPLY_TO        address customers' replies go to (optional)
-#   NOTIFY_TO             address for the short new-order/inquiry notices (optional)
+#   NOTIFY_TO             address for the owner's short notices, and the hidden copy (Bcc) of
+#                         every invoice, which carries the customer's details (optional)
+#   NOTIFY_FROM           sender of the notices through Email Routing (optional)
 #   ADMIN_EMAILS          the admins' Access login emails, comma-separated. Only these may use
 #                         /api/admin/*; unset, any login the Access application lets in may
 #                         (and the Worker log says so on each admin call)
+#   SELLER_NAME, SELLER_ADDRESS (lines separated by commas), SELLER_IBAN
+#                         the seller on the invoice PDF; optionally SELLER_PHONE, SELLER_EMAIL,
+#                         SELLER_BIC, SELLER_TAX_NOTE. Without the first three no invoice goes
+#                         out: it waits, and the owner gets an "invoice waiting" notice
+#   INSTAGRAM_APP_SECRET, TIKTOK_CLIENT_SECRET
+#                         for connecting the analytics platforms (optional; each goes with
+#                         INSTAGRAM_APP_ID or TIKTOK_CLIENT_KEY, set as a variable)
 #   During a key rotation only (then POST /api/admin/rotate-keys until all counts are 0,
 #   then delete both):
 #   PII_ENC_KEY_PREV      the previous PII_ENC_KEY
@@ -74,22 +86,25 @@ TURNSTILE_SITE_KEY = "0x4AAAAAAGctPCJs9JzDOpsF"
 ACCESS_TEAM_DOMAIN = "silent-heart-dc6f.cloudflareaccess.com"
 # The Access application's "Application Audience (AUD) Tag"
 ACCESS_AUD = "f6e5874e17b3d4a0bee608d0d22b7d14f999fea714f77b1f2063d681a44aa2a5"
-# One short email to you per new order, new inquiry or customer feedback: the reference, what
-# happened and a link to /admin. No customer details. "on" sends it through Email Routing,
+# One short email to you per new order, new inquiry, customer feedback, invoice waiting for
+# prices or seller details, or cancellation by the customer: the reference, what happened and a
+# link to /admin. No customer details. "on" sends it through Email Routing,
 # which needs Email Routing on the domain, NOTIFY_TO verified as a destination address there,
 # and NOTIFY_FROM (set in the dashboard) an address on that domain. Anything else sends it
 # through Resend instead, when RESEND_API_KEY and NOTIFY_TO are set.
 NOTIFY_EMAIL = "off"
 
-# Customer confirmation emails (order number and status link; inquiry reference) through
-# Resend, plus the notices above when NOTIFY_EMAIL is "off" and NOTIFY_TO is set. Needs:
+# Customer emails through Resend: confirmations (order number and status link; inquiry
+# reference), fresh status links asked for on the status page, and the invoice PDF (with a
+# hidden copy to NOTIFY_TO). Also the notices above when NOTIFY_EMAIL isn't "on" and NOTIFY_TO
+# is set. Needs:
 #   - the domain below verified in Resend (its DNS records added in Cloudflare DNS),
 #   - secret RESEND_API_KEY (a Resend API key with "Sending access"),
 #   - secret EMAIL_REPLY_TO: where customers' replies go (kept out of this public file),
 #   - NOTIFY_TO: where the short notices go (optional; set in the dashboard, as a secret
 #     preferably, never here).
-# Without RESEND_API_KEY no confirmation emails are sent; the confirmation screen still shows
-# the same details.
+# Without RESEND_API_KEY no customer emails are sent; the confirmation screen still shows the
+# order number and status link.
 EMAIL_FROM = "hello@mail.catchupwithalice.com"
 
 # Uncomment once Email Routing is on for the domain (setup step 7); a send_email binding
@@ -102,6 +117,7 @@ EMAIL_FROM = "hello@mail.catchupwithalice.com"
 [observability]
 enabled = true
 
-# Daily clean-up: retention deletes and expired order links (worker/src/glue.rs `scheduled`).
+# Daily: retention deletes and expired order links, then the analytics snapshot from each
+# connected platform (worker/src/glue.rs `scheduled`).
 [triggers]
 crons = ["17 3 * * *"]

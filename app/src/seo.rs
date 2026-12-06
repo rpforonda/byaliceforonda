@@ -1,5 +1,4 @@
 //! Site-wide SEO constants, per-page `<head>` metadata and structured data.
-//! Ported from `src/lib/seo.js` and `src/lib/Seo.svelte`.
 
 use serde_json::{Value, json};
 
@@ -59,7 +58,7 @@ impl PageMeta {
         format!("{SITE_URL}{}", self.path)
     }
 
-    /// The tags `Seo.svelte` put in `<svelte:head>`, as an HTML string for the prerenderer.
+    /// The page's `<head>` tags, as an HTML string for the prerenderer.
     pub fn head_html(&self) -> String {
         let t = esc(self.title);
         let d = esc(self.description);

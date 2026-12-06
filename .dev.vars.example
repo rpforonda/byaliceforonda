@@ -19,3 +19,5 @@ PII_HMAC_KEY=IBtuSwJh/Dh5VsnnAqzQ0wj42bIl/tWeY4giQ+tfw8Y=
 
 # Order notification emails stay off in local dev.
 NOTIFY_EMAIL=off
+
+# Invoices wait (and are never emailed) until SELLER_NAME, SELLER_ADDRESS and SELLER_IBAN are set.

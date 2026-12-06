@@ -1,5 +1,5 @@
 /* Crosby's Cosmic Dash: /freebies/cosmic-dash (app/src/pages/cosmic_dash.rs) and the game
-   component (app/src/components/cosmic_dash_game.rs). Moved from the Svelte <style> blocks. */
+   component (app/src/components/cosmic_dash_game.rs). */
 
 /* Up to 1024px wide, but no taller than the window below the fixed header (the canvas is
    720:280, plus the strip under it), and never narrower than the old 768px column. */

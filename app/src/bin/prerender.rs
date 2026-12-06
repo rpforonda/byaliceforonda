@@ -1,5 +1,7 @@
 //! Renders every page of the site to static HTML in `dist/` (run by scripts/build.sh).
-//! The browser then hydrates the same markup with the hashed `pkg/app.*.js` + `pkg/app_bg.*.wasm`.
+//! The browser then hydrates the same markup with one of two hashed bundles: `pkg/app.*` for most
+//! pages, `pkg/app-full.*` for the pages in `app::FULL_BUNDLE_PATHS` (admin, order status,
+//! Cosmic Dash).
 
 use app::{
     App, routes,

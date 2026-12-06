@@ -1,5 +1,4 @@
 //! Where to buy the book: Amazon (paperback). The Shopify store is closed.
-//! Ported from `src/lib/BuyButtons.svelte`.
 
 use crate::seo::AMAZON_URL;
 use leptos::prelude::*;

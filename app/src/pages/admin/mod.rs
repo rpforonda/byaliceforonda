@@ -1,5 +1,7 @@
-//! `/admin`: the studio's order list and order details, the collaboration inquiries
-//! (`admin_inquiries.rs`), creator analytics (`admin_analytics.rs`), and encryption key rotation.
+//! `/admin`, in three tabs: orders (the list and each order's details, plus the calendar of
+//! blocked days, the price list, the filaments in stock and the Hoksi Haus gallery), the
+//! collaboration inquiries (`admin_inquiries.rs`) and creator analytics (`admin_analytics.rs`).
+//! Encryption key rotation sits under every tab.
 //!
 //! Cloudflare Access protects `/admin` and `/api/admin/*` at the edge; this page only calls the
 //! admin API (the Access cookie goes along same-origin). Any 401/403 shows the sign-in note and
@@ -227,7 +229,7 @@ pub fn Page() -> impl IntoView {
     }
 }
 
-/// Orders | inquiries.
+/// Orders | inquiries | analytics.
 #[component]
 fn TabSwitch(ctx: Ctx) -> impl IntoView {
     let tab = move |t: Tab, label: &'static str| {

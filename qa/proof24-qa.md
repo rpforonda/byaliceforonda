@@ -1,12 +1,12 @@
 # Proof replacement and print pricing QA
 
 Source base: 379ab452b4f24d1114df1e751412a6bebcc752b6 (PR #24).
-Run the worker tests from a clean checkout with the approved test changes
-applied: `cargo test --locked -p worker-api --test api`.
+These tests are merged into `claude/leptos-cloudflare`. From a checkout of
+that branch, run `cargo test --locked -p worker-api --test api`.
 Run the unchanged standalone parser with
 `rustc --edition 2024 --test qa/print_gcode.rs -o /tmp/hoksi-proof24-gcode && /tmp/hoksi-proof24-gcode`.
 
-The staged tests supply the synthetic seller used by the earlier invoice
+The tests supply the synthetic seller used by the earlier invoice
 test. They cover unapproved same-kind replacement, preserved approvals and
 comment text, detached old proof references, retirement of Facebook test
 fixtures without dropping Instagram/TikTok coverage, and one invoice

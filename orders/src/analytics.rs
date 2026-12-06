@@ -8,10 +8,18 @@
 //! - `GET  /api/stats` → [`PublicStats`] (public, cached; the few figures shown to brands)
 //! - `GET  /api/admin/analytics` → [`AdminAnalytics`]
 //! - `POST /api/admin/analytics/sync` → [`AdminAnalytics`] (collects today's snapshot now)
-//! - `POST /api/admin/analytics/instagram/connect` → [`ConnectUrl`] (where to send the browser)
-//! - `GET  /api/admin/analytics/instagram/callback?code=&state=` → redirect to /admin
+//! - `POST /api/admin/analytics/{platform}/connect` → [`ConnectUrl`] (where to send the browser)
+//! - `GET  /api/admin/analytics/{platform}/callback?code=&state=` → redirect to the admin
+//!   page's analytics tab
+//! - `POST /api/admin/analytics/{platform}/import?name=` with an insights export (CSV) as the
+//!   body → [`ImportResult`]
+//! - `POST /api/admin/analytics/{platform}/manual` [`ManualFigures`] → [`ImportResult`]
+//!   (figures typed in, with the period they cover)
 //! - `DELETE /api/admin/analytics/{platform}` → [`AdminAnalytics`] (forgets the connection and
 //!   its token; collected numbers stay)
+//!
+//! `{platform}` is `instagram` or `tiktok` ([`Platform::key`]). The daily cron also collects a
+//! snapshot from each connected platform.
 
 use serde::{Deserialize, Serialize};
 

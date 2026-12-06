@@ -1,6 +1,6 @@
-//! About Alice: her hello letter over a pinned photo. Ported from `src/routes/about/+page.svelte`;
-//! its styles are in `styles/pages/about.css`. The letter's typefaces (Lora, Ms Madi) are
-//! self-hosted with the rest of the site's fonts (scripts/build.sh).
+//! About Alice: her photo, then her hello letter in its place. Its styles are in
+//! `styles/pages/about.css`. The letter's typefaces (Lora, Ms Madi) are self-hosted with the rest
+//! of the site's fonts (`styles/fonts.css`).
 use crate::seo::{PageMeta, SITE_URL, author, use_title};
 use leptos::prelude::*;
 use serde_json::json;

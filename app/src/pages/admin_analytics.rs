@@ -1,5 +1,6 @@
 //! The admin page's analytics tab: each platform's own figures from the analytics database
-//! (`GET /api/admin/analytics`), with connect, "update now" and disconnect. Platforms are never
+//! (`GET /api/admin/analytics`), with connect, "update now", disconnect, importing an insights
+//! export (CSV) and typing figures in with the period they cover. Platforms are never
 //! added together here; each card shows one platform's numbers in its own terms.
 //! Shares the admin page's [`Ctx`], so any 401/403 shows the same Access message.
 
