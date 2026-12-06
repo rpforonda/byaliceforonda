@@ -137,7 +137,7 @@ const CHARACTERS: [Character; 3] = [
             },
         ],
         accent: "#b8cee8",
-        image: ("/assets/crosbygreen.png", 481, 519),
+        image: ("/assets/crosbygreen.webp", 481, 519),
     },
     Character {
         name: "Carla the Capybara",
@@ -162,7 +162,7 @@ const CHARACTERS: [Character; 3] = [
             },
         ],
         accent: "#ef6f3c",
-        image: ("/assets/carlapink.png", 488, 512),
+        image: ("/assets/carlapink.webp", 488, 512),
     },
     Character {
         name: "Tank the Turtle",
@@ -187,7 +187,7 @@ const CHARACTERS: [Character; 3] = [
             },
         ],
         accent: "#afab23",
-        image: ("/assets/tankyellow.png", 485, 515),
+        image: ("/assets/tankyellow.webp", 485, 515),
     },
 ];
 
@@ -232,7 +232,7 @@ pub fn Characters() -> impl IntoView {
             <div class="page-shell relative z-10 py-16 sm:py-20">
                 <h2 class="-mt-4 mb-10 flex justify-center sm:-mt-6">
                     <img
-                        src="/assets/mtc.png"
+                        src="/assets/mtc.webp"
                         width="1252"
                         height="199"
                         alt="Meet the characters"

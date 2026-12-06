@@ -21,9 +21,43 @@ pub mod layout;
 pub mod mesh;
 pub mod pages;
 pub mod prices;
+pub mod rules;
 pub mod seo;
 
 use pages::*;
+
+/// The three routes with the most code. The `full` browser bundle and the prerender carry
+/// them; the smaller bundle every other page loads swaps in [`FullLoad`], so navigating to one
+/// of them loads the page, with its own bundle, from the server.
+#[cfg(not(all(feature = "hydrate", not(feature = "full"))))]
+mod heavy {
+    pub use crate::pages::admin::Page as Admin;
+    pub use crate::pages::cosmic_dash::Page as CosmicDash;
+    pub use crate::pages::order_status::Page as OrderStatus;
+}
+#[cfg(all(feature = "hydrate", not(feature = "full")))]
+mod heavy {
+    pub use super::FullLoad as Admin;
+    pub use super::FullLoad as CosmicDash;
+    pub use super::FullLoad as OrderStatus;
+}
+
+/// Paths of the routes in [`heavy`]. Their prerendered pages load the `full` bundle.
+pub const FULL_BUNDLE_PATHS: [&str; 3] = [
+    "/admin",
+    "/freebies/cosmic-dash",
+    "/hoksi-haus/order-status",
+];
+
+/// Stands in for a route this bundle doesn't carry: the router has already moved to the new
+/// address, so reloading fetches that page and the bundle it needs.
+#[component]
+pub fn FullLoad() -> impl IntoView {
+    #[cfg(feature = "hydrate")]
+    Effect::new(|| {
+        let _ = window().location().reload();
+    });
+}
 
 /// Every prerendered page: its path and its `<head>` metadata. The prerender binary writes one
 /// HTML file per entry, and the sitemap lists the indexable ones.
@@ -54,12 +88,12 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/collaborate") view=collaborate::Page />
                     <Route path=path!("/book") view=book::Page />
                     <Route path=path!("/freebies") view=freebies::Page />
-                    <Route path=path!("/freebies/cosmic-dash") view=cosmic_dash::Page />
+                    <Route path=path!("/freebies/cosmic-dash") view=heavy::CosmicDash />
                     <Route path=path!("/hoksi-haus") view=hoksi_haus::Page />
-                    <Route path=path!("/hoksi-haus/order-status") view=order_status::Page />
+                    <Route path=path!("/hoksi-haus/order-status") view=heavy::OrderStatus />
                     <Route path=path!("/privacy") view=privacy::Page />
                     <Route path=path!("/shop") view=shop::Page />
-                    <Route path=path!("/admin") view=admin::Page />
+                    <Route path=path!("/admin") view=heavy::Admin />
                 </Routes>
             </layout::Shell>
         </Router>

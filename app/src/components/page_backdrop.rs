@@ -9,7 +9,7 @@ use leptos::prelude::*;
 
 #[component]
 pub fn PageBackdrop(
-    /// Image URL, e.g. "/assets/lionking.jpeg".
+    /// Image URL, e.g. "/assets/lionking.webp".
     src: &'static str,
     alt: &'static str,
     #[prop(optional)] natural: bool,

@@ -42,7 +42,7 @@ struct Photo {
 impl Photo {
     fn to_gallery_photo(&self) -> GalleryPhoto {
         GalleryPhoto {
-            src: format!("/assets/hoksi/gallery/{}", self.file),
+            src: format!("{SITE_GALLERY}{}", self.file),
             title: self.title.to_string(),
             alt: self.alt.to_string(),
             width: self.width,
@@ -55,6 +55,22 @@ impl Photo {
 pub fn default_gallery() -> Vec<GalleryPhoto> {
     GALLERY.iter().map(Photo::to_gallery_photo).collect()
 }
+
+/// Where to load a gallery photo from. A gallery saved before the built-in photos shipped as
+/// WebP names their `.jpg` files; each has a much smaller `.webp` beside it, so load that.
+pub fn photo_src(p: &GalleryPhoto) -> String {
+    match p
+        .src
+        .strip_prefix(SITE_GALLERY)
+        .and_then(|name| name.strip_suffix(".jpg"))
+    {
+        Some(stem) => format!("{SITE_GALLERY}{stem}.webp"),
+        None => p.src.clone(),
+    }
+}
+
+/// Where the built-in work photos are served from.
+const SITE_GALLERY: &str = "/assets/hoksi/gallery/";
 
 /// Width / height.
 pub fn photo_ratio(p: &GalleryPhoto) -> f64 {
@@ -116,49 +132,49 @@ pub fn use_gallery() -> RwSignal<Vec<GalleryPhoto>> {
 /// the page. Keep the photos family-friendly.
 const GALLERY: &[Photo] = &[
     Photo {
-        file: "under-the-sea-photo.jpg",
+        file: "under-the-sea-photo.webp",
         title: "Under the sea",
         alt: "A long kraft-paper banner with a mint-and-white striped border. It reads “Oneder the Sea” in white script and “Happy Birthday Dominic!” in blue, with a dolphin, a seal and a striped fish in party hats, plus shells, starfish and bubbles.",
         width: 1600,
         height: 1200,
     },
     Photo {
-        file: "birthday-bunting-photo.jpg",
+        file: "birthday-bunting-photo.webp",
         title: "Birthday bunting",
         alt: "A kraft-paper banner with a white grid pattern and a pale yellow center, strung with colorful bunting and stars. It reads “Happy Birthday” in multicolored letters and “Adrian + Tobi” in script, with a puppy holding a balloon.",
         width: 1200,
         height: 1600,
     },
     Photo {
-        file: "senior-sunrise-photo.jpg",
+        file: "senior-sunrise-photo.webp",
         title: "Senior sunrise",
         alt: "A kraft-paper banner with a big orange half sun and its rays. It reads “senior sunrise” in white script and “SHS Class of 2027” on the sun, with colorful squiggles and stars.",
         width: 1200,
         height: 1600,
     },
     Photo {
-        file: "halloween-birthday-1.jpg",
+        file: "halloween-birthday-1.webp",
         title: "Halloween birthday",
         alt: "A tall kraft-paper banner with an orange looped border, confetti and stars. It reads “Happy Birthday Archer”, with a bat, a ghost with mouse ears and a jack-o’-lantern shaped like a mouse head.",
         width: 1200,
         height: 1600,
     },
     Photo {
-        file: "ninja-academy-3.jpg",
+        file: "ninja-academy-3.webp",
         title: "Ninja training academy",
         alt: "A kraft-paper banner with a row of red, yellow, blue and green toy bricks along the top and three ninja figures in red, blue and green. It reads “Ninjago Ninja Training Academy”.",
         width: 1200,
         height: 1600,
     },
     Photo {
-        file: "painted-football-1.jpg",
+        file: "painted-football-1.webp",
         title: "Painted football (1 of 2)",
         alt: "A hand-painted American football in brown and gold, held up in one hand. It reads “Zane” in black on a gold panel and “class of 2027” in script.",
         width: 1200,
         height: 1600,
     },
     Photo {
-        file: "painted-football-2.jpg",
+        file: "painted-football-2.webp",
         title: "Painted football (2 of 2)",
         alt: "The painted football, held up in one hand and turned to show a black panther’s head on gold and the letters “SHS”.",
         width: 1200,

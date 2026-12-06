@@ -733,7 +733,7 @@ fn RemoveProof(
 
 #[component]
 fn Upload(d: DetailCtx) -> impl IntoView {
-    // The shrunk JPEG or the packed 3D model, with its content type, ready to send.
+    // The shrunk photo (WebP or JPEG) or the packed 3D model, with its content type, ready to send.
     let ready: RwSignal<Option<(Vec<u8>, &'static str)>> = RwSignal::new(None);
     let status = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
@@ -814,13 +814,14 @@ fn Upload(d: DetailCtx) -> impl IntoView {
             }
             status.set("Shrinking the image…".into());
             leptos::task::spawn_local(async move {
-                match shrink::to_jpeg(file).await {
+                match shrink::shrink(file).await {
                     Ok(out) => {
                         let mut msg = format!(
-                            "Ready to upload: {} × {} px, {} (JPEG quality {}%).",
+                            "Ready to upload: {} × {} px, {} ({} quality {}%).",
                             out.width,
                             out.height,
                             fmt_bytes(out.bytes.len()),
+                            out.format(),
                             (out.quality * 100.0).round()
                         );
                         if out.bytes.len() > orders::MAX_PROOF_BYTES {
@@ -830,7 +831,7 @@ fn Upload(d: DetailCtx) -> impl IntoView {
                             ));
                         }
                         let _ = status.try_set(msg);
-                        let _ = ready.try_set(Some((out.bytes, "image/jpeg")));
+                        let _ = ready.try_set(Some((out.bytes, out.content_type)));
                     }
                     Err(e) => {
                         let _ = status.try_set(e);
@@ -1417,7 +1418,7 @@ fn AdminGallery(ctx: Ctx) -> impl IntoView {
             <summary class="cursor-pointer text-lg font-black lowercase">"gallery photos"</summary>
             <form class="mt-2" on:submit=save>
                 <p class="text-xs">
-                    "The \"recent work\" photos on the Hoksi Haus page, in this order, and the first three on the home page. Uploads are resized and saved as JPEG in this browser, which also drops the photo's location data. Nothing changes on the site until you save; photos you remove are deleted then."
+                    "The \"recent work\" photos on the Hoksi Haus page, in this order, and the first three on the home page. Uploads are resized and saved as WebP (JPEG on browsers that can't make WebP) in this browser, which also drops the photo's location data. Nothing changes on the site until you save; photos you remove are deleted then."
                 </p>
                 <ol class="mt-3 grid gap-3">
                     <For each=move || rows.get() key=|r| r.key let:row>
@@ -2059,8 +2060,9 @@ fn Invoice(d: DetailCtx) -> impl IntoView {
 
 // ---------- browser only ----------
 
-/// Shrinks a photo in the browser: longest side ≤ [`orders::PROOF_MAX_DIMENSION`], JPEG, quality
-/// stepped down from 0.85 until it fits [`orders::MAX_PROOF_BYTES`].
+/// Shrinks a photo in the browser: longest side ≤ [`orders::PROOF_MAX_DIMENSION`], WebP where
+/// the browser can encode it (JPEG otherwise), quality stepped down from 0.85 until it fits
+/// [`orders::MAX_PROOF_BYTES`].
 #[cfg(feature = "hydrate")]
 mod shrink {
     use leptos::prelude::*;
@@ -2073,11 +2075,26 @@ mod shrink {
         pub width: u32,
         pub height: u32,
         pub quality: f64,
+        /// `image/webp`, or `image/jpeg` when the browser can't encode WebP.
+        pub content_type: &'static str,
     }
 
+    impl Shrunk {
+        /// The format's short name, for messages.
+        pub fn format(&self) -> &'static str {
+            if self.content_type == WEBP {
+                "WebP"
+            } else {
+                "JPEG"
+            }
+        }
+    }
+
+    const WEBP: &str = "image/webp";
+    const JPEG: &str = "image/jpeg";
     const QUALITIES: [f64; 7] = [0.85, 0.78, 0.7, 0.62, 0.55, 0.47, 0.4];
 
-    pub async fn to_jpeg(file: File) -> Result<Shrunk, String> {
+    pub async fn shrink(file: File) -> Result<Shrunk, String> {
         const UNREADABLE: &str = "This browser couldn't read that image. Try a JPEG or PNG.";
         let promise = window()
             .create_image_bitmap_with_blob(&file)
@@ -2106,9 +2123,6 @@ mod shrink {
             .flatten()
             .and_then(|c| c.dyn_into().ok())
             .ok_or_else(|| FAILED.to_string())?;
-        // JPEG has no transparency: put PNG cut-outs on white, not black.
-        ctx.set_fill_style_str("#ffffff");
-        ctx.fill_rect(0.0, 0.0, width as f64, height as f64);
         ctx.draw_image_with_image_bitmap_and_dw_and_dh(
             &bitmap,
             0.0,
@@ -2119,11 +2133,30 @@ mod shrink {
         .map_err(|_| FAILED.to_string())?;
         bitmap.close();
 
+        // A browser that can't encode WebP hands back a PNG instead, so check what came out.
+        let first = to_blob(&canvas, WEBP, QUALITIES[0])
+            .await
+            .ok_or_else(|| FAILED.to_string())?;
+        let content_type = if first.type_() == WEBP {
+            WEBP
+        } else {
+            // JPEG has no transparency: put PNG cut-outs on white, not black.
+            ctx.set_global_composite_operation("destination-over")
+                .map_err(|_| FAILED.to_string())?;
+            ctx.set_fill_style_str("#ffffff");
+            ctx.fill_rect(0.0, 0.0, width as f64, height as f64);
+            JPEG
+        };
+
         let mut last = None;
-        for quality in QUALITIES {
-            let blob = to_blob(&canvas, quality)
-                .await
-                .ok_or_else(|| FAILED.to_string())?;
+        for (i, quality) in QUALITIES.into_iter().enumerate() {
+            let blob = if i == 0 && content_type == WEBP {
+                first.clone()
+            } else {
+                to_blob(&canvas, content_type, quality)
+                    .await
+                    .ok_or_else(|| FAILED.to_string())?
+            };
             let bytes = blob_bytes(&blob).await.ok_or_else(|| FAILED.to_string())?;
             let fits = bytes.len() <= orders::MAX_PROOF_BYTES;
             last = Some(Shrunk {
@@ -2131,6 +2164,7 @@ mod shrink {
                 width,
                 height,
                 quality,
+                content_type,
             });
             if fits {
                 break;
@@ -2142,7 +2176,7 @@ mod shrink {
         last.ok_or_else(|| FAILED.to_string())
     }
 
-    async fn to_blob(canvas: &HtmlCanvasElement, quality: f64) -> Option<Blob> {
+    async fn to_blob(canvas: &HtmlCanvasElement, content_type: &str, quality: f64) -> Option<Blob> {
         let canvas = canvas.clone();
         let promise = js_sys::Promise::new(&mut |resolve, reject| {
             let done = Closure::once_into_js(move |blob: JsValue| {
@@ -2151,7 +2185,7 @@ mod shrink {
             if canvas
                 .to_blob_with_type_and_encoder_options(
                     done.unchecked_ref(),
-                    "image/jpeg",
+                    content_type,
                     &JsValue::from_f64(quality),
                 )
                 .is_err()
@@ -2476,7 +2510,7 @@ pub(crate) mod net {
             for (i, file) in files.into_iter().enumerate() {
                 message.try_set(format!("Uploading photo {} of {total}…", i + 1));
                 let name = file.name();
-                let shrunk = match super::shrink::to_jpeg(file).await {
+                let shrunk = match super::shrink::shrink(file).await {
                     Ok(s) => s,
                     Err(e) => {
                         message.try_set(format!("{name}: {e}"));
@@ -2485,7 +2519,7 @@ pub(crate) mod net {
                 };
                 let request =
                     Request::post("/api/admin/gallery/images").json(&orders::api::GalleryUpload {
-                        content_type: "image/jpeg".into(),
+                        content_type: shrunk.content_type.into(),
                         data: base64::engine::general_purpose::STANDARD.encode(&shrunk.bytes),
                     });
                 match run::<orders::api::GalleryImageCreated>(request).await {
