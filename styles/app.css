@@ -13,9 +13,10 @@
 @import "./pages/privacy.css";
 
 @layer base {
-  /* Header wordmark: Momo Signature, self-hosted (scripts/build.sh), never fetched from Google */
+  /* Header wordmark: Ms Madi, the script on the about page's letter. Self-hosted (styles/fonts.css),
+     never fetched from Google */
   .header-wordmark {
-    font-family: "Momo Signature", "Brush Script MT", cursive;
+    font-family: "Ms Madi", "Brush Script MT", cursive;
     font-weight: 400;
     line-height: 1.2;
   }
