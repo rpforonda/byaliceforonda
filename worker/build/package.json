@@ -1,0 +1,15 @@
+{
+  "description": "Cloudflare Worker: serves the built site and the /api order endpoints (D1 storage, Turnstile)",
+  "files": [
+    "index_bg.wasm",
+    "index.js",
+    "index.d.ts"
+  ],
+  "main": "index.js",
+  "name": "worker-api",
+  "sideEffects": [
+    "./index.js"
+  ],
+  "type": "module",
+  "version": "0.1.0"
+}
