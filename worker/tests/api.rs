@@ -3174,13 +3174,14 @@ async fn customer_cancel_releases_booking_wipes_model_and_notifies_once() {
         )
         .await;
     assert_eq!(r.status, 410);
-    let st = env.store.state.borrow();
-    assert!(
-        st.proofs
-            .iter()
-            .any(|(m, data)| m.id == id && data.is_empty())
-    );
-    drop(st);
+    {
+        let st = env.store.state.borrow();
+        assert!(
+            st.proofs
+                .iter()
+                .any(|(m, data)| m.id == id && data.is_empty())
+        );
+    }
     assert_eq!(
         env.call(cancel_order_request(&o.status_token, PASS))
             .await
@@ -3386,5 +3387,340 @@ async fn stale_cancellation_guard_reports_no_transition_after_an_open_status_cha
     assert!(
         !changed,
         "a stale write must not report cancellation success"
+    );
+}
+
+fn assert_period_stats(stats: &[orders::analytics::Stat], expected: &[(&str, &str, f64)]) {
+    for &(key, label, value) in expected {
+        let item = stats
+            .iter()
+            .find(|s| s.key == key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!((item.label.as_str(), item.value), (label, value), "{key}");
+    }
+    assert!(stats.iter().all(|s| s.key != "period_days"));
+}
+
+#[tokio::test]
+async fn legacy_analytics_rows_default_to_28_independently_of_newer_days() {
+    let env = TestEnv::new();
+    {
+        let mut store = env.store.state.borrow_mut();
+        for (key, value) in [
+            ("followers", 300.0),
+            ("reach_28d", 80.0),
+            ("interactions_28d", 10.0),
+        ] {
+            store
+                .analytics
+                .daily
+                .insert(("instagram", "2026-12-01".into(), key.into()), value);
+        }
+    }
+    // A more recent day has a different period but no matching reach/interactions pair.
+    let r = env
+        .manual(
+            "instagram",
+            r#"{"day":"2026-12-02","views_28d":160,"period_days":60}"#,
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let a = env.analytics().await;
+    assert_period_stats(
+        &a.platforms[0].latest,
+        &[
+            ("reach_28d", "Reach, 28 days", 80.0),
+            ("views_28d", "Views, 60 days", 160.0),
+            ("engagement_rate", "Engagement rate, 28 days", 0.125),
+        ],
+    );
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let p: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_period_stats(
+        &p.platforms[0].stats,
+        &[
+            ("reach_28d", "Reach, 28 days", 80.0),
+            ("engagement_rate", "Engagement rate, 28 days", 0.125),
+        ],
+    );
+    assert_eq!(
+        p.platforms[0]
+            .stats
+            .iter()
+            .find(|s| s.key == "engagement_rate")
+            .unwrap()
+            .note,
+        "interactions ÷ accounts reached, last 28 days"
+    );
+}
+
+#[tokio::test]
+async fn accepted_periods_replace_the_same_day_but_invalid_periods_write_nothing() {
+    let env = TestEnv::new();
+    for days in [7, 14, 28, 30, 60, 90] {
+        let body = json!({"day":"2026-12-02","followers":300,"reach_28d":days*8,
+            "interactions_28d":days,"accounts_engaged_28d":days*2,"period_days":days});
+        let r = env.manual("instagram", &body.to_string()).await;
+        assert_eq!(
+            r.status,
+            200,
+            "period {days}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        let result: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+        assert!(result.stored.contains(&format!("Reach, {days} days")));
+        assert!(
+            result
+                .stored
+                .contains(&format!("Accounts engaged, {days} days"))
+        );
+        assert!(!result.stored.iter().any(|s| s == "Days covered"));
+        assert_period_stats(
+            &result.analytics.platforms[0].latest,
+            &[
+                (
+                    "reach_28d",
+                    &format!("Reach, {days} days"),
+                    f64::from(days * 8),
+                ),
+                (
+                    "engagement_rate",
+                    &format!("Engagement rate, {days} days"),
+                    0.125,
+                ),
+            ],
+        );
+    }
+    let snapshot = env.store.state.borrow().analytics.daily.clone();
+    for days in [0, 29, 91] {
+        let body = json!({"day":"2026-12-02","followers":1,"reach_28d":1,"period_days":days});
+        assert_eq!(env.manual("instagram", &body.to_string()).await.status, 400);
+        assert_eq!(env.store.state.borrow().analytics.daily, snapshot);
+    }
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let p: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_period_stats(
+        &p.platforms[0].stats,
+        &[
+            ("reach_28d", "Reach, 90 days", 720.0),
+            ("engagement_rate", "Engagement rate, 90 days", 0.125),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn csv_overwrites_an_explicit_tiktok_period_on_its_own_day() {
+    let env = TestEnv::new();
+    let r = env.manual("tiktok", r#"{"day":"2026-12-01","followers":50,"views_28d":64,"interactions_28d":8,"period_days":30}"#).await;
+    assert_eq!(r.status, 200);
+    let r = env
+        .manual(
+            "tiktok",
+            r#"{"day":"2026-12-02","views_28d":96,"period_days":7}"#,
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let mut csv = String::from("Date,Video views,Likes,Comments,Shares\n");
+    for day in last_28_days() {
+        csv.push_str(&format!("{day},64,5,2,1\n"));
+    }
+    let r = env.import("tiktok", "Overview.csv", csv.into_bytes()).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    {
+        let state = env.store.state.borrow();
+        let period = |day: &str| {
+            state
+                .analytics
+                .daily
+                .get(&("tiktok", day.into(), "period_days".into()))
+                .copied()
+        };
+        assert_eq!(period("2026-12-01"), Some(28.0));
+        assert_eq!(period("2026-12-02"), Some(7.0));
+    }
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let p: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_period_stats(
+        &p.platforms[0].stats,
+        &[
+            ("views_28d", "Views, 7 days", 96.0),
+            ("engagement_rate", "Engagement rate, 28 days", 0.125),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn instagram_collector_stores_its_own_period_on_the_snapshot_day() {
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    fake_instagram(&env.http);
+    let r = env
+        .manual(
+            "instagram",
+            r#"{"day":"2026-12-02","reach_28d":64,"interactions_28d":8,"period_days":30}"#,
+        )
+        .await;
+    assert_eq!(r.status, 200);
+    let state = env.connect().await;
+    let r = env.callback(&format!("code=abc&state={state}")).await;
+    assert_eq!(
+        r.get_header("location"),
+        Some("/admin/?view=analytics&connected=instagram")
+    );
+    assert_eq!(
+        env.store
+            .state
+            .borrow()
+            .analytics
+            .daily
+            .get(&("instagram", "2026-12-02".into(), "period_days".into()))
+            .copied(),
+        Some(28.0),
+    );
+    let a = env.analytics().await;
+    assert_period_stats(
+        &a.platforms[0].latest,
+        &[
+            ("reach_28d", "Reach, 28 days", 5000.0),
+            ("engagement_rate", "Engagement rate, 28 days", 0.08),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn changing_manual_period_removes_only_stale_figures() {
+    let env = TestEnv::new();
+    let first = r#"{"day":"2026-12-02","followers":50,"reach_28d":800,"interactions_28d":100,"views_28d":900,"accounts_engaged_28d":60,"period_days":30}"#;
+    assert_eq!(env.manual("instagram", first).await.status, 200);
+    let second = r#"{"day":"2026-12-02","reach_28d":200,"period_days":7}"#;
+    let r = env.manual("instagram", second).await;
+    assert_eq!(r.status, 200);
+    let result: orders::analytics::ImportResult = serde_json::from_slice(&r.body).unwrap();
+    let latest = &result.analytics.platforms[0].latest;
+    assert_period_stats(
+        latest,
+        &[
+            ("reach_28d", "Reach, 7 days", 200.0),
+            ("followers", "Followers", 50.0),
+        ],
+    );
+    let removed = ["interactions_28d", "views_28d", "accounts_engaged_28d"];
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let p: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    let public = &p.platforms[0].stats;
+    assert_period_stats(public, &[("reach_28d", "Reach, 7 days", 200.0)]);
+    for stats in [latest, public] {
+        assert!(
+            !stats
+                .iter()
+                .any(|s| removed.contains(&s.key.as_str()) || s.key == "engagement_rate"),
+            "{stats:?}"
+        );
+    }
+    for figure in ["Interactions", "Views", "Accounts engaged"] {
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|note| note.contains("Removed the stored") && note.contains(figure)),
+            "{:?}",
+            result.notes
+        );
+    }
+    let state = env.store.state.borrow();
+    for key in removed {
+        assert!(
+            !state
+                .analytics
+                .daily
+                .contains_key(&("instagram", "2026-12-02".into(), key.into())),
+            "{key}"
+        );
+    }
+}
+
+async fn import_instagram_interactions_for_28_days(
+    env: &TestEnv,
+) -> orders::analytics::ImportResult {
+    let mut csv = String::from("sep=,\n\"Content interactions\"\n\"Date\",\"Primary\"\n");
+    for day in last_28_days() {
+        csv.push_str(&format!("\"{day}T00:00:00\",\"10\"\n"));
+    }
+    let r = env
+        .import("instagram", "Content%20interactions.csv", utf16_file(&csv))
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    serde_json::from_slice(&r.body).unwrap()
+}
+
+#[tokio::test]
+async fn instagram_interactions_csv_does_not_relabel_30_day_reach() {
+    let env = TestEnv::new();
+    let typed = r#"{"day":"2026-12-01","followers":50,"reach_28d":800,"period_days":30}"#;
+    assert_eq!(env.manual("instagram", typed).await.status, 200);
+    let result = import_instagram_interactions_for_28_days(&env).await;
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let p: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_period_stats(
+        &result.analytics.platforms[0].latest,
+        &[("interactions_28d", "Interactions, 28 days", 280.0)],
+    );
+    for stats in [&result.analytics.platforms[0].latest, &p.platforms[0].stats] {
+        assert!(
+            !stats
+                .iter()
+                .any(|s| matches!(s.key.as_str(), "reach_28d" | "engagement_rate")),
+            "{stats:?}"
+        );
+    }
+    assert!(
+        result
+            .notes
+            .iter()
+            .any(|note| note.contains("Removed the stored Reach")),
+        "{:?}",
+        result.notes
+    );
+    assert!(!env.store.state.borrow().analytics.daily.contains_key(&(
+        "instagram",
+        "2026-12-01".into(),
+        "reach_28d".into()
+    )));
+}
+
+#[tokio::test]
+async fn instagram_interactions_csv_combines_with_28_day_reach() {
+    let env = TestEnv::new();
+    let typed = r#"{"day":"2026-12-01","followers":50,"reach_28d":800,"period_days":28}"#;
+    assert_eq!(env.manual("instagram", typed).await.status, 200);
+    let result = import_instagram_interactions_for_28_days(&env).await;
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let p: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_period_stats(
+        &result.analytics.platforms[0].latest,
+        &[("interactions_28d", "Interactions, 28 days", 280.0)],
+    );
+    for stats in [&result.analytics.platforms[0].latest, &p.platforms[0].stats] {
+        assert_period_stats(
+            stats,
+            &[
+                ("reach_28d", "Reach, 28 days", 800.0),
+                ("engagement_rate", "Engagement rate, 28 days", 0.35),
+            ],
+        );
+    }
+    assert!(
+        !result
+            .notes
+            .iter()
+            .any(|note| note.contains("Removed the stored")),
+        "{:?}",
+        result.notes
     );
 }
