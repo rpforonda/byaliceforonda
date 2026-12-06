@@ -43,7 +43,7 @@ pub fn Page() -> impl IntoView {
                 </p>
                 <div class="mt-6 flex flex-wrap justify-center gap-3">
                     <a href="#how-to-order" class="hoksi-button">"how to order"</a>
-                    <a href="/hoksi-haus/order-status" class="hoksi-button">"order status"</a>
+                    <a href="/hoksi-haus/order-status" rel="external" class="hoksi-button">"order status"</a>
                 </div>
             </div>
         </section>
@@ -285,7 +285,7 @@ pub fn Page() -> impl IntoView {
                     "No account needed. Questions first? Email "
                     <MailLink class="font-semibold underline underline-offset-2" />
                     ". Already ordered? Check your "
-                    <a href="/hoksi-haus/order-status" class="font-semibold underline underline-offset-2">"order status"</a>
+                    <a href="/hoksi-haus/order-status" rel="external" class="font-semibold underline underline-offset-2">"order status"</a>
                     "."
                 </p>
                 <div class="mx-auto mt-6 max-w-2xl">

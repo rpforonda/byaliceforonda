@@ -1209,7 +1209,7 @@ pub fn OrderForm() -> impl IntoView {
                 </p>
                 <p class="mt-4 text-sm">
                     "Lost it? You can also look up your order on the "
-                    <a href="/hoksi-haus/order-status" class="font-semibold underline underline-offset-2">
+                    <a href="/hoksi-haus/order-status" rel="external" class="font-semibold underline underline-offset-2">
                         "order status page"
                     </a>  " with your email address."
                 </p>

@@ -31,6 +31,7 @@ pub fn Page() -> impl IntoView {
 
             <a
                 href="/freebies/cosmic-dash"
+                rel="external"
                 class="game-promo relative mt-8 block w-full max-w-xl overflow-hidden rounded-[1.25rem] border-4 border-white bg-gradient-to-b from-[#120f33] via-[#2b2466] to-[#4f3a8c] px-6 pt-6 text-center shadow-[0_10px_24px_rgba(58, 26, 20,0.22)]"
             >
                 <span aria-hidden="true" class="pointer-events-none absolute inset-0">
