@@ -1,0 +1,13 @@
+/* PageBackdrop (app/src/components/page_backdrop.rs), from src/lib/PageBackdrop.svelte */
+.page-backdrop {
+  position: fixed;
+  inset: 0;
+  /* --header (app.css) is the fixed header's height from md up, 0 on phones */
+  top: var(--header, 0px);
+}
+
+.page-backdrop .page-backdrop-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

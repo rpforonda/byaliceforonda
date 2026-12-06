@@ -1,0 +1,107 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "catchupwithalice.com in Leptos: prerendered to static HTML, hydrated in the browser"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "prerender"
+required-features = ["ssr"]
+
+[lints]
+workspace = true
+
+[dependencies]
+leptos = "0.8"
+leptos_router = "0.8"
+orders = { path = "../orders" }
+cosmic-dash = { path = "../cosmic-dash", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+  "CanvasRenderingContext2d",
+  "Document",
+  "DomRect",
+  "Element",
+  "HtmlCanvasElement",
+  "History",
+  "HtmlElement",
+  "HtmlImageElement",
+  "KeyboardEvent",
+  "MutationObserver",
+  "MutationObserverInit",
+  "NodeList",
+  "PointerEvent",
+  "ResizeObserver",
+  "Storage",
+  "Window",
+  "Navigator",
+  "Clipboard",
+  "CssStyleDeclaration",
+  "Headers",
+  "Request",
+  "RequestInit",
+  "Response",
+  "Blob",
+  "BlobPropertyBag",
+  "Event",
+  "EventTarget",
+  "File",
+  "FileList",
+  "FocusEvent",
+  "FormData",
+  "HtmlInputElement",
+  "HtmlSelectElement",
+  "HtmlTextAreaElement",
+  "ImageBitmap",
+  "IntersectionObserver",
+  "IntersectionObserverEntry",
+  "IntersectionObserverInit",
+  "Location",
+  "MediaQueryList",
+  "Performance",
+  "Touch",
+  "TouchEvent",
+  "TouchList",
+  "Url",
+  "VisibilityState",
+  "CanvasGradient",
+  "FilePropertyBag",
+  "WebGl2RenderingContext",
+  "WebGlBuffer",
+  "WebGlProgram",
+  "WebGlShader",
+  "WebGlUniformLocation",
+  "WebGlVertexArrayObject",
+  "WheelEvent",
+] }
+gloo-net = { version = "0.6", optional = true, default-features = false, features = ["http", "json"] }
+base64 = { version = "0.22", optional = true }
+gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
+console_error_panic_hook = { version = "0.1", optional = true }
+
+[features]
+hydrate = [
+  "leptos/hydrate",
+  "dep:wasm-bindgen",
+  "dep:wasm-bindgen-futures",
+  "dep:js-sys",
+  "dep:web-sys",
+  "dep:gloo-timers",
+  "dep:base64",
+  "dep:gloo-net",
+  "dep:console_error_panic_hook",
+  "dep:cosmic-dash",
+]
+# The browser bundle for the pages that need a lot of code: admin, the order status page (3D
+# model viewer) and Cosmic Dash. Every other page loads the smaller `hydrate` bundle, which
+# sends those three routes to a full page load (lib.rs, `heavy`).
+full = ["hydrate"]
+ssr = ["leptos/ssr", "leptos_router/ssr"]

@@ -1,0 +1,54 @@
+/* Crosby's Cosmic Dash: /freebies/cosmic-dash (app/src/pages/cosmic_dash.rs) and the game
+   component (app/src/components/cosmic_dash_game.rs). Moved from the Svelte <style> blocks. */
+
+/* Up to 1024px wide, but no taller than the window below the fixed header (the canvas is
+   720:280, plus the strip under it), and never narrower than the old 768px column. */
+.game-width {
+  width: min(100%, max(48rem, min(64rem, (100svh - 16rem) * 18 / 7)));
+}
+
+.game-frame:focus-visible {
+  outline: 3px solid #c8260a;
+  outline-offset: 3px;
+}
+
+.game-frame:fullscreen {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  border: 0;
+  border-radius: 0;
+}
+
+.game-frame:fullscreen canvas {
+  margin-inline: auto;
+}
+
+.fs-btn {
+  border: 1px solid rgba(255, 246, 227, 0.4);
+}
+
+.fs-btn:hover {
+  background-color: rgba(255, 246, 227, 0.12);
+}
+
+.special-btn:not(:disabled) {
+  animation: special-ready 1s ease-in-out infinite alternate;
+}
+
+@keyframes special-ready {
+  from {
+    box-shadow: 0 0 0 0 rgba(243, 211, 111, 0.7);
+  }
+  to {
+    box-shadow: 0 0 0 6px rgba(243, 211, 111, 0);
+  }
+}
+
+.share-btn {
+  background-color: #c8260a;
+}
+
+.share-btn:hover {
+  background-color: #a51f08;
+}

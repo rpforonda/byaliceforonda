@@ -1,0 +1,107 @@
+# Cloudflare Worker for catchupwithalice.com (free plan): static site from dist/ plus the
+# Hoksi Haus /api/* endpoints in Rust (worker/), storing orders and inquiries in D1.
+#
+#   bash scripts/build.sh                 # -> dist/ (no npm needed)
+#   (cd deploy && npm ci)                 # wrangler, pinned, for local dev and manual deploys
+#   deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-orders --local   (or --remote)
+#   deploy/node_modules/.bin/wrangler dev # local, with .dev.vars (copy .dev.vars.example)
+#
+# Secrets (never in this file; set with `wrangler secret put NAME`):
+#   TURNSTILE_SECRET_KEY  Turnstile widget secret
+#   PII_ENC_KEY           base64 of 32 random bytes (AES-256-GCM key for personal data)
+#   PII_ENC_KEY_ID        id stored with each ciphertext, default "1" (letters, digits, - _)
+#   PII_HMAC_KEY          base64 of 32 random bytes (email lookup hash, rate-limit IP hash)
+#   RESEND_API_KEY        Resend API key, for customer confirmation emails (optional)
+#   EMAIL_REPLY_TO        address customers' replies go to (optional)
+#   NOTIFY_TO             address for the short new-order/inquiry notices (optional)
+#   ADMIN_EMAILS          the admins' Access login emails, comma-separated. Only these may use
+#                         /api/admin/*; unset, any login the Access application lets in may
+#                         (and the Worker log says so on each admin call)
+#   During a key rotation only (then POST /api/admin/rotate-keys until all counts are 0,
+#   then delete both):
+#   PII_ENC_KEY_PREV      the previous PII_ENC_KEY
+#   PII_ENC_KEY_PREV_ID   the previous PII_ENC_KEY_ID
+# Generate a key with: openssl rand -base64 32
+
+name = "catchupwithalice"
+main = "worker/build/index.js"
+compatibility_date = "2026-11-01"
+# Keep variables set in the dashboard (NOTIFY_TO, NOTIFY_FROM) across deploys. Without this,
+# every deploy replaces the Worker's variables with exactly the [vars] below. Secrets are kept
+# either way. A name in [vars] still overwrites the dashboard value on each deploy.
+keep_vars = true
+# Served only on catchupwithalice.com (www redirects to it with a zone Redirect Rule).
+# Off: the *.workers.dev address and per-version preview URLs, so the site has one address.
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "catchupwithalice.com", custom_domain = true },
+  { pattern = "www.catchupwithalice.com", custom_domain = true },
+]
+
+[build]
+command = "bash scripts/ensure-tools.sh && PATH=\"$HOME/.cargo/bin:$PATH\" bash -c 'bash scripts/build.sh && cd worker && worker-build --release'"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "404-page"
+html_handling = "auto-trailing-slash"
+# Only the API runs the Worker; every other path is served straight from dist/.
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "catchupwithalice-orders"
+# `npx wrangler d1 create catchupwithalice-orders` prints the id.
+database_id = "facbf0fd-b1c0-4132-a867-e396a10053d3"
+migrations_dir = "migrations"
+
+# Social stats, kept apart from orders so either can be reset or moved without the other.
+[[d1_databases]]
+binding = "ANALYTICS_DB"
+database_name = "catchupwithalice-analytics"
+database_id = "a66f85ce-8e23-4b2f-9fcd-590e91e9f1eb"
+migrations_dir = "migrations-analytics"
+
+[vars]
+# Turnstile site key (public). Cloudflare's documented always-pass TEST key for local work:
+#   1x00000000000000000000AA
+TURNSTILE_SITE_KEY = "0x4AAAAAAGctPCJs9JzDOpsF"
+# Cloudflare Access protects /admin and /api/admin/*. The Worker also checks the Access JWT
+# itself and refuses every admin call while either value is a placeholder or empty.
+# Team domain, e.g. "yourteam.cloudflareaccess.com"
+ACCESS_TEAM_DOMAIN = "silent-heart-dc6f.cloudflareaccess.com"
+# The Access application's "Application Audience (AUD) Tag"
+ACCESS_AUD = "f6e5874e17b3d4a0bee608d0d22b7d14f999fea714f77b1f2063d681a44aa2a5"
+# One short email to you per new order, new inquiry or customer feedback: the reference, what
+# happened and a link to /admin. No customer details. "on" sends it through Email Routing,
+# which needs Email Routing on the domain, NOTIFY_TO verified as a destination address there,
+# and NOTIFY_FROM (set in the dashboard) an address on that domain. Anything else sends it
+# through Resend instead, when RESEND_API_KEY and NOTIFY_TO are set.
+NOTIFY_EMAIL = "off"
+
+# Customer confirmation emails (order number and status link; inquiry reference) through
+# Resend, plus the notices above when NOTIFY_EMAIL is "off" and NOTIFY_TO is set. Needs:
+#   - the domain below verified in Resend (its DNS records added in Cloudflare DNS),
+#   - secret RESEND_API_KEY (a Resend API key with "Sending access"),
+#   - secret EMAIL_REPLY_TO: where customers' replies go (kept out of this public file),
+#   - NOTIFY_TO: where the short notices go (optional; set in the dashboard, as a secret
+#     preferably, never here).
+# Without RESEND_API_KEY no confirmation emails are sent; the confirmation screen still shows
+# the same details.
+EMAIL_FROM = "hello@mail.catchupwithalice.com"
+
+# Uncomment once Email Routing is on for the domain (setup step 7); a send_email binding
+# can't be deployed before that. Without it the Worker simply sends no notices.
+# [[send_email]]
+# name = "NOTIFY"
+# Set to the same verified address to lock the binding to it:
+# destination_address = "you@example.com"
+
+[observability]
+enabled = true
+
+# Daily clean-up: retention deletes and expired order links (worker/src/glue.rs `scheduled`).
+[triggers]
+crons = ["17 3 * * *"]
