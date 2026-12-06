@@ -133,7 +133,7 @@ fn freebies_block() -> AnyView {
                 </p>
                 <div class="mt-2 flex flex-wrap justify-center gap-3">
                     <a href="/freebies" class="creator-button">"coloring pages"</a>
-                    <a href="/freebies/cosmic-dash" class="creator-button-outline">"play cosmic dash"</a>
+                    <a href="/freebies/cosmic-dash" rel="external" class="creator-button-outline">"play cosmic dash"</a>
                 </div>
             </div>
         </div>

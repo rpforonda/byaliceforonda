@@ -52,14 +52,47 @@ pub const FULL_BUNDLE_PATHS: [&str; 3] = [
     "/hoksi-haus/order-status",
 ];
 
-/// Stands in for a route this bundle doesn't carry: the router has already moved to the new
-/// address, so reloading fetches that page and the bundle it needs.
+/// Stands in for a route this bundle doesn't carry, for a navigation the router handled
+/// anyway (links to these routes carry `rel="external"`, so the browser loads them itself).
+/// The router renders this before it puts the new address in the history, so this loads the
+/// address the router is moving to, once the current task ends, rather than reloading the page
+/// the visitor is leaving.
 #[component]
 pub fn FullLoad() -> impl IntoView {
     #[cfg(feature = "hydrate")]
-    Effect::new(|| {
-        let _ = window().location().reload();
-    });
+    {
+        let location = leptos_router::hooks::use_location();
+        Effect::new(move || {
+            let mut target = location.pathname.get_untracked();
+            let search = location.search.get_untracked();
+            if !search.is_empty() {
+                target.push('?');
+                target.push_str(&search);
+            }
+            let hash = location.hash.get_untracked();
+            if !hash.is_empty() && !hash.starts_with('#') {
+                target.push('#');
+            }
+            target.push_str(&hash);
+            set_timeout(
+                move || {
+                    let here = window().location();
+                    let current = [here.pathname(), here.search(), here.hash()]
+                        .into_iter()
+                        .map(Result::unwrap_or_default)
+                        .collect::<String>();
+                    // If the router has already recorded the new address, replace that entry
+                    // instead of adding a second one for the same page.
+                    let _ = if current == target {
+                        here.replace(&target)
+                    } else {
+                        here.assign(&target)
+                    };
+                },
+                std::time::Duration::ZERO,
+            );
+        });
+    }
 }
 
 /// Every prerendered page: its path and its `<head>` metadata. The prerender binary writes one
