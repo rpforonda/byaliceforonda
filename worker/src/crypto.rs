@@ -53,11 +53,6 @@ impl fmt::Display for CryptoError {
 
 impl std::error::Error for CryptoError {}
 
-/// Fills `buf` from the system's secure random source (`crypto.getRandomValues` on wasm32).
-pub fn fill_random(buf: &mut [u8]) -> Result<(), CryptoError> {
-    getrandom::getrandom(buf).map_err(|_| CryptoError::Random)
-}
-
 /// N bytes straight from the secure random source, with no placeholder value written first.
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
     let mut b = [core::mem::MaybeUninit::<u8>::uninit(); N];

@@ -167,8 +167,6 @@ pub struct Claims {
     nbf: Option<i64>,
     #[serde(default)]
     pub email: Option<String>,
-    #[serde(default)]
-    pub sub: Option<String>,
 }
 
 /// "myteam.cloudflareaccess.com" from "myteam.cloudflareaccess.com", "https://myteam…/" etc.

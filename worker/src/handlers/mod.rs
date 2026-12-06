@@ -8,7 +8,6 @@ mod proofs;
 mod public;
 
 use admin::*;
-pub use admin::{mesh_looks_whole, sniff_image};
 use gallery::*;
 use inquiries::*;
 pub use maintenance::purge;
