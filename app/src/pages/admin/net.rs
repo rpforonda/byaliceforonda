@@ -270,6 +270,58 @@ pub(super) fn load_prices(
     });
 }
 
+pub(super) fn load_filaments(
+    ctx: Ctx,
+    fill: impl Fn(&orders::filament::FilamentList) + 'static,
+    message: RwSignal<String>,
+) {
+    message.set("Loading…".into());
+    spawn_local(async move {
+        match run::<orders::filament::FilamentList>(Request::get("/api/admin/filaments").build())
+            .await
+        {
+            Ok(list) => {
+                fill(&list);
+                message.try_set(String::new());
+            }
+            Err(f) => {
+                message.try_set(handle(ctx, f).unwrap_or_default());
+            }
+        }
+    });
+}
+
+pub(super) fn save_filaments(
+    ctx: Ctx,
+    list: orders::filament::FilamentList,
+    fill: impl Fn(&orders::filament::FilamentList) + 'static,
+    busy: RwSignal<bool>,
+    message: RwSignal<String>,
+) {
+    if busy.get_untracked() {
+        return;
+    }
+    busy.set(true);
+    message.set("Saving…".into());
+    spawn_local(async move {
+        match run::<orders::filament::FilamentList>(
+            Request::put("/api/admin/filaments").json(&list),
+        )
+        .await
+        {
+            Ok(saved) => {
+                fill(&saved);
+                message.try_set("Filaments saved. The order form shows them now.".into());
+                ctx.notice.set("Filaments saved.".into());
+            }
+            Err(f) => {
+                message.try_set(handle(ctx, f).unwrap_or_default());
+            }
+        }
+        busy.try_set(false);
+    });
+}
+
 /// The saved gallery, or the built-in photos if none has been saved.
 pub(super) fn load_gallery(
     ctx: Ctx,

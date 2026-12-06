@@ -284,6 +284,9 @@ pub struct OrderRequest {
     pub ball_type: Option<BallType>,
     /// Painted ball only: should the studio buy the ball?
     pub buy_ball: bool,
+    /// 3D print only: the filament type, e.g. "PETG", from the studio's
+    /// [`crate::filament::FilamentList`]. Empty while the studio lists no filaments.
+    pub print_material: String,
     /// 3D print only: one entry per colour, at most [`MAX_3D_PRINT_COLORS`].
     pub print_colors: Vec<String>,
     /// 3D print only: ornament or a custom size. The Worker stores it as the order's print size.
@@ -478,6 +481,12 @@ impl OrderRequest {
                     e.push(FieldError::new(
                         "print_colors",
                         "Please keep each colour name short.",
+                    ));
+                }
+                if self.print_material.chars().count() > crate::filament::MAX_FILAMENT_NAME {
+                    e.push(FieldError::new(
+                        "print_material",
+                        "Please choose one of the filaments listed.",
                     ));
                 }
                 if self.print_size.chars().count() > MAX_SHORT {

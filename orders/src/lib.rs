@@ -6,10 +6,12 @@
 //!   form and the Worker run the same [`form::OrderRequest::validate`], so the rules (the 3D-print
 //!   colour limit included) live in one place.
 //! - [`api`]: the JSON the Worker's `/api/*` endpoints take and return.
+//! - [`filament`]: the filament types and colours in stock, which 3D print orders choose from.
 
 pub mod agreement;
 pub mod analytics;
 pub mod api;
+pub mod filament;
 pub mod form;
 
 /// Most colours a 3D print can have (the printer's hardware limit today). Raise this one

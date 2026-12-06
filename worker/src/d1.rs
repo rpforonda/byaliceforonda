@@ -75,7 +75,7 @@ impl D1Store {
 }
 
 const ORDER_COLS: &str = "o.id, o.order_number, o.kind, o.status, o.created_at, o.updated_at, o.needed_by, o.occasion, \
-    o.banner_size, o.ball_type, o.buy_ball, o.print_colors, o.print_size, o.rush, o.delivery, o.payment, \
+    o.banner_size, o.ball_type, o.buy_ball, o.print_material, o.print_colors, o.print_size, o.rush, o.delivery, o.payment, \
     o.name_enc, o.email_enc, o.phone_enc, o.address_enc, o.design_enc, o.admin_notes_enc, o.email_hmac, \
     o.photo_permission, o.invoice_enc, o.invoice_sent_at, o.signature_enc, o.signed_at";
 
@@ -92,6 +92,7 @@ struct RawOrder {
     banner_size: Option<String>,
     ball_type: Option<String>,
     buy_ball: i64,
+    print_material: String,
     print_colors: String,
     print_size: String,
     rush: i64,
@@ -128,6 +129,7 @@ impl RawOrder {
                 banner_size: self.banner_size.as_deref().map(parse_enum).transpose()?,
                 ball_type: self.ball_type.as_deref().map(parse_enum).transpose()?,
                 buy_ball: self.buy_ball != 0,
+                print_material: self.print_material,
                 print_colors: serde_json::from_str(&self.print_colors).unwrap_or_default(),
                 print_size: self.print_size,
                 rush: self.rush != 0,
@@ -251,8 +253,8 @@ impl Store for D1Store {
         self.insert_returning_id(
             "INSERT INTO orders (order_number, kind, status, created_at, updated_at, needed_by, occasion, banner_size, \
              ball_type, buy_ball, print_colors, print_size, rush, delivery, payment, name_enc, email_enc, phone_enc, \
-             address_enc, design_enc, admin_notes_enc, email_hmac, photo_permission, invoice_enc, signature_enc) \
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) \
+             address_enc, design_enc, admin_notes_enc, email_hmac, photo_permission, invoice_enc, signature_enc, print_material) \
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25) \
              RETURNING id",
             &[
                 s(&o.order_number),
@@ -279,6 +281,7 @@ impl Store for D1Store {
                 o.photo_permission.map_or(JsValue::NULL, b),
                 s(&p.invoice_enc),
                 s(&p.signature_enc),
+                s(&o.print_material),
             ],
         )
         .await

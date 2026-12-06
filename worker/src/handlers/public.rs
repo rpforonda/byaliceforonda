@@ -34,6 +34,37 @@ pub(super) async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
     let kind = r
         .kind
         .ok_or_else(|| one_field("kind", "Please choose what you'd like to order."))?;
+    let mut print_colors: Vec<String> = if kind == OrderKind::Print3d {
+        r.print_colors
+            .iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect()
+    } else {
+        vec![]
+    };
+    // With filaments listed, a 3D print takes only a listed type and its colours in stock;
+    // they're stored as the list spells them.
+    let mut print_material = String::new();
+    if kind == OrderKind::Print3d {
+        let filaments = ctx.filaments().await?;
+        let problems = filaments.check_choice(&r.print_material, &print_colors);
+        if !problems.is_empty() {
+            return Err(field_error(problems));
+        }
+        if let Some(t) = filaments
+            .offered()
+            .then(|| filaments.find(&r.print_material))
+            .flatten()
+        {
+            print_material = t.name.clone();
+            for c in &mut print_colors {
+                if let Some(listed) = t.color(c) {
+                    *c = listed.name.clone();
+                }
+            }
+        }
+    }
     let delivery = r
         .delivery
         .ok_or_else(|| one_field("delivery", "Please choose pick-up or delivery."))?;
@@ -75,15 +106,8 @@ pub(super) async fn submit(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             None
         },
         buy_ball: kind == OrderKind::PaintedBall && r.buy_ball,
-        print_colors: if kind == OrderKind::Print3d {
-            r.print_colors
-                .iter()
-                .map(|c| c.trim().to_string())
-                .filter(|c| !c.is_empty())
-                .collect()
-        } else {
-            vec![]
-        },
+        print_material,
+        print_colors,
         print_size: if kind == OrderKind::Print3d {
             match r.print_tier {
                 Some(tier) => format!("{}: {}", tier.label(), tier.summary(&prices)),

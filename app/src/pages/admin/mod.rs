@@ -27,6 +27,7 @@ use orders::api::{
 use orders::form::OrderKind;
 
 mod calendar;
+mod filaments;
 mod gallery;
 mod invoice;
 #[cfg(feature = "hydrate")]
@@ -37,6 +38,7 @@ mod prices;
 mod shrink;
 
 use calendar::*;
+use filaments::*;
 use gallery::*;
 use invoice::*;
 use order::*;
@@ -256,6 +258,7 @@ fn OrderList(ctx: Ctx) -> impl IntoView {
     view! {
         <AdminCalendar ctx=ctx />
         <AdminPrices ctx=ctx />
+        <AdminFilaments ctx=ctx />
         <AdminGallery ctx=ctx />
         <div class="mt-6 flex flex-wrap items-end justify-between gap-3">
             <div>

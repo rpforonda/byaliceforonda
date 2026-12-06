@@ -52,6 +52,8 @@ pub struct NewOrder {
     pub banner_size: Option<BannerSize>,
     pub ball_type: Option<BallType>,
     pub buy_ball: bool,
+    /// 3D print only: the filament type chosen, "" when none was listed.
+    pub print_material: String,
     pub print_colors: Vec<String>,
     pub print_size: String,
     pub rush: bool,

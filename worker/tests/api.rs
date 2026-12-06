@@ -3811,3 +3811,167 @@ async fn legacy_photo_on_print_order_cannot_start_signing() {
     assert_eq!(env.status(&order.status_token).await.json_value(), before);
     assert_eq!(sequence_invoice_events(&env), (0, 0));
 }
+
+fn filament_fixture() -> orders::filament::FilamentList {
+    serde_json::from_value(json!({"types":[
+        {"name":" PLA ","colors":[
+            {"name":" Ocean Blue ","hex":"#ABCDEF","in_stock":true},
+            {"name":"Sold Out","hex":"#000000","in_stock":false}
+        ]},
+        {"name":"PETG","colors":[{"name":"Copper","hex":"#BB7755","in_stock":true}]},
+        {"name":"TPU","colors":[{"name":"White","hex":"#FFFFFF","in_stock":false}]}
+    ]}))
+    .unwrap()
+}
+
+fn filament_order(material: &str, colors: &[&str]) -> OrderRequest {
+    OrderRequest {
+        kind: Some(OrderKind::Print3d),
+        banner_size: None,
+        print_tier: Some(PrintTier::Medium),
+        print_material: material.into(),
+        print_colors: colors.iter().map(|c| (*c).into()).collect(),
+        ..banner()
+    }
+}
+
+#[tokio::test]
+async fn filament_admin_saves_tidies_and_public_stock_omits_unavailable_choices() {
+    let env = TestEnv::new();
+    let get = |path: &str| ApiRequest::new("GET", path);
+    let read = |r: ApiResponse| {
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        serde_json::from_slice::<orders::filament::FilamentList>(&r.body).unwrap()
+    };
+    assert!(read(env.call(get("/api/filaments")).await).types.is_empty());
+    let admin = "/api/admin/filaments";
+    let fixture = filament_fixture();
+    assert_eq!(env.call(get(admin)).await.status, 403);
+    assert_eq!(
+        env.call(ApiRequest::new("PUT", admin).json(&fixture))
+            .await
+            .status,
+        403
+    );
+    assert_eq!(env.admin(ApiRequest::new("PUT", admin)).await.status, 415);
+    assert_eq!(
+        env.admin(ApiRequest::new("PUT", admin).json(&fixture))
+            .await
+            .status,
+        200
+    );
+    let saved = read(env.admin(get(admin)).await);
+    assert_eq!(saved.types.len(), 3);
+    assert_eq!(saved.types[0].name, "PLA");
+    assert_eq!(saved.types[0].colors[0].name, "Ocean Blue");
+    assert_eq!(saved.types[0].colors[0].hex, "#abcdef");
+    assert!(!saved.types[0].colors[1].in_stock);
+    let public = read(env.call(get("/api/filaments")).await);
+    assert_eq!(
+        public
+            .types
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["PLA", "PETG"]
+    );
+    assert_eq!(public.types[0].colors, saved.types[0].colors[..1]);
+    assert_eq!(public.types[1].colors, saved.types[1].colors);
+
+    let mut invalid = fixture;
+    invalid.types[0].colors[0].hex = "#nothex".into();
+    let r = env
+        .admin(ApiRequest::new("PUT", admin).json(&invalid))
+        .await;
+    assert_eq!(r.status, 400);
+    let problem: ApiError = serde_json::from_slice(&r.body).unwrap();
+    assert!(problem.error.contains("swatch"), "{}", problem.error);
+    assert_eq!(read(env.admin(get(admin)).await), saved);
+}
+
+#[tokio::test]
+async fn filament_order_rejects_unavailable_choices_and_retains_catalog_spelling() {
+    let env = TestEnv::new();
+    assert_eq!(
+        env.admin(ApiRequest::new("PUT", "/api/admin/filaments").json(&filament_fixture()))
+            .await
+            .status,
+        200
+    );
+    for (material, colors, field) in [
+        ("", &["Ocean Blue"][..], "print_material"),
+        ("TPU", &["White"][..], "print_material"),
+        ("PLA", &["Copper"][..], "print_colors"),
+        ("PLA", &["Sold Out"][..], "print_colors"),
+        ("PLA", &["Ocean Blue", " ocean blue "][..], "print_colors"),
+    ] {
+        let r = env.submit(&filament_order(material, colors)).await;
+        assert_eq!(
+            r.status,
+            400,
+            "{material:?} {colors:?}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        let error: ApiError = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(
+            error
+                .fields
+                .iter()
+                .map(|e| e.field.as_str())
+                .collect::<Vec<_>>(),
+            [field]
+        );
+        assert_eq!(env.store.order_count(), 0);
+    }
+
+    // Use a fresh environment: submission rate limits are intentional and independent of stock.
+    let env = TestEnv::new();
+    assert_eq!(
+        env.admin(ApiRequest::new("PUT", "/api/admin/filaments").json(&filament_fixture()))
+            .await
+            .status,
+        200
+    );
+    let r = env
+        .submit(&filament_order(" pLa ", &[" ocean BLUE "]))
+        .await;
+    assert_eq!(r.status, 201);
+    let created: OrderCreated = serde_json::from_slice(&r.body).unwrap();
+    {
+        let db = env.store.state.borrow();
+        assert_eq!(db.orders[0].order.print_material, "PLA");
+        assert_eq!(db.orders[0].order.print_colors, ["Ocean Blue"]);
+    }
+    let r = env.status(&created.status_token).await;
+    assert_eq!(r.status, 200);
+    let status: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(status.print_material, "PLA");
+    assert_eq!(status.print_colors, ["Ocean Blue"]);
+}
+
+#[tokio::test]
+async fn filament_order_accepts_free_text_without_stock_and_limits_material_length() {
+    let env = TestEnv::new();
+    let too_long = "é".repeat(41);
+    let form = filament_order(&too_long, &[" hand-mixed blue "]);
+    assert!(
+        form.validate(Some("2026-12-02"))
+            .unwrap_err()
+            .iter()
+            .any(|e| e.field == "print_material")
+    );
+    let r = env
+        .submit(&filament_order("unlisted material", &[" hand-mixed blue "]))
+        .await;
+    assert_eq!(r.status, 201);
+    let created: OrderCreated = serde_json::from_slice(&r.body).unwrap();
+    {
+        let db = env.store.state.borrow();
+        assert!(db.orders[0].order.print_material.is_empty());
+        assert_eq!(db.orders[0].order.print_colors, ["hand-mixed blue"]);
+    }
+    let r = env.status(&created.status_token).await;
+    assert_eq!(r.status, 200);
+    let status: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
+    assert!(status.print_material.is_empty());
+}
