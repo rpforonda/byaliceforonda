@@ -1,6 +1,5 @@
 //! /freebies/cosmic-dash: Crosby's Cosmic Dash, the canvas game, on its own page.
-//! Port of `src/routes/freebies/cosmic-dash/+page.svelte`; the page's `.game-width` rule is in
-//! `styles/pages/cosmic-dash.css`.
+//! The page's `.game-width` rule is in `styles/pages/cosmic-dash.css`.
 use crate::components::cosmic_dash_game::CosmicDashGame;
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;

@@ -1,7 +1,7 @@
 //! A photo pinned behind the page: it fills the screen below the header and stays put while the
 //! page's content scrolls over it. The content that goes over it must be positioned (e.g.
 //! `relative`) and come after it, or the photo paints on top of it.
-//! Ported from `src/lib/PageBackdrop.svelte`; its styles are in `styles/pages/page-backdrop.css`.
+//! Its styles are in `styles/pages/page-backdrop.css`.
 
 use leptos::prelude::*;
 

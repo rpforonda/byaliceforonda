@@ -5,10 +5,11 @@
 //! collecting stars — Crosby's are the strongest.
 //!
 //! This crate owns the whole simulation (physics, spawning, collisions, specials, scoring)
-//! and draws every frame onto a Canvas 2D context. The Svelte component (`CosmicDash.svelte`)
-//! owns everything around it: the character table, sprites, input events, the
-//! `requestAnimationFrame` loop, `localStorage`, and screen-reader announcements. It drives
-//! the engine through the `Game` methods below and reads back a few values for its UI.
+//! and draws every frame onto a Canvas 2D context. The site's component
+//! (`app/src/components/cosmic_dash_game.rs`) owns everything around it: the character table,
+//! sprites, input events, the `requestAnimationFrame` loop, `localStorage`, and screen-reader
+//! announcements. It drives the engine through the `Game` methods below and reads back a few
+//! values for its UI.
 
 use std::f64::consts::{PI, TAU};
 
@@ -548,7 +549,7 @@ impl Game {
         self.hi_score = score.max(0.0);
     }
 
-    // ----- read-back for the Svelte UI -----
+    // ----- read-back for the site's UI -----
 
     /// "ready" | "running" | "paused" | "over"
     pub fn mode(&self) -> String {

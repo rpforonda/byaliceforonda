@@ -1,4 +1,4 @@
-//! Header, navigation and footer around every page. Ported from `src/routes/+layout.svelte`.
+//! Header, navigation and footer around every page.
 
 use leptos::prelude::*;
 

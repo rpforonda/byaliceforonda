@@ -1,8 +1,8 @@
-/* Hoksi Haus page (/hoksi-haus): moved from the page's Svelte <style> block, plus the order form.
+/* Hoksi Haus page (/hoksi-haus) and its order form.
    .hoksi-card / .hoksi-button / .hoksi-button.compact are also used by the order status and admin
    pages. Palette: brown #3c1f08, cream #fff6e3, hover #5a3214 (docs/DESIGN.md "Hoksi Haus palette"). */
 
-/* cream panels barely stand out from the light-blue page, so they get a brown edge */
+/* cream panels barely stand out from the page, so they get a brown edge */
 .hoksi-card {
   border: 2px solid #3c1f08;
   border-radius: 1rem;

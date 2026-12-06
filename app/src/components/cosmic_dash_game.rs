@@ -1,5 +1,4 @@
 //! Crosby's Cosmic Dash: an endless runner in the starry world of Crosby's Cosmic Adventure.
-//! Port of `src/lib/CosmicDash.svelte`.
 //!
 //! The game itself is the `cosmic-dash` crate: the simulation, the characters, and every screen
 //! including the intro/character select are drawn on the canvas. This component is the shell
@@ -278,7 +277,7 @@ pub fn CosmicDashGame() -> impl IntoView {
     .into_any()
 }
 
-/// `n.toLocaleString()`, as the Svelte version showed scores.
+/// `n.toLocaleString()`, as the old SvelteKit site showed scores.
 fn locale_string(n: f64) -> String {
     #[cfg(feature = "hydrate")]
     {
@@ -383,7 +382,7 @@ mod browser {
         Reflect::get(target, &key.into()).unwrap_or(JsValue::UNDEFINED)
     }
 
-    /// `target[name](...args)` if `target[name]` is a function (the `?.()` of the Svelte version).
+    /// `target[name](...args)` if `target[name]` is a function (like JavaScript's `?.()`).
     fn call(target: &JsValue, name: &str, args: &[JsValue]) -> Option<Result<JsValue, JsValue>> {
         let f = get(target, name).dyn_into::<Function>().ok()?;
         Some(f.apply(target, &args.iter().collect::<Array>()))
@@ -648,7 +647,7 @@ mod browser {
             }
         }
 
-        /// Run `f` on the engine, if it's loaded (`game?.…` in the Svelte version).
+        /// Run `f` on the engine, if it's loaded (like JavaScript's `game?.…`).
         fn with_game<R>(&self, f: impl FnOnce(&mut Game) -> R) -> Option<R> {
             self.0.game.borrow_mut().as_mut().map(f)
         }
@@ -723,7 +722,7 @@ mod browser {
             if active && !ui.active.get_untracked() {
                 ui.announcement.set(format!("{}!", friend.special_name));
             }
-            // only notify on change, as Svelte's $state did: this runs every frame
+            // only notify on change: this runs every frame
             if ui.active.get_untracked() != active {
                 ui.active.set(active);
             }

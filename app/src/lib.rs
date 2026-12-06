@@ -2,9 +2,11 @@
 //!
 //! Every page is rendered to static HTML at build time (`src/bin/prerender.rs`, feature `ssr`)
 //! so crawlers and link previews see the content, then hydrated in the browser (feature
-//! `hydrate`) for the menu, the order and inquiry forms, the admin page and Crosby's Cosmic Dash. This is the same model the
-//! SvelteKit site used (prerender + hydrate), and it needs no server: Cloudflare serves the
-//! files, and the Worker in `worker/` only answers `/api/*`.
+//! `hydrate`) for the menu, the order and inquiry forms, the admin page and Crosby's Cosmic
+//! Dash. Most pages load the smaller `hydrate` bundle; the admin page, the order status page and
+//! Cosmic Dash load the `full` one (see [`FULL_BUNDLE_PATHS`] and `scripts/build.sh`). No server
+//! renders pages: Workers Static Assets serves the files, and the Worker in `worker/` only
+//! answers `/api/*`.
 
 #![recursion_limit = "512"]
 

@@ -1,4 +1,4 @@
-/* About page (app/src/pages/about.rs), from the <style> block of src/routes/about/+page.svelte */
+/* About page (app/src/pages/about.rs) */
 
 /* The photo shows on arrival, then fades out as the letter fades in over the same spot: both
    sit in one grid cell, at the top of the page. */

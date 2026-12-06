@@ -61,16 +61,6 @@ pub trait HttpClient {
     }
 }
 
-/// Refuses every request (some tests).
-pub struct NoHttp;
-
-#[async_trait(?Send)]
-impl HttpClient for NoHttp {
-    async fn request(&self, _: HttpRequest<'_>) -> Result<(u16, String), String> {
-        Err("no network here".into())
-    }
-}
-
 /// `a=1&b=x%20y` with every byte outside A-Z a-z 0-9 - . _ ~ percent-encoded.
 pub fn enc_query(pairs: &[(&str, &str)]) -> String {
     fn enc(s: &str, out: &mut String) {

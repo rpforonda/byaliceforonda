@@ -1,31 +1,50 @@
 //! JSON shapes for the Worker's endpoints. The site's pages and the Worker share these, so a
 //! field can't be renamed on one side only.
 //!
-//! Public (Turnstile-protected, rate-limited):
+//! Public (every post is rate-limited; orders, inquiries, lookup, feedback and cancel also need a
+//! Turnstile token, while status and proof fetches are authorized by the status link's token):
 //! - `POST /api/orders` [`crate::form::OrderRequest`] → 201 [`OrderCreated`] | 400 [`ApiError`] with `fields`
 //! - `POST /api/orders/status` [`StatusRequest`] → 200 [`OrderStatusView`] | 404
 //! - `POST /api/orders/lookup` [`LookupRequest`] → 200 [`LookupResponse`] (the same answer
 //!   whether or not anything matched; a match gets a fresh link by email)
 //! - `POST /api/orders/feedback` [`FeedbackRequest`] → 200 [`OrderStatusView`]
-//! - `GET  /api/orders/proofs/{proof_id}` with header `x-order-token` → image bytes
+//! - `POST /api/orders/cancel` [`CancelRequest`] → 200 [`OrderStatusView`] (within the
+//!   cancellation period)
+//! - `GET  /api/orders/proofs/{proof_id}` with header `x-order-token` → the proof's data
 //! - `GET  /api/config` → [`PublicConfig`]
 //! - `GET  /api/availability` → [`Availability`] (days from today on that take no new orders)
+//! - `GET  /api/prices` → [`PriceList`] (without the admin-only fields)
+//! - `GET  /api/filaments` → [`crate::filament::FilamentList`] (only what's in stock)
+//! - `GET  /api/gallery` → `Vec<`[`GalleryPhoto`]`>`, or `null` until the admin page saves one;
+//!   `GET /api/gallery/{id}` → an uploaded photo's bytes
+//! - `GET  /api/stats` → [`crate::analytics::PublicStats`] (see [`crate::analytics`])
 //!
 //! Admin (behind Cloudflare Access; the Worker checks the Access JWT on every call):
 //! - `GET   /api/admin/orders?status=` → `Vec<`[`AdminOrderSummary`]`>`
 //! - `GET   /api/admin/orders/{number}` → [`AdminOrderDetail`]
 //! - `PATCH /api/admin/orders/{number}` [`AdminUpdate`] → [`AdminOrderDetail`]
 //! - `POST  /api/admin/orders/{number}/messages` [`AdminMessage`] → [`AdminOrderDetail`]
-//! - `POST  /api/admin/orders/{number}/proofs` [`AdminProofUpload`] (the image base64 in JSON,
-//!   at most [`crate::MAX_PROOF_BYTES`] decoded; note and image are stored encrypted) → [`AdminOrderDetail`]
+//! - `POST  /api/admin/orders/{number}/proofs` [`AdminProofUpload`] → [`AdminOrderDetail`]: a
+//!   photo (JPEG, PNG or WebP), a 3D model ([`crate::MODEL_PROOF_TYPE`]) or a print's details
+//!   ([`crate::PRINT_PROOF_TYPE`], [`PrintProof`] as JSON), base64 in JSON, at most
+//!   [`crate::MAX_PROOF_BYTES`] decoded; note and data are stored encrypted. 3D print orders take
+//!   only models and prints, other orders only photos.
+//! - `DELETE /api/admin/orders/{number}/proofs/{proof_id}` → [`AdminOrderDetail`] (not an
+//!   approved proof)
 //! - `POST  /api/admin/orders/{number}/revoke-links` → [`AdminOrderDetail`] (every status link stops working)
 //! - `DELETE /api/admin/orders/{number}` → 204 (the order, its proofs, messages and links)
-//! - `GET   /api/admin/proofs/{proof_id}` → image bytes
+//! - `GET   /api/admin/proofs/{proof_id}` → the proof's data
 //! - `POST  /api/admin/orders/{number}/invoice` → [`AdminOrderDetail`] (emails the invoice PDF now)
 //! - `GET   /api/admin/blocked-days` → `Vec<String>` (YYYY-MM-DD, from today on)
 //! - `PUT   /api/admin/blocked-days/{day}` / `DELETE /api/admin/blocked-days/{day}` → `Vec<String>`
+//! - `GET   /api/admin/prices` / `PUT /api/admin/prices` [`PriceList`] → [`PriceList`]
+//! - `GET   /api/admin/filaments` / `PUT /api/admin/filaments` [`crate::filament::FilamentList`]
+//!   → [`crate::filament::FilamentList`]
+//! - `PUT   /api/admin/gallery` `Vec<`[`GalleryPhoto`]`>` → `Vec<`[`GalleryPhoto`]`>`
+//! - `POST  /api/admin/gallery/images` [`GalleryUpload`] → [`GalleryImageCreated`]
 //! - `POST  /api/admin/rotate-keys` → [`RotateReport`] (re-encrypts at most a batch of rows per
 //!   call; the JSON also has an `inquiries` count. Call again until every count is 0.)
+//! - `/api/admin/analytics/...`: see [`crate::analytics`]
 //!
 //! Collaboration inquiries (companies asking about social media content):
 //! - `POST  /api/inquiries` [`InquiryRequest`] → 201 [`InquiryCreated`] | 400 [`ApiError`] with `fields`
@@ -36,7 +55,7 @@
 //! - `DELETE /api/admin/inquiries/{reference}` → 204
 //!
 //! A daily cron deletes closed orders, stale orders, old inquiries and expired links (see the
-//! retention constants in the Worker's handlers).
+//! retention constants in [`crate`]), then collects the day's analytics snapshot.
 
 use serde::{Deserialize, Serialize};
 
@@ -906,7 +925,8 @@ pub struct AdminMessage {
     pub body: String,
 }
 
-/// A proof image from the admin page. `data` is standard base64.
+/// A proof from the admin page: a photo, a 3D model or a print's details (see the endpoint list
+/// above). `data` is standard base64.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdminProofUpload {

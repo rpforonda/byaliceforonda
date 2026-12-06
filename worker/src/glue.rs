@@ -2,10 +2,13 @@
 //! hands `/api/*` to [`crate::handlers`]. Everything else goes to Workers Static Assets (normally
 //! the platform serves it without running the Worker, see `run_worker_first` in wrangler.toml).
 //!
-//! Vars: TURNSTILE_SITE_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD, EMAIL_FROM.
+//! Vars: TURNSTILE_SITE_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD, EMAIL_FROM, NOTIFY_EMAIL.
 //! Secrets: TURNSTILE_SECRET_KEY, PII_ENC_KEY, PII_ENC_KEY_ID (optional, default "1"),
 //! PII_ENC_KEY_PREV + PII_ENC_KEY_PREV_ID (only during a rotation), PII_HMAC_KEY,
-//! RESEND_API_KEY, EMAIL_REPLY_TO, NOTIFY_TO (the last three optional).
+//! RESEND_API_KEY, EMAIL_REPLY_TO, NOTIFY_TO, NOTIFY_FROM (the last four optional; NOTIFY_FROM is
+//! for Email Routing only), ADMIN_EMAILS (optional: the Access logins allowed to use the admin
+//! API, comma-separated).
+//! Bindings: DB (orders), ASSETS (the built site), and optionally NOTIFY (send_email).
 //! Invoice seller details (secrets, never in the repo): SELLER_NAME, SELLER_ADDRESS (lines
 //! separated by commas), SELLER_IBAN, and optionally SELLER_PHONE, SELLER_EMAIL, SELLER_BIC,
 //! SELLER_TAX_NOTE.

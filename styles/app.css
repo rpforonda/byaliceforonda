@@ -1,7 +1,7 @@
 @import "tailwindcss";
 /* Tailwind reads the class names straight from the Leptos components */
 @source "../app/src";
-/* page styles (from the Svelte <style> blocks) */
+/* page styles */
 @import "./pages/about.css";
 @import "./pages/cosmic-dash.css";
 @import "./pages/creator.css";
@@ -75,17 +75,6 @@
     display: block;
   }
 
-  /* <enhanced:img> wraps each <img> in a <picture>; let the <img> keep its
-     place in flex/grid layouts as if it were unwrapped */
-  picture {
-    display: contents;
-  }
-
-  /* ...and keep its <source> children from becoming flex/grid items (which would add gaps) */
-  picture > source {
-    display: none;
-  }
-
   /* Enhanced hover effects */
   a img,
   button img {
@@ -98,10 +87,6 @@
     transform: scale(1.05);
   }
 
-  .wordmark-link img:hover {
-    transform: none;
-  }
-
   button,
   a[href] {
     transition: transform 600ms cubic-bezier(0.165, 0.84, 0.44, 1),
@@ -111,21 +96,8 @@
   }
 }
 
-/* View Transitions API */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 0.5s;
-  animation-timing-function: ease;
-}
-
-::view-transition-old(root) {
-  animation-name: fade-out;
-}
-
-::view-transition-new(root) {
-  animation-name: fade-in;
-}
-
+/* Used by .fade-in-late below and the About page (about.css). This fade-out is the one the
+   built CSS keeps: the minifier drops the same-named one in about.css. */
 @keyframes fade-out {
   from {
     opacity: 1;
@@ -154,20 +126,6 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation-duration: 0.01ms !important;
-  }
-}
-
-
-
-
-.poppins-regular {
-  font-family: "Poppins", sans-serif;
-  font-weight: 400;
-  font-style: normal;
 }
 
 .page-shell {
@@ -192,7 +150,7 @@
    screen tall that sticks under the header while the next one slides up over it, like paper laid
    on a pile. Nothing animates: it's plain sticky positioning, so it works in every browser.
    --header is how much of the screen the fixed header covers (none on phones, where it scrolls
-   away). +layout.svelte sets --overflow on sections taller than the screen, so they stick that
+   away). app/src/layout.rs sets --overflow on sections taller than the screen, so they stick that
    much higher and scroll fully into view first. The last section doesn't stick, so the footer
    follows it normally, and pages with a single section are left as they are.
    These rules are unlayered so they win over utilities like `relative` and `min-h-screen` on the

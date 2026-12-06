@@ -1,4 +1,4 @@
-//! The Hoksi Haus email link. Ported from `src/lib/hoksi/MailLink.svelte`.
+//! The Hoksi Haus email link.
 //!
 //! The prerendered HTML only says "hoksihaus at gmail.com". The mailto: is put on the link when
 //! someone points at, focuses or taps it, so bots reading the page find no name@domain.

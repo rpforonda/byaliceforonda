@@ -1,9 +1,12 @@
-//! Short notifications to the site owner when something needs a look: a new order, a new inquiry
-//! or customer feedback on an order. They carry only the reference and the kind of event, never
+//! Short notifications to the site owner when something needs a look: a new order, a new inquiry,
+//! customer feedback on an order, an invoice waiting for prices or seller details, or a
+//! cancellation by the customer. They carry only the reference and the kind of event, never
 //! personal data, and a link to the admin page where the details are decrypted behind Access.
 //!
-//! The platform side ([`crate::glue`]) sends them through Cloudflare Email Routing's
-//! `send_email` binding after the response has gone out, so a failed send never fails a request.
+//! The platform side ([`crate::glue`]) sends them after the response has gone out, so a failed
+//! send never fails a request: through Cloudflare Email Routing's `send_email` binding when
+//! NOTIFY_EMAIL is "on" and it is set up, otherwise through Resend when RESEND_API_KEY and
+//! NOTIFY_TO are set.
 
 use orders::form::OrderKind;
 
@@ -61,8 +64,8 @@ impl Notice {
         }
     }
 
-    /// Plain-text body. `origin` is the site's origin as the request saw it, so a test deploy on
-    /// workers.dev links to its own admin page.
+    /// Plain-text body. `origin` is the site's origin as the request saw it, so local dev
+    /// (`wrangler dev`) links to its own admin page.
     pub fn body(&self, origin: &str) -> String {
         let origin = origin.trim_end_matches('/');
         let (line, link) = match self {
