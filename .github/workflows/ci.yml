@@ -1,5 +1,5 @@
-# Build and test on every push and pull request. Deploys are done by Cloudflare Workers Builds,
-# not here.
+# Format, test and lint on every push and pull request. The deploy build is in
+# cloudflare-build.yml, and Cloudflare Workers Builds applies the migrations and deploys.
 name: CI
 
 on:

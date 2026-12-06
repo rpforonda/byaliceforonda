@@ -1,6 +1,6 @@
-//! Hoksi Haus, the hand-painted banner studio at /hoksi-haus. Ported from `src/lib/hoksi/data.js`
-//! and `src/lib/hoksi/gallery.js`. Banner sizes are [`orders::form::BannerSize`]; prices come
-//! from the price list set on the admin page ([`crate::prices`]).
+//! Hoksi Haus, the hand-painted banner studio at /hoksi-haus. Banner sizes are
+//! [`orders::form::BannerSize`]; prices come from the price list set on the admin page
+//! ([`crate::prices`]).
 
 use leptos::prelude::*;
 pub use orders::TURNAROUND_DAYS;

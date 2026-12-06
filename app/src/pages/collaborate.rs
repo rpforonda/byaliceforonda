@@ -4,7 +4,7 @@
 //!
 //! "In numbers" shows the few public figures from `GET /api/stats` (followers, reach or views,
 //! engagement rate), each platform in its own terms. It appears only once figures exist, so the
-//! prerendered page has none and nothing shows before Instagram is connected.
+//! prerendered page has none and nothing shows before any platform has figures.
 use crate::components::inquiry_form::InquiryForm;
 use crate::pages::admin_analytics::{fmt_compact, fmt_value};
 use crate::pages::home::{INSTAGRAM_URL, TIKTOK_URL};

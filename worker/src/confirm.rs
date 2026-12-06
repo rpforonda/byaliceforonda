@@ -1,6 +1,8 @@
-//! Confirmation emails to the customer right after an order or a media inquiry, sent through
-//! Resend (https://resend.com). An order's confirmation carries the order number and the private
-//! status link, so the customer can find their order again; an inquiry's carries its reference.
+//! Emails to the customer, sent through Resend (https://resend.com): the confirmation right
+//! after an order (order number and the private status link) or a media inquiry (its
+//! reference), fresh status links asked for on the status page, and the invoice PDF with the
+//! signed sales agreement. The invoice also goes as a hidden copy (Bcc) to NOTIFY_TO, so the
+//! studio keeps every invoice it sends; that copy carries the customer's details.
 //!
 //! This module only builds the messages and the Resend request body. The platform side
 //! ([`crate::glue`]) sends them after the response has gone out, so a failed send never fails a
@@ -86,8 +88,8 @@ impl Confirmation {
         }
     }
 
-    /// Plain-text body. `origin` is the site's origin as the request saw it, so a test deploy on
-    /// workers.dev links to its own pages.
+    /// Plain-text body. `origin` is the site's origin as the request saw it, so local dev
+    /// (`wrangler dev`) links to its own pages.
     // TODO(copy): wording to be reviewed by Ro.
     pub fn text(&self, origin: &str) -> String {
         let origin = origin.trim_end_matches('/');

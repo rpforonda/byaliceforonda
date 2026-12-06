@@ -2,7 +2,7 @@
 # finished output to the `cloudflare-deploy` branch. Cloudflare Workers Builds watches that
 # branch and only runs migrations and `wrangler deploy` (its free build machine is too slow
 # to compile the Rust site inside its 20-minute limit). No Cloudflare credentials live here.
-# main and its GitHub Pages workflow are untouched.
+# Only claude/leptos-cloudflare deploys; pushes to main don't.
 #
 # Only the half that changed is rebuilt: the site (dist/) and the Worker (worker/build/) are
 # compared with the commit the last deploy was built from, and an unchanged half is copied from

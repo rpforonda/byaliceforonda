@@ -1,5 +1,5 @@
-//! Freebies: the Cosmic Dash game promo and the coloring pages. Ported from
-//! `src/routes/freebies/+page.svelte`; its styles are in `styles/pages/freebies.css`.
+//! Freebies: the Cosmic Dash game promo and the coloring pages. Its styles are in
+//! `styles/pages/freebies.css`.
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 

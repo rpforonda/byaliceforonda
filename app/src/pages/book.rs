@@ -1,6 +1,6 @@
 //! The book page: Crosby's Cosmic Adventure as a product (sold on Amazon; this site takes no
 //! payments), the characters, the freebies and the Crosby's Crew newsletter popup (the last two
-//! moved here from the home page). Ported from `src/routes/book/+page.svelte`.
+//! moved here from the home page).
 use crate::components::buy_buttons::BuyButtons;
 use crate::components::characters::Characters;
 use crate::components::newsletter_popup::NewsletterPopup;

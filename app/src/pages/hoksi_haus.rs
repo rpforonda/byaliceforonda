@@ -1,5 +1,5 @@
-//! /hoksi-haus, the hand-painted banner studio. Ported from `src/routes/hoksi-haus/+page.svelte`;
-//! the Google Form link became the on-site [`OrderForm`] in the `#order` section.
+//! /hoksi-haus, the hand-painted banner studio. The old SvelteKit site linked to a Google Form;
+//! here that is the on-site [`OrderForm`] in the `#order` section.
 
 use crate::components::mail_link::MailLink;
 use crate::components::order_form::OrderForm;
