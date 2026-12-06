@@ -284,7 +284,10 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .await
             .map_err(store_err)?;
     }
+    // Whether the customer sees new prices: set for the first time, or different from before.
+    let mut prices_changed = false;
     if let Some(items) = &u.invoice_items {
+        let before = ctx.invoice_items(&row.order.pii)?;
         let items: Vec<InvoiceItem> = items
             .iter()
             .map(|it| InvoiceItem {
@@ -303,6 +306,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
         } else {
             None
         };
+        prices_changed = !items.is_empty() && items != before;
         let enc = if items.is_empty() {
             String::new()
         } else {
@@ -330,18 +334,23 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
     let status = u.status.unwrap_or(row.order.status);
     let became_started = status == OrderStatus::InProgress
         && (row.order.status != OrderStatus::InProgress || u.invoice_items.is_some());
+    let mut invoice_sent = false;
     if became_started {
         // Moved to In progress, or prices added while it was: the invoice goes out once. Prices
         // saved without a status change don't nag the admin again.
         let fresh = ctx.reload(n).await?;
-        if fresh.invoice_sent_at.is_none()
-            && !ctx.send_invoice(&fresh).await?
-            && row.order.status != OrderStatus::InProgress
-        {
-            ctx.notifier.notify(Notice::InvoiceWaiting {
-                order_number: fresh.order.order_number.clone(),
-            });
+        if fresh.invoice_sent_at.is_none() {
+            invoice_sent = ctx.send_invoice(&fresh).await?;
+            if !invoice_sent && row.order.status != OrderStatus::InProgress {
+                ctx.notifier.notify(Notice::InvoiceWaiting {
+                    order_number: fresh.order.order_number.clone(),
+                });
+            }
         }
+    }
+    // The invoice email already carries the prices; a closed order needs no nudge.
+    if prices_changed && !invoice_sent && !FeedbackWrite::CLOSED.contains(&status) {
+        ctx.tell_customer(&row, UpdateKind::Price).await;
     }
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }

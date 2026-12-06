@@ -1,9 +1,9 @@
 //! Emails to the customer, sent through Resend (https://resend.com): the confirmation right
 //! after an order (order number and the private status link) or a media inquiry (its
-//! reference), fresh status links asked for on the status page, and the invoice PDF with the
-//! signed sales agreement, and a short note when the studio sends a message or a proof. When
-//! NOTIFY_TO is set to a valid address, the invoice also goes to it
-//! as a hidden copy (Bcc); that copy carries the customer's details.
+//! reference), fresh status links asked for on the status page, the invoice PDF with the signed
+//! sales agreement, and a short note when the studio sends a message, a proof or a price. When
+//! NOTIFY_TO is set to a valid address, the invoice also goes to it as a hidden copy (Bcc); that
+//! copy carries the customer's details.
 //!
 //! This module only builds the messages and the Resend request body. The platform side
 //! ([`crate::glue`]) sends them after the response has gone out, so a failed send never fails a
@@ -51,6 +51,8 @@ pub enum UpdateKind {
     Message,
     /// The studio uploaded a proof, new or in place of an earlier one.
     Proof,
+    /// The studio set or changed the order's prices.
+    Price,
 }
 
 pub trait Mailer {
@@ -111,6 +113,10 @@ impl Confirmation {
                 order_number,
                 what: UpdateKind::Proof,
             } => format!("A proof is ready for your Hoksi Haus order {order_number}"),
+            Confirmation::Update {
+                order_number,
+                what: UpdateKind::Price,
+            } => format!("The price for your Hoksi Haus order {order_number}"),
         }
     }
 
@@ -182,6 +188,11 @@ impl Confirmation {
                         "There's a new proof of your design for order {order_number}. Please \
                          look it over, then approve it or ask for changes."
                     ),
+                    UpdateKind::Price => {
+                        format!(
+                            "Hoksi Haus set or updated the price for your order {order_number}."
+                        )
+                    }
                 };
                 format!(
                     "{lead}\n\n\
