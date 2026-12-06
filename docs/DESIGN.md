@@ -89,13 +89,13 @@ brown only, so it needs a light background.
 approachable feel (`font-black`, `lowercase`, slight letter-spacing e.g. `tracking-[0.04em]`).
 
 - **Body & UI:** Nunito (400 / 600 / 700)
-- **Header wordmark:** Momo Signature 400 (`.header-wordmark`)
+- **Header wordmark:** Ms Madi 400 (`.header-wordmark`), preloaded on every page
+- **Home heading:** Momo Signature 400 (`.script-heading`, the "Hi, I'm Alice.")
 - **Typed signatures:** Playwrite TZ 400, the same face as on the invoice PDF
-- **Secondary:** Poppins 400 (declared, `.poppins-regular`; no page uses it today)
 - **About-page letter only:** Lora 400 and 400 italic (body, with the book title in italic)
   and Ms Madi 400 (the "Hello." and the signature). They're in deep red `#912d2f` on cream
-  paper `#f2f1e9`, matching the original letter artwork. They're declared with the others
-  but used only on `/about`, so browsers download them only there.
+  paper `#f2f1e9`, matching the original letter artwork. Lora is used only on `/about`, so
+  browsers download it only there; Ms Madi is also the header wordmark.
 
 Fonts are **self-hosted** — the `@fontsource` `.woff2` subsets are committed under
 `public/fonts/` (with their OFL licences) and declared in `styles/fonts.css`, which the build
@@ -236,8 +236,8 @@ an arcade game.
 Motion is deliberate and soft, always gated for accessibility.
 
 - **Page transitions:** not ported. The old SvelteKit site cross-faded routes with the View
-  Transitions API; `styles/app.css` still has its `::view-transition-*` rules, but nothing
-  starts a view transition on the Leptos site.
+  Transitions API; nothing starts a view transition on the Leptos site, and its CSS rules
+  were removed.
 - **Decorative:** animated "falling stars" in the characters section on `/book`, driven by
   per-star CSS custom properties (`--size`, `--rotate`, randomized duration/delay).
 - **Fades:** on `/about` the photo fades out as the letter fades in; on `/book` the content
