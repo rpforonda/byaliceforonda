@@ -63,13 +63,15 @@ pub fn Page() -> impl IntoView {
                     <li>"The site sets no cookies of its own and has no analytics, ads or tracking."</li>
                     <li>"Its fonts and images come from the site itself, not from Google or others."</li>
                     <li>
-                        "What you send in a form is used only to answer you and do what you asked. It's \
-                         never sold or used for marketing."
+                        "What you send in an order or inquiry is used only to answer you and do what \
+                         you asked. It's never sold or used for marketing. Photos of your order are \
+                         shared only if you said yes."
                     </li>
                     <li>
-                        "Your name, contact details, design notes, messages, proofs and signature are \
-                         stored encrypted."
+                        "In orders and inquiries, your name, contact details, design notes, messages, \
+                         proofs and signature are stored encrypted."
                     </li>
+                    <li>"The newsletter is separate and run by MailerLite (see below)."</li>
                 </ul>
 
                 <h2>"services the site uses"</h2>
@@ -84,7 +86,8 @@ pub fn Page() -> impl IntoView {
                     <Provider
                         name="Resend"
                         role="sends the site's emails: order and inquiry confirmations, status links and \
-                              invoices. It receives your email address and the email's text."
+                              invoices. It receives your email address and each email's content, \
+                              including the invoice PDF."
                         url=RESEND_PRIVACY_URL
                     />
                     <Provider
@@ -95,8 +98,8 @@ pub fn Page() -> impl IntoView {
                     />
                     <Provider
                         name="Google (Gmail)"
-                        role="Hoksi Haus's email inbox. It holds emails you send to Hoksi Haus and a copy \
-                              of each invoice."
+                        role="Hoksi Haus's email inbox. It holds emails you send to Hoksi Haus and the \
+                              copies of invoices sent to it."
                         url=GOOGLE_PRIVACY_URL
                     />
                 </ul>
@@ -118,7 +121,8 @@ pub fn Page() -> impl IntoView {
                     <li>
                         <strong>"Messages, proofs and signing:"</strong>
                         " the messages and proofs on your order's status page, and the signature you \
-                         give when you approve a proof, are stored with your order. The signed agreement \
+                         give when you approve the final proof and agree to the order, are stored with \
+                         your order. The signed agreement \
                          is printed on your invoice, which is emailed to you."
                     </li>
                     <li>
@@ -135,9 +139,11 @@ pub fn Page() -> impl IntoView {
                     </li>
                     <li>
                         <strong>"How long it's kept:"</strong>
-                        " an order is deleted automatically " {orders::RETAIN_CLOSED_ORDER_DAYS} " days \
-                         after it's completed or cancelled, or after " {orders::RETAIN_ANY_ORDER_DAYS}
-                        " days without a change. A 3D model proof is deleted as soon as the order closes. \
+                        " a completed or cancelled order is deleted automatically "
+                        {orders::RETAIN_CLOSED_ORDER_DAYS}
+                        " days after its last change, and any order after " {orders::RETAIN_ANY_ORDER_DAYS}
+                        " days without a change. A 3D model proof is removed from the site's storage \
+                         when the order closes, though backups keep it for a while (see below). \
                          Invoices are kept as long as German tax law requires. You can ask for anything \
                          else to be deleted sooner."
                     </li>
@@ -177,8 +183,9 @@ pub fn Page() -> impl IntoView {
                 <p>
                     "Delivering the site, blocking attacks, the spam check on the forms and limiting how \
                      often a form can be sent all rely on keeping the site working and safe (legitimate \
-                     interest, GDPR Art. 6(1)(f)). For the limit, the site keeps only a scrambled form of \
-                     your network address, deleted within a day."
+                     interest, GDPR Art. 6(1)(f)). For the limit, the site keeps coded identifiers based on \
+                     your network address or, when you ask for new status links, the email on your \
+                     order, with a count of requests. A daily cleanup clears old records."
                 </p>
 
                 <h2>"crosby's cosmic dash"</h2>
