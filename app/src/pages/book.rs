@@ -25,10 +25,10 @@ pub fn Page() -> impl IntoView {
         <h1 class="sr-only">"Crosby's Cosmic Adventure by Alice Foronda"</h1>
 
         <PageBackdrop
-            src="/assets/lionking.jpeg"
+            src="/assets/lionking.webp"
             alt="Crosby, Carla and Tank gazing up at a starry night sky, an illustration from Crosby's Cosmic Adventure"
-            width=2240
-            height=1053
+            width=1920
+            height=903
         />
 
         // relative, so it paints over the pinned backdrop; over-backdrop (app.css) starts it low
@@ -48,7 +48,7 @@ pub fn Page() -> impl IntoView {
                             loading="lazy"
                         />
                         <img
-                            src="/assets/crosby-cover.png"
+                            src="/assets/crosby-cover.webp"
                             alt="Crosby's Cosmic Adventure cover"
                             width="660"
                             height="825"
@@ -65,7 +65,7 @@ pub fn Page() -> impl IntoView {
                             style="width: 100%; display: block;"
                         >
                             <img
-                                src="/assets/nowavailable.png"
+                                src="/assets/nowavailable.webp"
                                 width="496"
                                 height="454"
                                 alt="Now available: buy Crosby's Cosmic Adventure"
@@ -79,7 +79,7 @@ pub fn Page() -> impl IntoView {
                 <BuyButtons class="mt-6" />
                 <div class="mt-8 flex w-full justify-center md:mt-10">
                     <img
-                        src="/assets/description.png"
+                        src="/assets/description.webp"
                         width="1054"
                         height="558"
                         alt="About the book"

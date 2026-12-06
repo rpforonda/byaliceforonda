@@ -17,6 +17,17 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), browsing-topics=()
   Cross-Origin-Opener-Policy: same-origin
 
+# Built files have content-hashed names (scripts/build.sh): a change gets a new name,
+# so browsers may keep each one for a year without asking again.
+/pkg/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Images and fonts keep their names when replaced, so browsers keep them a week, then check.
+/assets/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+/fonts/*
+  Cache-Control: public, max-age=2592000
+
 # Pages that carry an order link or show admin data: never send their address to another site.
 /admin*
   ! Referrer-Policy

@@ -10,13 +10,31 @@ rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
 TAILWIND="$(bash scripts/tailwind.sh)"
 
-echo "==> wasm (hydration + Cosmic Dash)"
-cargo build --release -p app --lib --features hydrate --target wasm32-unknown-unknown
-wasm-bindgen --target web --no-typescript --out-dir "$OUT/pkg" --out-name app \
-  target/wasm32-unknown-unknown/release/app.wasm
-if command -v wasm-opt >/dev/null; then
-  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int -o "$OUT/pkg/app_bg.wasm" "$OUT/pkg/app_bg.wasm"
-fi
+# Hashed names let browsers keep these files for a year (public/_headers, /pkg/*):
+# a new build gets new names, so nobody runs a stale copy.
+short_hash() { sha256sum "$1" | cut -c1-12; }
+
+# Two browser bundles: `hydrate` for most pages, `full` for admin, order status and Cosmic Dash
+# (app/Cargo.toml). wasm-opt isn't run: on this site it made the compressed download larger.
+# Prints "<js path> <wasm path>" under $OUT.
+bundle() {
+  local features="$1" name="$2"
+  cargo build --release -p app --lib --features "$features" --target wasm32-unknown-unknown >&2
+  wasm-bindgen --target web --no-typescript --out-dir "$OUT/pkg" --out-name "$name" \
+    target/wasm32-unknown-unknown/release/app.wasm >&2
+  local wasm="pkg/${name}_bg.$(short_hash "$OUT/pkg/${name}_bg.wasm").wasm"
+  mv "$OUT/pkg/${name}_bg.wasm" "$OUT/$wasm"
+  local js="pkg/${name}.$(short_hash "$OUT/pkg/${name}.js").js"
+  mv "$OUT/pkg/${name}.js" "$OUT/$js"
+  echo "$js $wasm"
+}
+
+echo "==> wasm (most pages)"
+LITE="$(bundle hydrate app)"
+read -r JS WASM <<< "$LITE"
+echo "==> wasm (admin, order status, Cosmic Dash)"
+FULL="$(bundle full app-full)"
+read -r FULL_JS FULL_WASM <<< "$FULL"
 
 echo "==> static files"
 cp -R public/. "$OUT/"
@@ -24,10 +42,12 @@ cp -R public/. "$OUT/"
 echo "==> css"
 # Fonts are self-hosted (public/fonts/, styles/fonts.css), so no visitor IPs go to Google.
 "$TAILWIND" -i styles/app.css -o "$OUT/tailwind.css" --minify
-cat styles/fonts.css "$OUT/tailwind.css" > "$OUT/app.css"
+cat styles/fonts.css "$OUT/tailwind.css" > "$OUT/pkg/app.css"
 rm "$OUT/tailwind.css"
+CSS="pkg/app.$(short_hash "$OUT/pkg/app.css").css"
+mv "$OUT/pkg/app.css" "$OUT/$CSS"
 
 echo "==> prerender pages"
-SITE_BUILD_YEAR="$(date +%Y)" cargo run --profile prerender -p app --features ssr --bin prerender -- "$OUT" app.css
+SITE_BUILD_YEAR="$(date +%Y)" cargo run --profile prerender -p app --features ssr --bin prerender -- "$OUT" "$CSS" "$JS" "$WASM" "$FULL_JS" "$FULL_WASM"
 
-echo "Built $OUT/ ($(du -sh "$OUT" | cut -f1)); wasm: $(du -h "$OUT/pkg/app_bg.wasm" | cut -f1)"
+echo "Built $OUT/ ($(du -sh "$OUT" | cut -f1)); wasm: $(du -h "$OUT/$WASM" | cut -f1), full: $(du -h "$OUT/$FULL_WASM" | cut -f1)"

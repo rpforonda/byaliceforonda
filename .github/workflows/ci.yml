@@ -29,11 +29,16 @@ jobs:
         run: cargo fmt --all --check
       - name: Tests (orders, worker)
         run: cargo test --workspace --exclude app
+      # The site's plain-function tests (rules, mesh, calendar) run natively under `ssr`.
+      - name: Tests (site)
+        run: cargo test -p app --lib --features ssr
       # Clippy also type-checks, so these stand in for plain `cargo check` runs.
       - name: Lints (orders, worker, tests)
         run: cargo clippy --workspace --exclude app --all-targets -- -D warnings
       - name: Lints, site in the browser
         run: cargo clippy -p app --lib --features hydrate --target wasm32-unknown-unknown -- -D warnings
+      - name: Lints, site in the browser (admin, order status, Cosmic Dash bundle)
+        run: cargo clippy -p app --lib --features full --target wasm32-unknown-unknown -- -D warnings
       - name: Lints, prerender
         run: cargo clippy -p app --features ssr --bin prerender -- -D warnings
       - name: Lints, worker for Cloudflare

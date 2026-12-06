@@ -28,7 +28,7 @@ pub fn Page() -> impl IntoView {
 
         // 1086px is all there is of this photo, so it's shown at that size at most (`natural`)
         <PageBackdrop
-            src="/assets/charime.jpeg"
+            src="/assets/charime.webp"
             alt="Author Alice Foronda"
             natural=true
             width=1086
