@@ -31,9 +31,9 @@ pub fn Page() -> impl IntoView {
             height=903
         />
 
-        // relative, so it paints over the pinned backdrop; over-backdrop (app.css) starts it low
-        // so the photo shows first
-        <section class="over-backdrop relative w-full min-h-screen">
+        // relative, so it paints over the pinned backdrop; it starts at the top and fades in
+        // (fade-in-late, app.css), so the photo shows for a moment first
+        <section class="fade-in-late relative w-full min-h-screen">
             <div class="page-shell pt-14 pb-10 md:pt-20 md:pb-14">
                 <div class="flex w-full flex-col items-center gap-8 lg:flex-row lg:items-center lg:justify-center lg:gap-8">
                     <div class="relative w-full max-w-md">

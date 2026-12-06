@@ -229,7 +229,7 @@ main > section:not(:only-of-type) ~ section {
   }
 }
 
-/* Content that follows a pinned PageBackdrop (about, book) starts near the bottom of the first
+/* Content that follows a pinned PageBackdrop (about) starts near the bottom of the first
    screen, so the photo shows on arrival; the content then scrolls up over it. */
 .over-backdrop {
   padding-top: calc((100svh - var(--header)) * 0.8);
@@ -241,6 +241,12 @@ main > section:not(:only-of-type) ~ section {
   .page-backdrop.natural + .over-backdrop {
     padding-top: 0;
   }
+}
+
+/* Content that starts at the top over a pinned PageBackdrop (book) fades in after a moment, so
+   the photo shows briefly first. */
+.fade-in-late {
+  animation: fade-in 0.8s ease-out 0.6s both;
 }
 
 /* ---------- Fluid type ----------
