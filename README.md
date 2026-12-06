@@ -1,359 +1,217 @@
 # catchupwithalice.com
 
-Official site for children's book author **Alice Foronda** (`byaliceforonda`) — a small,
-fully static marketing site built with SvelteKit and deployed to GitHub Pages at
-[catchupwithalice.com](https://catchupwithalice.com).
+Site for artist and author **Alice Foronda**: brand collaborations and media inquiries, the
+book (sold on Amazon), and **Hoksi Haus** custom art and 3D print orders (ornaments, and custom pieces in three sizes).
 
-There is no backend: no server code, no database, no API, no runtime request handling. Every
-route gets its own HTML file at build time, and everything else (page content, menus,
-animations, the newsletter popup) is rendered in the browser. Purchases, newsletter sign-ups and
-Hoksi Haus banner requests happen on third-party services (Amazon, MailerLite, Google Forms), so
-the site itself collects no personal data. `/privacy` explains each of them to visitors.
-
-> Looking for the visual language — colors, type, components, motion? See
-> [`docs/DESIGN.md`](docs/DESIGN.md).
+The site is built in **Leptos** (Rust) with a small **Rust Cloudflare Worker** backed by **D1**
+for orders and inquiries, on Cloudflare's free plan. It has been live at catchupwithalice.com
+since December 2026. `claude/leptos-cloudflare` is the live branch: each push with
+deployable changes is built by GitHub Actions and deployed from `cloudflare-deploy`
+(pushes that only touch docs or Markdown files are skipped). The old SvelteKit site is
+still on `main`, no longer served.
 
 ## Stack
 
-| Concern        | Choice                                                            |
-| -------------- | ----------------------------------------------------------------- |
-| Framework      | [SvelteKit 3](https://svelte.dev/docs/kit) with **Svelte 5 runes** |
-| Rendering      | `@sveltejs/adapter-static` — every route prerendered to full HTML at build time, then hydrated |
-| Styling        | [Tailwind CSS v4](https://tailwindcss.com) via `@tailwindcss/vite`|
-| Images         | [`@sveltejs/enhanced-img`](https://svelte.dev/docs/kit/images) — AVIF/WebP + `srcset` at build time |
-| Build          | [Vite 8](https://vite.dev)                                        |
-| Hosting        | GitHub Pages (custom domain via `static/CNAME`)                   |
-| CI/CD          | GitHub Actions (`.github/workflows/deploy.yml`)                   |
+| Concern    | Choice |
+| ---------- | ------ |
+| Pages      | Leptos 0.8, prerendered to one HTML file per route at build time, then hydrated (WASM) |
+| Styling    | Tailwind CSS v4 (CLI), self-hosted @fontsource fonts |
+| Backend    | `worker/`: Rust on Cloudflare Workers (`workers-rs`), only for `/api/*` |
+| Data       | Cloudflare D1 (orders, inquiries, proofs as images, messages, rate limits) |
+| Static     | Workers Static Assets serve `dist/`; the Worker only runs for `/api/*` |
+| Spam       | Cloudflare Turnstile, verified by the Worker before anything is stored, plus honeypots and per-IP rate limits |
+| Admin auth | Cloudflare Access in front of `/admin` and `/api/admin/*`; the Worker also verifies the Access JWT on every admin call |
+| Email      | Resend: customer confirmations, invoices and owner notices (Email Routing `send_email` is supported but off) |
 
-`+layout.js` sets `prerender = true`, `ssr = true`, `csr = true`: each page is rendered to
-complete HTML at build time (content, headings, images, `<title>`, meta tags), then hydrated
-in the browser. There's still no server — `ssr` only means "render at build time" here. Keep
-browser-only code (`window`, `document`, `localStorage`) inside `onMount` / `$effect` /
-event handlers, or the build will fail.
+No payments are taken on the site. There are no customer accounts: orders are guest orders.
 
-SvelteKit 3 has no `svelte.config.js`: the SvelteKit options (adapter, `paths`, `prerender`,
-compiler options) are passed to the `sveltekit()` plugin in `vite.config.ts`. Imports from
-`src/lib` use the `#lib/...` subpath import defined in `package.json` (SvelteKit 3 removed
-`$lib`).
-
-## Getting started
-
-```bash
-npm install
-npm run dev        # local dev server (Vite)
-npm run build      # static build → build/
-npm run preview    # serve the production build locally
-```
-
-The adapter writes an SPA fallback to `build/404.html`, so GitHub Pages serves it for unknown
-paths and the client router takes over.
-
-Requires **Node 22.17 or newer** (SvelteKit 3's minimum); CI builds with Node 26.
-
-The Cosmic Dash game engine is written in Rust, so `dev` and `build` first run `npm run wasm`,
-which needs:
-
-```bash
-rustup target add wasm32-unknown-unknown   # Arch without rustup: pacman -S rust-wasm
-cargo install wasm-bindgen-cli --version 0.2.129 --locked
-```
-
-`~/.cargo/bin` must be on your `PATH`, and the CLI version must equal the `wasm-bindgen` version
-pinned in `cosmic-dash/Cargo.toml` (bump both together).
-
-If your system has libvips installed (e.g. Arch Linux), `sharp` (used by enhanced-img) tries
-to compile against it and `npm install` fails with *"Please add node-addon-api to your
-dependencies"*. Use its prebuilt binary instead:
-
-```bash
-SHARP_IGNORE_GLOBAL_LIBVIPS=1 npm ci
-```
-
-## Project structure
+## Repository layout
 
 ```
-vite.config.ts          # Vite plugins + SvelteKit options (adapter-static, paths, prerender)
-cosmic-dash/            # Rust crate: the Cosmic Dash game engine, compiled to WebAssembly
-  src/lib.rs            # characters, game state, simulation, and the `Game` API the component calls
-  src/draw.rs           # all canvas drawing, including the intro / character-select screen
-  pkg/                  # generated by `npm run wasm` (gitignored), imported as `#cosmic-dash`
-src/
-  app.html              # document shell; injects SvelteKit head/body (fonts load via +layout)
-  app.css               # Tailwind import + base layer (focus styles, motion, .page-shell)
-  lib/
-    CosmicDash.svelte   # "Crosby's Cosmic Dash" — UI shell around the Rust game engine
-    Seo.svelte          # per-page <head>: title, description, canonical, Open Graph, JSON-LD
-    PageBackdrop.svelte # a photo pinned behind a page (/about, /book) while the content scrolls over it
-    seo.js              # site URL, share image, author + book structured data
-    hoksi/              # Hoksi Haus: sizes, prices, form link (data.js), gallery list (gallery.js), MailLink
-    assets/             # all images the pages use (processed at build time)
-      game/             # Cosmic Dash character sprites
-      hoksi/            # Hoksi Haus logo; gallery/ holds the banner photos
-  routes/
-    +layout.svelte      # header, nav, footer, mobile menu, View Transitions
-    +layout.js          # prerender / csr / ssr flags
-    +page.svelte        # home: hero, book promo, newsletter popup, characters
-    about/+page.svelte  # author bio: the hello letter over a pinned photo of Alice
-    book/+page.svelte   # book info + buy button → Amazon, over the pinned night-sky illustration
-    freebies/+page.svelte  # promoted Cosmic Dash card + coloring-page PDFs
-    freebies/cosmic-dash/+page.svelte  # the Cosmic Dash game page
-    hoksi-haus/+page.svelte  # Hoksi Haus banner studio: gallery, sizes & prices, how to order
-    privacy/+page.svelte     # privacy notice (linked from the footer)
-    shop/+page.svelte   # "coming soon" placeholder (not in nav, noindex)
-    sitemap.xml/+server.js  # prerendered sitemap of the public pages
-static/                 # served as-is: coloring-page PDFs, favicons, og-image.jpg, robots.txt, CNAME, .nojekyll
-.github/workflows/deploy.yml
+app/                  Leptos site (pages, components, layout, SEO) + `prerender` binary
+orders/               Shared types: order form, validation, API shapes, limits, filaments
+worker/               Cloudflare Worker (handlers are platform-independent and unit-tested)
+migrations/           D1 schema for orders
+migrations-analytics/ D1 schema for analytics
+public/               Images, favicons, game assets (copied into dist/)
+styles/               Tailwind entry and per-page CSS
+scripts/              build.sh, tool checks, Tailwind download
+cosmic-dash/          The Cosmic Dash game (Rust, compiled into the site)
+deploy/               Pinned Wrangler (package-lock.json) for local runs and deploys
+docs/                 DESIGN.md: colours, type, layout
+qa/                   Standalone QA checks and runbooks from past PRs
 ```
 
-Nav exposes **home / about / book / freebies / hoksi haus**. The game page, `/freebies/cosmic-dash`, is
-reached from the card on `/freebies` and links back to it. `/privacy` is linked from the footer.
-`/shop` exists but is an unlinked placeholder.
+## Requirements
 
-**Stacked sections:** on any page with more than one top-level `<section>` (home, hoksi haus),
-each section is a full-width sheet.
-- Each sheet is at least a screen tall and sticks under the header (`position: sticky`) while
-  the next one slides up over it. Nothing animates. The rules live at the end of `app.css`.
-- A small script in `+layout.svelte` measures any section taller than the screen and makes it
-  stick higher by the difference, so it scrolls fully into view first.
-- The last section doesn't stick, so the footer follows it normally. Single-section pages
-  (freebies, the game, privacy, shop, about, book) are left as they are.
-- `<main>` uses `overflow-x: clip`, because `hidden` would make the sections stick inside
-  `<main>` instead of the page.
-- To take part, a section must sit directly in `<main>`, span the full width (put `page-shell`
-  on a child, not the section), and keep its own `style` attribute free, since the script sets
-  `--overflow` there.
+- Rust (stable) with `rustup target add wasm32-unknown-unknown`
+- `cargo install wasm-bindgen-cli --version 0.2.130` (must match the pinned `wasm-bindgen`)
+- `cargo install worker-build`
+- Tailwind: none to install; `scripts/tailwind.sh` downloads its standalone CLI and checks it
+  against a pinned SHA-256
+- Node 20+, only to run Wrangler locally: `(cd deploy && npm ci)`
 
-**Page backdrops:** `/about` and `/book` show their photo as a pinned background
-(`PageBackdrop.svelte`). The photo fills the screen below the header and stays put while the
-page's single content section scrolls over it.
-- The section is `relative`, so it paints above the fixed photo.
-- The section has `.over-backdrop` (app.css), which starts it 80% of the way down the first
-  screen, so the photo shows on arrival.
-- `/about` passes `natural`, because its photo is only 1086×724 and looks grainy stretched to
-  fill the screen. It's shown at its own size at most, as a framed print centered below the
-  header. On phones it's too small to pin, so it sits in the page above the letter instead.
-  Swap in a larger original when there is one.
+## Build, test, run locally
 
-## Content & integrations
+```sh
+bash scripts/build.sh                   # -> dist/
+cargo test --workspace --exclude app    # orders/ and worker/ (no Cloudflare needed)
 
-- **Characters:** Carla, Crosby, and Tank — featured on the home page.
-- **Book purchases:** `src/lib/BuyButtons.svelte` (used on `/book` and the home page) shows a
-  single "buy on amazon · paperback" button (`amazon.com/dp/B0HFTDNCKW`) opening in a new tab.
-  The URL lives in `src/lib/seo.js` as `AMAZON_URL`; the book's JSON-LD lists the Amazon listing
-  as its paperback edition (`workExample`). (The Shopify store is closed, so Amazon is the sole
-  retailer.)
-- **Newsletter:** "Join Crosby's Crew" — a MailerLite embedded form shown in a popup
-  modal on the home page (`assets.mailerlite.com`, form id `QQryIS`).
-- **Freebies:** `/freebies` leads with a promoted card for **Crosby's Cosmic Dash**, a browser
-  game at `/freebies/cosmic-dash` (see below), followed by three printable coloring-page PDFs
-  (Crosby, Tank, Carla) served from `static/` and linked with `asset()`.
-- **Hoksi Haus:** `/hoksi-haus` is the page for Hoksi Haus, a hand-painted party-banner studio.
-  - Sizes, prices, add-ons, turnaround, the order form link and the contact address live in
-    `src/lib/hoksi/data.js`. Keep them in step with the Google Form's options.
-  - Orders go through a Google Form that's **linked, not embedded**, so a visitor's browser only
-    contacts Google if they open it.
-  - To add a gallery photo, put it in `src/lib/assets/hoksi/gallery/` (about 1600px on the long
-    side) and list it in `src/lib/hoksi/gallery.js` with a title and alt text. A listed photo
-    with no matching file fails the build. Until the first photo is listed, the page shows a
-    "coming soon" note.
-  - The gallery ("recent work") is an endless filmstrip carousel. The photos sit side by side
-    at one height, each at its own width, and drift slowly to the left (30 px/s), looping
-    forever.
-    - It loops by rendering the photos three times in a row. The strip jumps by one set's width
-      whenever it passes the middle set, landing on identical photos.
-    - It pauses while the mouse is over it, while a photo has keyboard focus or is open full
-      size, for 3 s after a touch or after closing a photo, and with its pause button.
-      Visitors who ask for reduced motion start paused.
-    - It's still a native scroll strip, so swiping and the arrow buttons work too. The arrows
-      jump a screenful without animating.
-  - Tapping a photo opens it full size in a popover, with no JavaScript. The full-size image is
-    lazy, so it only downloads when opened.
-  - Strip location data from photos before adding them (phone photos carry GPS). For example,
-    `magick in.heic -auto-orient -resize '1600x1600>' +profile '!icc,*' out.jpg` keeps only the
-    color profile.
-  - In `npm run dev`, enhanced-img encodes each image size on request (about 5 s for a large
-    AVIF), so judge gallery speed with `npm run build && npm run preview`.
-  - The contact address is stored in two parts and only put together in the browser
-    (`src/lib/hoksi/MailLink.svelte`), so it never appears whole in the repo or the HTML.
-- **Social:** Instagram `@byaliceforonda`, TikTok `@catchupwithalice` (footer).
-
-### Crosby's Cosmic Dash
-
-A self-contained `<canvas>` endless-runner (Chrome-dino style) on its own page,
-`/freebies/cosmic-dash`, built from a Rust engine (`cosmic-dash/`) and a Svelte shell
-(`src/lib/CosmicDash.svelte`). The `/freebies` page links to it with a promoted card (a
-night-sky panel with the three sprites and a "play now" button) above the coloring pages.
-
-Everything about the game happens inside the canvas. The intro screen is the character
-select: three friend cards (sprite, name, 5-star power rating), the chosen friend's role,
-passive and special move, and the controls. Pick a character (Crosby, Carla, or Tank), run
-across a moon surface in deep space, jump moon rocks and space crystals, duck (or jump)
-shooting comets, and collect stars. The nebula colors change every 500 points (Purple Nebula →
-Teal Galaxy → Rosy Starfield → Golden Comet Belt).
-
-- **Characters & skills:** each friend has a passive perk and a special move charged by
-  collecting stars. Crosby, the main hero, is deliberately the strongest.
-
-  | Character | Passive | Special (stars to charge) |
-  | --------- | ------- | ------------------------- |
-  | Crosby | Starlight Double Jump — jump again mid-air | Brave Heart (6) — 5s invincible: smash obstacles, star magnet, double score |
-  | Carla | Navigator's Map — off-screen obstacle warnings + star magnet | Calm Compass (9) — slows the world for 4s |
-  | Tank | Spring Gadget — higher held jump | Rocket Pack (9) — fly safely over everything for 3s |
-
-- **Sprites:** colored versions of the pencil character sketches, painted in the book-cover
-  palette, in `src/lib/assets/game/` (imported, so Vite fingerprints them).
-- **Controls:** on the intro, ← / → (or A / D) choose a friend and Space starts. In a run:
-  Space / ↑ / W to jump (hold for a higher jump), ↓ / S to duck, X / E / Shift for the special
-  move, P / Esc to pause. After a crash, Space retries and ← / → (or the "choose a friend"
-  button) go back to the intro. On touch: tap a friend card to choose and tap again (or
-  anywhere else) to start, tap to jump, swipe down to duck, and the ★ button under the canvas
-  for the special. On-screen hints switch between keyboard and touch wording based on the last
-  input.
-- **Tech:** the engine is Rust compiled to WebAssembly with `wasm-bindgen`/`web-sys`. It owns
-  the simulation (physics, spawning, collisions, specials, scoring) and draws every frame with
-  Canvas 2D, including the intro / character select and the crash screen. Taps are hit-tested
-  in the engine (`Game::tap`). The Svelte component owns sprites, keyboard/touch input, the `requestAnimationFrame` loop, `localStorage`,
-  aria announcements, and score sharing, and drives the engine through `Game` methods
-  (`press_jump`, `use_special`, `frame`, …). The wasm (~50 KB gzipped) is loaded with a dynamic
-  `import("#cosmic-dash")` in `onMount`, so only the game page downloads it and prerendering
-  never runs it. If it fails to load, the game area shows a message and a reload button. DPR-aware sizing via `ResizeObserver`; auto-pauses on tab-hide
-  (`visibilitychange`) and on blur.
-- **Tuning:** physics and spawn constants, and the `CHARACTERS` table (stats, hitboxes,
-  accents, and the role/passive/special text shown on the intro), are at the top of
-  `cosmic-dash/src/lib.rs`. The component reads the chosen character back with
-  `game.character()`.
-- **Persistence:** high score only, in `localStorage` (`catchupwithalice-cosmic-dash-hi`),
-  guarded by try/catch. No network, no personal data.
-- **Share score:** the game-over screen offers a "share my score" button that generates a
-  1080×1080 score-card **image** (drawn off-screen on a canvas) and shares it plus a caption via
-  the Web Share API — so it posts properly to Instagram/Facebook, which ignore pre-filled text.
-  Fallbacks: text-only share, or (desktop) saving the card image to post manually. The card and
-  text are built entirely in the browser from the run's numbers (score, character, game, site
-  URL) — no name, identifier, or server call, and the canvas stays untainted (same-origin
-  sprites), so it collects nothing.
-- **Size and full screen:** the game is up to 1024px wide on large screens and has a
-  full-screen button (and F key) where the browser supports it; Android phones turn sideways
-  in full screen. Leaving full screen pauses the run.
-- **Accessibility:** `role="application"` with a visually hidden description of the controls,
-  keyboard-operable (including character select), the chosen friend's role and moves as text
-  (shown below the game on narrow screens, visually hidden otherwise), an `aria-live` region
-  that reads out each new choice, special moves and game-over, and a visible focus outline.
-
-## Images
-
-Every image a page shows lives in `src/lib/assets/` and is rendered with `<enhanced:img>`,
-which generates AVIF + WebP (plus a PNG/JPEG fallback) at build time and adds `width`/`height`
-to prevent layout shift:
-
-```svelte
-<enhanced:img src="#lib/assets/cosmic.jpeg" alt="…" width="1280" class="…" />
+(cd deploy && npm ci)                   # wrangler only, from deploy/package-lock.json
+cp .dev.vars.example .dev.vars          # dev-only keys and Turnstile's always-pass test keys
+deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-orders --local
+deploy/node_modules/.bin/wrangler dev   # site + API on http://localhost:8787
 ```
 
-Pick the sizing that matches how the image is displayed:
+The admin API refuses every call without a valid Access JWT, so `/admin` shows its "sign in
+through Cloudflare Access" message locally. That is expected.
 
-- **Source is at least 2× its displayed size:** set `width` to 2× the largest CSS width (e.g.
-  `width="160"` for an 80px logo). You get a 1× and a 2× version.
-- **Image spans the layout responsively:** set `sizes` (e.g.
-  `sizes="(min-width: 1280px) 1100px, 100vw"`). You get a range of widths for the browser to
-  choose from.
-- **Source is smaller than 2× its display size:** use one width at the source size:
-  `src="#lib/assets/joincrosby.png?w=463"` **and** `sizes="463px"`. Without `sizes`, the
-  browser assumes `100vw` and the image renders larger than intended.
+## How orders work
 
-Mark the largest above-the-fold image `fetchpriority="high"` and leave out `loading="lazy"`
-on anything visible without scrolling. Assets used from script (like the game sprites) are
-imported normally (`import sprite from "#lib/assets/game/crosby.webp"`) so Vite fingerprints
-them and a missing file fails the build.
+1. A customer fills in the form on `/hoksi-haus`: painted banner, painted ball or custom 3D
+   print. 3D prints are limited to `MAX_3D_PRINT_COLORS` (2) colours, checked in the form and
+   again in the Worker (`orders/src/lib.rs`).
+2. The Worker verifies Turnstile, validates, encrypts the personal fields and stores the order.
+   It returns an order number and a status link (`/hoksi-haus/order-status#t=<token>`). Only a
+   hash of the token is stored.
+3. The customer can also find the order by order number and email (rate-limited, Turnstile, the
+   same answer whether the number or the email is wrong).
+4. In `/admin` the owner sees orders, changes status, writes notes and messages, and uploads
+   proofs. Photos are resized in the browser before upload; a proof may be at most 1.5 MB
+   (`MAX_PROOF_BYTES`; D1 values are capped at 2 MB) and 2000 px on its longest side.
+   A 3D proof is an STL that the admin page packs into a compact mesh (`app/src/mesh.rs`,
+   `MODEL_PROOF_TYPE`; positions quantized to 16 bits within the bounding box, indices
+   delta-encoded), so a 5 to 10 MB STL usually fits in 1.5 MB. The status page draws it with
+   WebGL 2 (`components/model_viewer.rs`, no libraries). Its data is wiped when the order is
+   completed or cancelled.
+5. The customer sees the proof on the status page and approves it or asks for changes.
+6. Media inquiries from `/collaborate` are stored the same way and listed in `/admin`.
 
-`<enhanced:img>` wraps each `<img>` in a `<picture>`. `app.css` sets `picture { display:
-contents }` and hides its `<source>` children so layouts behave as if the `<img>` were
-unwrapped.
+Endpoints are listed at the top of `orders/src/api.rs`.
 
-Only put files in `static/` when they need a stable, unhashed URL (PDFs, favicons, CNAME).
-GitHub Pages can't redirect, so renaming or removing anything there breaks existing links.
+### Personal data
 
-## Modern CSS and fallbacks
+- Name, email, phone, address, design notes, inquiry fields, messages and admin notes are
+  encrypted with **AES-256-GCM** before they reach D1. The key (`PII_ENC_KEY`) is a Worker
+  secret and never in the repo. Ciphertexts carry a key id so keys can be rotated.
+- The email is also stored as an **HMAC-SHA256** (`PII_HMAC_KEY`) so an order can be found by
+  email without decrypting anything. IPs used for rate limiting are stored only as HMACs.
+- Not encrypted today: order number, type, size, ball type, 3D print colour count and size,
+  dates, status, and the note on a proof. See "Open decisions".
 
-The site uses a few newer CSS features (`progress()` and `text-box` are Baseline 2026). Each
-has a fallback, so older browsers keep the previous look:
+### Confirmation emails
 
-- **`progress()` for fluid sizes.** The `fluid-text-*` classes in `app.css` grow text smoothly
-  from a 375px phone to the 1100px page width, instead of jumping at a breakpoint.
-  - Each class is named after the Tailwind sizes it replaces, and sits next to them on the
-    element (`fluid-text-4xl-5xl text-4xl md:text-5xl`). Browsers without `progress()` drop the
-    declaration and use those classes.
-  - Spacing that used `clamp()` with viewport units declares the `clamp()` first and a
-    `progress()` line after it that gives the same result between explicit screen widths.
-  - Don't combine `progress()` and `var()` in one declaration. An older browser would accept it
-    because of the `var()`, let it override the fallback, and then fail to compute it. Put
-    those behind `@supports` instead (see the Hoksi Haus carousel photo height).
-- **`text-box` trimming.** `.trim-text` trims a box's text to its cap height and baseline, so
-  it sits optically centered in buttons, pills and badges. It adds the trimmed
-  `(1lh - 1cap) / 2` back as vertical padding, so the element keeps its size.
-  - Set `--pad-y` to the element's own vertical padding, since this padding replaces it
-    (e.g. `py-2 [--pad-y:0.5rem]`).
-  - Use it on block containers: an inline-block button, or a `<span>` inside a flex button.
-    Text that's a loose part of a flex container isn't trimmed.
-  - It's inside `@supports (text-box: …)`, so older browsers keep the untrimmed text and
-    padding.
-- **`lh` units.** Spacing tied to the text is written in `lh`, with an `em` or `rem` value
-  declared first for older browsers. Examples are the letter's one-line gap between paragraphs
-  and the privacy page's paragraph and list spacing.
+With Resend configured (setup step 7a), the customer gets one email right after an order (order
+number and the private status link) or a media inquiry (its reference). Replies go to
+`EMAIL_REPLY_TO`. This is the only place a customer's email address leaves the Worker; it is sent
+to Resend once, for that email, and is not logged. A failed send never fails the request, and the
+confirmation screen shows the same details.
 
-The minifier keeps both declarations of each pair; check the built CSS if you change this.
+### Notification emails
 
-## Deployment
+When `NOTIFY_EMAIL = "on"`, the Worker sends the owner one short email per new order, new
+inquiry or customer reply: the reference, what happened and a link to `/admin`. It carries no
+customer details, and a failed send never fails the customer's request. Replies to customers are
+written by hand; the admin page has a "copy contact details" button for that. Sending needs
+Email Routing on the domain (setup step 7), so it stays `off` until that is set up. Without
+Email Routing, the same notices go through Resend when `NOTIFY_TO` is set (setup step 7a).
 
-Pushing to `main` triggers `.github/workflows/deploy.yml`, which installs the Rust wasm
-target and `wasm-bindgen`, runs `npm ci && npm run build`, uploads `build/` as a Pages artifact, and deploys it. The workflow uses the official
-GitHub Pages OIDC flow; the `pages: write` / `id-token: write` permissions are scoped to the
-deploy job.
+## Cloudflare setup
 
-Pull requests into `main` run the same build **without deploying** (the build job checks the
-PR merged with the current `main`), so a broken build shows up on the PR instead of in
-production.
+These are the steps that set up the live site. They are kept for rebuilding it on a new
+account; the current account is already set up.
 
-### GitHub Pages constraints
+1. **Account.** Create or sign in to a Cloudflare account (free plan).
+2. **D1.** `npx wrangler d1 create catchupwithalice-orders`, put the printed id in
+   `wrangler.toml` (`database_id`), then
+   `npx wrangler d1 migrations apply catchupwithalice-orders --remote`.
+3. **Secrets.** Generate keys with `openssl rand -base64 32` and set them. They never go in the
+   repo:
+   ```sh
+   npx wrangler secret put PII_ENC_KEY       # paste a fresh key
+   npx wrangler secret put PII_ENC_KEY_ID    # e.g. 1
+   npx wrangler secret put PII_HMAC_KEY      # paste a different fresh key
+   ```
+   Keep a copy of both keys in a password manager. Losing `PII_ENC_KEY` makes stored personal
+   data unreadable.
+4. **Deploy to workers.dev.** `npx wrangler deploy`. Note the
+   `catchupwithalice.<your-subdomain>.workers.dev` hostname.
+   Cloudflare's free build machine can't compile the Rust site inside its 20-minute limit, so
+   GitHub Actions builds it (`.github/workflows/cloudflare-build.yml`) and pushes the finished
+   output to the `cloudflare-deploy` branch. With automatic builds (Workers & Pages → Create →
+   Continue with GitHub), use Worker name `catchupwithalice`, no build command, production
+   branch `cloudflare-deploy`, and this deploy command, which also refuses to deploy any other
+   branch:
+   ```sh
+   test "$WORKERS_CI_BRANCH" = cloudflare-deploy && npx wrangler d1 migrations apply catchupwithalice-orders --remote && npx wrangler deploy
+   ```
+   Preview builds can stay off to save build minutes. To deploy by hand instead, run
+   `npx wrangler deploy` here: it builds first through `[build].command`.
+5. **Turnstile.** Dashboard → Turnstile → Add widget (Managed). Hostnames: the workers.dev
+   hostname now, `catchupwithalice.com` at cutover. Put the site key in `wrangler.toml`
+   (`TURNSTILE_SITE_KEY`) and the secret in with `npx wrangler secret put TURNSTILE_SECRET_KEY`.
+   Redeploy.
+6. **Cloudflare Access** (Zero Trust, free plan). Pick a team name.
+   - Testing on workers.dev: in the Worker's settings under Domains & Routes, turn on Cloudflare
+     Access for the workers.dev hostname and allow only your own email. This puts the whole test
+     site behind sign-in, which is fine before launch.
+   - Custom domain (at cutover): Access → Applications → Add → Self-hosted, hostname
+     `catchupwithalice.com`, paths `admin` and `api/admin/*`, policy "Allow" for your email.
+   - Copy the application's **Audience (AUD) tag** into `ACCESS_AUD` and the team domain
+     (`<team>.cloudflareaccess.com`) into `ACCESS_TEAM_DOMAIN` in `wrangler.toml`. Redeploy.
+     The Worker refuses admin calls while either is a placeholder.
+7. **Email Routing** (optional notices; the domain's DNS is already on Cloudflare, so this can
+   be done before the cutover). Email → Email Routing on `catchupwithalice.com`. Enabling it changes the domain's
+   MX records, so check first whether the domain already receives mail somewhere else. Add and
+   verify your address as a destination, uncomment the `[[send_email]]` binding in `wrangler.toml`, set `NOTIFY_FROM` (an address on the domain)
+   and `NOTIFY_TO` (the verified address) in the Worker's dashboard settings, and set
+   `NOTIFY_EMAIL = "on"` in `wrangler.toml`. Redeploy.
+7a. **Resend** (customer confirmations; free plan: 3,000 emails a month, 100 a day). Create a
+   Resend account, add the domain `mail.catchupwithalice.com` (the `EMAIL_FROM` domain in
+   `wrangler.toml`), and add the DNS records Resend lists in Cloudflare DNS for
+   `catchupwithalice.com` (DNS only, not proxied). They sit on the `mail` subdomain, so the
+   site and any mail on the root domain are untouched. Once Resend shows the domain as
+   verified, create an API key with sending access and set the secrets `RESEND_API_KEY`,
+   `EMAIL_REPLY_TO` and optionally `NOTIFY_TO` (Worker → Settings → Variables and Secrets, type
+   Secret). They take effect on the next request, no redeploy needed.
+8. **Cutover** (last, once the workers.dev site is approved): add `catchupwithalice.com` as a
+   custom domain on the Worker, add it to the Turnstile widget and the Access application, and
+   only then move DNS away from GitHub Pages. Done on December 5, 2026: `catchupwithalice.com`
+   and `www` (a 301 to the bare domain) point at the Worker, and the old GitHub Pages DNS
+   records are gone.
 
-Because the host serves static files only, keep these in mind:
+### Rotating the encryption key
 
-- **No custom HTTP headers** — no `Cache-Control`, no CSP or redirects at the server. Use
-  `<meta>` / `<link rel="preload">` in `app.html` instead, and hashed filenames for cache-busting.
-- **Custom domain** — `static/CNAME` (`catchupwithalice.com`) and `static/.nojekyll` must stay
-  in `static/`. Leave `BASE_PATH` empty (custom domain serves from root).
-- **Routing** — `/about` is served from `about.html`; unknown paths fall through to `404.html`.
+1. `npx wrangler secret put PII_ENC_KEY_PREV` with the current key, and `PII_ENC_KEY_PREV_ID`
+   with its id.
+2. Set a new `PII_ENC_KEY` and a new `PII_ENC_KEY_ID`.
+3. In `/admin`, run the encryption key rotation (it calls `POST /api/admin/rotate-keys` until
+   every count is 0).
+4. Delete `PII_ENC_KEY_PREV` and `PII_ENC_KEY_PREV_ID`.
 
-### SEO
+Don't rotate `PII_HMAC_KEY`: email lookups for existing orders would stop matching.
 
-- Every page renders a `<Seo>` component (`src/lib/Seo.svelte`) with its own title,
-  description and canonical URL, plus Open Graph / Twitter tags pointing at
-  `static/og-image.jpg` (1200×630, from the book's starry-night spread). Change site-wide
-  values (URL, share image, author/book details) in `src/lib/seo.js`.
-- Structured data (JSON-LD): `WebSite` + `Person` + `Book` (with ISBN) on the home page, `Book` on `/book`,
-  `ProfilePage` on `/about`.
-- `/book` keeps its description in artwork, so the image has a screen-reader-only transcript
-  (linked with `aria-describedby`) that crawlers can read. Update the transcript if the
-  artwork changes.
-- `/about`'s hello letter is real text in `src/routes/about/+page.svelte`, styled to look like
-  the original artwork: Lora on cream paper, with "Hello." and the signature in Ms Madi. Both
-  fonts are self-hosted and load only on that page. Edit the wording there directly.
-- `sitemap.xml` is generated at build time and referenced from `static/robots.txt`. Add new
-  public pages to the list in `src/routes/sitemap.xml/+server.js`.
-- `/shop` is `noindex` until it has real content.
+## Configuration
 
-## Security & privacy
+| Name | Where | Purpose |
+| ---- | ----- | ------- |
+| `TURNSTILE_SITE_KEY` | `wrangler.toml` vars | Public Turnstile key |
+| `TURNSTILE_SECRET_KEY` | secret | Turnstile verification |
+| `PII_ENC_KEY`, `PII_ENC_KEY_ID` | secret | AES-256-GCM key and its id |
+| `PII_ENC_KEY_PREV`, `PII_ENC_KEY_PREV_ID` | secret | Only during a key rotation |
+| `PII_HMAC_KEY` | secret | Email lookup and IP hashing |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | vars | Access JWT verification |
+| `NOTIFY_EMAIL` | `wrangler.toml` vars | Owner notices through Email Routing (`on`) or Resend (anything else) |
+| `NOTIFY_FROM`, `NOTIFY_TO` | dashboard (secret preferred) | Owner notices: sender (Email Routing only) and recipient; kept across deploys by `keep_vars` |
+| `EMAIL_FROM` | vars | Sender for Resend emails, on the domain verified there |
+| `RESEND_API_KEY`, `EMAIL_REPLY_TO` | secret | Customer confirmation emails; reply address |
+| `MAX_3D_PRINT_COLORS`, `MAX_PROOF_BYTES`, `RUSH_DAYS`, ... | `orders/src/lib.rs` | Shared limits |
 
-This is a static site with a narrow attack surface. No user input reaches the DOM (no forms,
-no `fetch`, no reading of URL params), no `{@html}`, and all external links carry
-`rel="noopener noreferrer"`. The only embedded third party is the MailerLite signup iframe,
-whose `src` is hardcoded. No analytics or trackers are bundled, and **fonts are self-hosted**
-(`@fontsource`, bundled at build) rather than fetched from Google — so apart from the home
-page's MailerLite popup, no visitor data leaves for a third party and the site stays
-cookieless. The Hoksi Haus order form is a link to Google Forms, not an embed. `/privacy`
-describes every data flow (GitHub Pages' IP logging, the game's best score in `localStorage`,
-the newsletter popup, the order form); update it whenever one changes. The sole hardening gap
-is the absence of a Content-Security-Policy `<meta>` tag (GitHub Pages can't set CSP headers).
+## Open decisions
 
-## License
-
-© Alice Foronda. All rights reserved. Site content and artwork are not licensed for reuse.
+- The old Google Form's full option lists for ball type, delivery and payment weren't visible;
+  the form offers the values seen in past responses, plus "Other" for the ball.
+- Status links never expire, and each successful lookup issues a new one.
+- Whether proof notes and 3D print details should also be encrypted.
+- Responsive image `srcset` from the SvelteKit build was not ported; images are served as-is.
+- `TODO(privacy)` and `TODO(copy)` comments mark text that needs the owner's wording.

@@ -1,0 +1,15 @@
+[package]
+name = "orders"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Shared by the site and the Worker: API request/response types, serialization and validation. No server-only code."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

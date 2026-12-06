@@ -1,0 +1,20 @@
+/* Freebies page (app/src/pages/freebies.rs), from the <style> block of
+   src/routes/freebies/+page.svelte */
+.game-promo-title {
+  text-shadow: 2px 3px 0 #7c2b28;
+}
+
+.game-promo:hover .play-btn {
+  background-color: #a51f08;
+}
+
+/* 0.7rem apart on screens up to 431px wide, growing to 1.4rem at 862px */
+.coloring-grid {
+  gap: clamp(0.7rem, 2.6vw, 1.4rem);
+  gap: calc(0.7rem + 0.7rem * progress(100vw, 431px, 862px));
+}
+
+/* the site-wide hover zoom on images would jostle the sprites */
+.game-promo img:hover {
+  transform: none;
+}

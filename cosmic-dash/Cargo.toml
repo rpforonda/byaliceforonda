@@ -6,11 +6,14 @@ publish = false
 description = "Crosby's Cosmic Dash: the game engine (simulation + canvas drawing), compiled to WebAssembly"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["rlib"]
+
+[lints]
+workspace = true
 
 [dependencies]
 # Must match the wasm-bindgen CLI version exactly (see the `wasm` script in package.json).
-wasm-bindgen = "=0.2.129"
+wasm-bindgen = "=0.2.130"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
   "CanvasGradient",
@@ -19,9 +22,3 @@ web-sys = { version = "0.3", features = [
   "TextMetrics",
 ] }
 
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true

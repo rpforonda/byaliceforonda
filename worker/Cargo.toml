@@ -1,0 +1,42 @@
+[package]
+name = "worker-api"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Cloudflare Worker: serves the built site and the /api order endpoints (D1 storage, Turnstile)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+orders = { path = "../orders" }
+# Personal data encryption and keyed hashes (crypto.rs)
+aes-gcm = "0.10"
+hmac = "0.12"
+getrandom = "0.2"
+subtle = "2.6"
+serde.workspace = true
+serde_json.workspace = true
+async-trait = "0.1"
+base64 = "0.22"
+# Invoice PDFs (pure Rust, no fonts embedded: the standard Helvetica)
+pdf-writer = "0.13"
+# Reads the signature font's widths for the PDF.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+sha2 = "0.10"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# getrandom reads crypto.getRandomValues on wasm32
+getrandom = { version = "0.2", features = ["js"] }
+worker = { version = "0.9", features = ["d1"] }
+futures-util = { version = "0.3", default-features = false }
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+# Signs test tokens and stands in for Web Crypto in tests; not in the deployed Worker.
+rsa = { version = "0.9", features = ["sha2"] }
