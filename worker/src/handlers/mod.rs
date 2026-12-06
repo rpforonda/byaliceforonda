@@ -25,6 +25,7 @@ use crate::store::*;
 use crate::time::{Clock, add_days, rfc3339, utc_date};
 use crate::turnstile::Turnstile;
 use orders::api::*;
+use orders::filament::FilamentList;
 use orders::form::{Delivery, FieldError, OrderKind, OrderRequest};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,8 @@ pub const MAX_FEEDBACK_BYTES: usize = 96 * 1024;
 pub const MAX_ADMIN_NOTES_CHARS: usize = 10_000;
 /// Settings key of the price list.
 const PRICE_LIST_KEY: &str = "price_list";
+/// Settings key of the filament list (JSON `FilamentList`); unset until first saved.
+const FILAMENTS_KEY: &str = "filaments";
 /// Settings key of the gallery list (JSON `Vec<GalleryPhoto>`); unset until first edited.
 const GALLERY_KEY: &str = "gallery";
 pub const MAX_PROOF_NOTE_CHARS: usize = 500;
@@ -564,6 +567,7 @@ impl Ctx<'_> {
             needed_by: o.needed_by.clone(),
             banner_size: o.banner_size,
             ball_type: o.ball_type,
+            print_material: o.print_material.clone(),
             print_colors: o.print_colors.clone(),
             rush: o.rush,
             signed_at: row.signed_at.clone(),
@@ -618,6 +622,14 @@ impl Ctx<'_> {
     async fn gallery(&self) -> R<Option<Vec<GalleryPhoto>>> {
         let saved = self.store.setting(GALLERY_KEY).await.map_err(store_err)?;
         Ok(saved.and_then(|v| serde_json::from_str(&v).ok()))
+    }
+
+    /// The saved filament list, or an empty one when none is saved (or it can't be read).
+    async fn filaments(&self) -> R<FilamentList> {
+        let saved = self.store.setting(FILAMENTS_KEY).await.map_err(store_err)?;
+        Ok(saved
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
     }
 
     /// The saved price list, or the defaults when none is saved (or it can't be read).
@@ -760,6 +772,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             },
         )),
         ("GET", ["api", "prices"]) => Ok(json(200, &ctx.price_list().await?.public())),
+        ("GET", ["api", "filaments"]) => Ok(json(200, &ctx.filaments().await?.public())),
         ("GET", ["api", "gallery"]) => Ok(json(200, &ctx.gallery().await?)),
         ("GET", ["api", "gallery", id]) => gallery_image(ctx, id).await,
         ("GET", ["api", "stats"]) => crate::analytics::public(ctx).await,
@@ -774,6 +787,7 @@ async fn route(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> {
             ["api", "config"]
             | ["api", "availability"]
             | ["api", "prices"]
+            | ["api", "filaments"]
             | ["api", "gallery"]
             | ["api", "gallery", _]
             | ["api", "stats"]

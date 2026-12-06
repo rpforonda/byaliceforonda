@@ -167,6 +167,21 @@ pub(super) async fn admin(
                 .map_err(store_err)?;
             Ok(json(200, &p))
         }
+        ("GET", ["filaments"]) => Ok(json(200, &ctx.filaments().await?)),
+        ("PUT", ["filaments"]) if is_json() => {
+            let list: FilamentList = parse_json(req)?;
+            let list = list.tidy();
+            let problems = list.validate();
+            if !problems.is_empty() {
+                return Err(error(400, &problems.join(" ")));
+            }
+            let v = serde_json::to_string(&list).map_err(|e| internal("json", e))?;
+            ctx.store
+                .set_setting(FILAMENTS_KEY, &v, &ctx.now())
+                .await
+                .map_err(store_err)?;
+            Ok(json(200, &list))
+        }
         ("PUT", ["gallery"]) if is_json() => admin_save_gallery(ctx, req).await,
         ("POST", ["gallery", "images"]) if is_json() => admin_upload_gallery_image(ctx, req).await,
         ("POST", ["rotate-keys"]) => rotate(ctx).await,
@@ -185,7 +200,7 @@ pub(super) async fn admin(
                 body: Vec::new(),
             })
         }
-        ("PUT", ["prices"] | ["gallery"])
+        ("PUT", ["prices"] | ["filaments"] | ["gallery"])
         | ("POST", ["gallery", "images"])
         | ("PATCH", ["orders", _] | ["inquiries", _])
         | ("POST", ["orders", _, "messages"] | ["orders", _, "proofs"]) => Err(error(

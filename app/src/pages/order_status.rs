@@ -97,6 +97,9 @@ pub(crate) fn order_rows(o: &OrderStatusView) -> Vec<(&'static str, String)> {
     if let Some(ball) = o.ball_type {
         rows.push(("Ball", ball_label(ball).to_string()));
     }
+    if !o.print_material.is_empty() {
+        rows.push(("Filament", o.print_material.clone()));
+    }
     if !o.print_colors.is_empty() {
         rows.push(("Print colors", o.print_colors.join(", ")));
     }
@@ -920,14 +923,22 @@ fn print_price(ctx: Ctx, proof_id: i64) -> Vec<orders::api::InvoiceItem> {
 fn PrintDetails(ctx: Ctx, proof_id: i64, print: orders::api::PrintProof) -> impl IntoView {
     let colors = ctx.order.with_untracked(|o| {
         o.as_ref()
-            .map(|o| o.print_colors.join(" and "))
+            .map(|o| {
+                let colors = o.print_colors.join(" and ");
+                match (o.print_material.is_empty(), colors.is_empty()) {
+                    (false, false) => format!("Filament: {} in {colors}.", o.print_material),
+                    (false, true) => format!("Filament: {}.", o.print_material),
+                    (true, false) => format!("Colours: {colors}."),
+                    (true, true) => String::new(),
+                }
+            })
             .unwrap_or_default()
     });
     view! {
         <div class="mt-3 rounded-xl border-2 border-[#3c1f08]/25 bg-white p-4">
             <p class="font-bold">"The final print of your approved model"</p>
             <p class="mt-1">{format!("{}, from the printer's estimate.", print.summary())}</p>
-            {(!colors.is_empty()).then(|| view! { <p class="mt-1">{format!("Colours: {colors}.")}</p> })}
+            {(!colors.is_empty()).then(|| view! { <p class="mt-1">{colors}</p> })}
             {move || {
                 let items = print_price(ctx, proof_id);
                 if items.is_empty() {

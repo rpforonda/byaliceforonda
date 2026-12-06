@@ -738,6 +738,9 @@ pub struct OrderStatusView {
     pub needed_by: String,
     pub banner_size: Option<BannerSize>,
     pub ball_type: Option<BallType>,
+    /// 3D print only: the filament type, e.g. "PETG"; empty when none was chosen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub print_material: String,
     pub print_colors: Vec<String>,
     pub rush: bool,
     pub proofs: Vec<ProofView>,
