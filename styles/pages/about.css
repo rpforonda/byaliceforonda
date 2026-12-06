@@ -1,5 +1,43 @@
 /* About page (app/src/pages/about.rs), from the <style> block of src/routes/about/+page.svelte */
 
+/* The photo shows on arrival, then fades out as the letter fades in over the same spot: both
+   sit in one grid cell, at the top of the page. */
+.about-swap {
+  display: grid;
+  justify-items: center;
+  align-items: start;
+}
+
+.about-swap > * {
+  grid-area: 1 / 1;
+}
+
+/* its own size at most, and within the screen below the header */
+.about-photo {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100svh - var(--header, 0px) - 2rem);
+  border-radius: 1rem;
+  box-shadow: 0 18px 40px rgba(58, 26, 20, 0.25);
+  pointer-events: none;
+  animation: fade-out 0.8s ease-in 1.4s both;
+}
+
+.about-letter {
+  animation: fade-in 0.8s ease-out 1.6s both;
+}
+
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
 /* the cream paper and deep red ink of the original letter artwork */
 .letter {
   width: 100%;

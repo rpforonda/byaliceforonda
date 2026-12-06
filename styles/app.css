@@ -229,20 +229,6 @@ main > section:not(:only-of-type) ~ section {
   }
 }
 
-/* Content that follows a pinned PageBackdrop (about) starts near the bottom of the first
-   screen, so the photo shows on arrival; the content then scrolls up over it. */
-.over-backdrop {
-  padding-top: calc((100svh - var(--header)) * 0.8);
-}
-
-/* ...except after a natural-size PageBackdrop on phones, which sits in the page above the
-   content instead of behind it */
-@media (max-width: 767px) {
-  .page-backdrop.natural + .over-backdrop {
-    padding-top: 0;
-  }
-}
-
 /* Content that starts at the top over a pinned PageBackdrop (book) fades in after a moment, so
    the photo shows briefly first. */
 .fade-in-late {

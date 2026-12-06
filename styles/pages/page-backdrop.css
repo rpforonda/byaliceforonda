@@ -11,28 +11,3 @@
   height: 100%;
   object-fit: cover;
 }
-
-.page-backdrop.natural {
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-}
-
-/* its own size at most, and within the screen below the header (minus the 1rem padding) */
-.page-backdrop.natural .page-backdrop-image {
-  width: auto;
-  height: auto;
-  max-width: calc(100vw - 2rem);
-  max-height: calc(100svh - var(--header, 0px) - 2rem);
-  border-radius: 1rem;
-  box-shadow: 0 18px 40px rgba(58, 26, 20, 0.25);
-}
-
-/* On phones a natural-size photo is too small to pin: it sits at the top of the page instead,
-   and the content follows it directly (app.css drops .over-backdrop's gap after it). */
-@media (max-width: 767px) {
-  .page-backdrop.natural {
-    position: relative;
-    inset: auto;
-  }
-}
