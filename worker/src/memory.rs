@@ -1,7 +1,7 @@
 //! In-memory [`Store`] for tests and native runs. Mirrors the D1 schema's behaviour (unique
 //! order numbers, newest-first lists).
 
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow, superseded};
 use crate::store::*;
 use async_trait::async_trait;
 use orders::analytics::Platform;
@@ -598,14 +598,22 @@ impl AnalyticsStore for MemoryStore {
         values: &[(String, f64)],
         _source: &str,
         _now: &str,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<Vec<String>> {
         let mut s = self.state.borrow_mut();
-        for (m, v) in values {
-            s.analytics
-                .daily
-                .insert((platform.key(), day.into(), m.clone()), *v);
+        let daily = &mut s.analytics.daily;
+        let stored: Vec<(&str, f64)> = daily
+            .iter()
+            .filter(|((p, d, _), _)| *p == platform.key() && d == day)
+            .map(|((_, _, m), v)| (m.as_str(), *v))
+            .collect();
+        let removed = superseded(&stored, values);
+        for m in &removed {
+            daily.remove(&(platform.key(), day.into(), m.clone()));
         }
-        Ok(())
+        for (m, v) in values {
+            daily.insert((platform.key(), day.into(), m.clone()), *v);
+        }
+        Ok(removed)
     }
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>> {
         Ok(self
