@@ -1,5 +1,5 @@
-//! The privacy page. Ported from `src/routes/privacy/+page.svelte` and updated for the
-//! Cloudflare setup (hosting, the order Worker + D1, encryption, Turnstile); its styles are in
+//! The privacy page: who runs the site, which services see your details, what each form
+//! collects, why, on what legal basis and for how long. Its styles are in
 //! `styles/pages/privacy.css`.
 use crate::components::mail_link::MailLink;
 use crate::seo::{PageMeta, use_title};
@@ -9,12 +9,31 @@ pub fn meta() -> PageMeta {
     PageMeta::new(
         "/privacy",
         "Privacy | Alice Foronda",
-        "What happens to your information on catchupwithalice.com: no cookies or analytics of its own, plus how the newsletter, collaboration inquiries and Hoksi Haus requests handle your details.",
+        "What happens to your information on catchupwithalice.com: who runs the site, which services see your details, and what the newsletter, collaboration inquiries and Hoksi Haus orders collect and keep.",
     )
 }
 
 const CLOUDFLARE_PRIVACY_URL: &str = "https://www.cloudflare.com/privacypolicy/";
 const RESEND_PRIVACY_URL: &str = "https://resend.com/legal/privacy-policy";
+const MAILERLITE_PRIVACY_URL: &str = "https://www.mailerlite.com/legal/privacy-policy";
+const GOOGLE_PRIVACY_URL: &str = "https://policies.google.com/privacy";
+
+/// One service the site uses: its name, what it does for the site, and its privacy policy.
+#[component]
+fn Provider(name: &'static str, role: &'static str, url: &'static str) -> impl IntoView {
+    view! {
+        <li>
+            <strong>{name}</strong>
+            ": "
+            {role}
+            " ("
+            <a href=url target="_blank" rel="noopener noreferrer">
+                "privacy policy"
+            </a>
+            ")"
+        </li>
+    }
+}
 
 #[component]
 pub fn Page() -> impl IntoView {
@@ -25,170 +44,160 @@ pub fn Page() -> impl IntoView {
                 <h1 class="fluid-text-4xl-5xl text-center text-4xl font-black lowercase tracking-[0.04em] text-[#3a1a14] md:text-5xl">
                     "privacy"
                 </h1>
-                // Update to the switch-over date when catchupwithalice.com moves to this site.
-                <p class="mt-2 text-center text-sm">"Last updated December 2, 2026"</p>
+                <p class="mt-2 text-center text-sm">"Last updated December 6, 2026"</p>
 
                 <p class="mt-8">
-                    "This page explains what happens to your information when you visit catchupwithalice.com, \
-                     sign up for the newsletter, send a collaboration inquiry or request something from Hoksi Haus. \
-                     The site is run by Alice Foronda."
+                    "This page explains what happens to your information when you visit \
+                     catchupwithalice.com, sign up for the newsletter, send a collaboration inquiry or \
+                     order from Hoksi Haus."
                 </p>
 
-                <h2>"browsing this site"</h2>
+                <h2>"who's responsible"</h2>
+                <p>
+                    "catchupwithalice.com is run by Alice Foronda. Hoksi Haus orders are handled by \
+                     Hoksi Haus. For any question about your data, email " <MailLink /> "."
+                </p>
+
+                <h2>"the short version"</h2>
                 <ul>
+                    <li>"The site sets no cookies of its own and has no analytics, ads or tracking."</li>
+                    <li>"Its fonts and images come from the site itself, not from Google or others."</li>
                     <li>
-                        "The site's own pages set no cookies and have no analytics, ads or tracking. The \
-                         services named below (Cloudflare's spam check on the forms, and MailerLite's sign-up \
-                         window if you open it) may set their own cookies, for their purposes only."
+                        "What you send in a form is used only to answer you and do what you asked. It's \
+                         never sold or used for marketing."
                     </li>
                     <li>
-                        "Its fonts and images are served from the site itself, not from Google or other services."
-                    </li>
-                    <li>
-                        "The site is hosted on Cloudflare, which processes every visitor's IP address to \
-                         deliver the pages and protect the site from attacks (see "
-                        <a href=CLOUDFLARE_PRIVACY_URL target="_blank" rel="noopener noreferrer">
-                            "Cloudflare's privacy policy"
-                        </a> ")."
-                    </li>
-                    <li>
-                        "When you send a form or open an order's status page, the site's server keeps a \
-                         short technical log of the request for up to 7 days, to find and fix faults. The log \
-                         may name your order number or inquiry reference, but not your name, contact details \
-                         or answers."
+                        "Your name, contact details, design notes, messages, proofs and signature are \
+                         stored encrypted."
                     </li>
                 </ul>
 
-                <h2>"crosby's cosmic dash"</h2>
+                <h2>"services the site uses"</h2>
+                <ul>
+                    <Provider
+                        name="Cloudflare"
+                        role="hosts the site and stores form answers. It sees every visitor's IP address \
+                              to deliver pages and block attacks, and runs the spam check on the forms, \
+                              which may set its own cookie. Short error logs are kept for up to 7 days."
+                        url=CLOUDFLARE_PRIVACY_URL
+                    />
+                    <Provider
+                        name="Resend"
+                        role="sends the site's emails: order and inquiry confirmations, status links and \
+                              invoices. It receives your email address and the email's text."
+                        url=RESEND_PRIVACY_URL
+                    />
+                    <Provider
+                        name="MailerLite"
+                        role="runs the newsletter. Its sign-up window loads only when you open it, and \
+                              may set its own cookies."
+                        url=MAILERLITE_PRIVACY_URL
+                    />
+                    <Provider
+                        name="Google (Gmail)"
+                        role="Hoksi Haus's email inbox. It holds emails you send to Hoksi Haus and a copy \
+                              of each invoice."
+                        url=GOOGLE_PRIVACY_URL
+                    />
+                </ul>
                 <p>
-                    "The game saves your best score in your browser's local storage. It stays on your device and \
-                     is never sent anywhere. Sharing a score uses your device's own share menu, so it only goes \
-                     where you choose to send it."
+                    "Cloudflare, Resend and Google are US companies, so your data may be handled in the \
+                     US. Each says it is certified under the EU-US Data Privacy Framework and also uses \
+                     the EU's standard contractual clauses, the safeguards the GDPR requires for this."
                 </p>
 
-                <h2>"newsletter"</h2>
-                <p>
-                    "On the book page, the \"Join Crosby's Crew\" button opens a sign-up window. It's provided \
-                     by MailerLite, so your browser connects to MailerLite only when you open the window; \
-                     MailerLite may set its own cookies inside it. If you sign up, MailerLite stores your email address so Alice can send you \
-                     the newsletter. Every email has an unsubscribe link. See "
-                    <a
-                        href="https://www.mailerlite.com/legal/privacy-policy"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        "MailerLite's privacy policy"
-                    </a>
-                    "."
-                </p>
-
-                <h2>"hoksi haus requests"</h2>
-                <p>
-                    "The " <a href="/hoksi-haus">"Hoksi Haus"</a>
-                    " order form sends your answers to the site's own server (a Cloudflare Worker), which \
-                     stores them in a Cloudflare D1 database. This covers painted banners, painted balls \
-                     and 3D prints. Your name, email address, phone number, address \
-                     and design notes are encrypted when they're stored."
-                </p>
-                <p>
-                    "To block spam, the order form and the collaboration inquiry form use Cloudflare Turnstile. \
-                     Only on the Hoksi Haus, order-status and collaborate pages, your browser loads a script from challenges.cloudflare.com to check that a person, \
-                     not a bot, is sending the form (see "
-                    <a href=CLOUDFLARE_PRIVACY_URL target="_blank" rel="noopener noreferrer">
-                        "Cloudflare's privacy policy"
-                    </a> ")."
-                </p>
-                <p>
-                    "Right after you send an order or a collaboration inquiry, the site emails you a \
-                     confirmation with your order number and status link, or your inquiry's reference. That \
-                     email is sent through Resend, an email delivery service, which receives your email address \
-                     and the confirmation's text to deliver it (see "
-                    <a href=RESEND_PRIVACY_URL target="_blank" rel="noopener noreferrer">
-                        "Resend's privacy policy"
-                    </a> ")."
-                </p>
+                <h2>"hoksi haus orders"</h2>
                 <ul>
                     <li>
                         <strong>"What's collected:"</strong>
-                        " what you'd like made (a banner, a painted ball or a 3D print), your name, email \
-                         address, phone number (optional), your address if you'd like it delivered, the date \
-                         you need it, the occasion, your design ideas, whether you need it within a week, and \
-                         how you'd like to receive it and pay. Depending on what you order, also the banner \
-                         size, the kind of ball and whether Hoksi Haus should buy it, or the 3D print's size and colours. You also say whether Hoksi Haus may photograph your order and share the \
-                         photos on social media."
+                        " what you'd like made and its details (size, colours, the kind of ball), your \
+                         name, email, phone number (optional), your address if you want delivery, the \
+                         date you need it, the occasion, your design ideas, rush, pick-up or delivery, \
+                         how you'll pay, and whether Hoksi Haus may share photos of your order."
                     </li>
                     <li>
-                        <strong>"Why:"</strong>
-                        " only to reply to your request, agree the design, price and date, and \
-                         make what you ordered. It's never sold or used for marketing."
+                        <strong>"Messages, proofs and signing:"</strong>
+                        " the messages and proofs on your order's status page, and the signature you \
+                         give when you approve a proof, are stored with your order. The signed agreement \
+                         is printed on your invoice, which is emailed to you."
                     </li>
                     <li>
-                        <strong>"Messages and proofs:"</strong>
-                        " the messages, change requests and proof images on your order's status page are \
-                         stored encrypted, like the rest of your order. A 3D print's proof model is deleted \
-                         as soon as the order is completed or cancelled."
-                    </li>
-                    <li>
-                        <strong>"Signing and invoice:"</strong>
-                        " when you approve a proof, you sign the sales agreement by drawing or typing your \
-                         signature. Your signature, the name you type and the time are stored encrypted with \
-                         the order. They're printed on the signed agreement that comes with your invoice, a PDF \
-                         emailed to you through Resend with the prices Hoksi Haus set. Hoksi Haus gets a \
-                         copy of every invoice by email and keeps it for its records, as German tax law \
-                         requires."
+                        <strong>"Why and on what basis:"</strong>
+                        " to agree the details, make and hand over your order (to carry out the order you \
+                         asked for, GDPR Art. 6(1)(b)). Sharing photos of your order only if you said yes \
+                         (your consent, Art. 6(1)(a)); you can withdraw it at any time by email. Keeping \
+                         invoices because tax law requires it (Art. 6(1)(c))."
                     </li>
                     <li>
                         <strong>"Your status link:"</strong>
-                        " it works for " {orders::TOKEN_TTL_DAYS} " days. If you ask for new links, they're \
-                         emailed to the address on the order and the old ones stop working."
+                        " works for " {orders::TOKEN_TTL_DAYS} " days. A new link, sent to the email on \
+                         the order, replaces the old ones."
                     </li>
                     <li>
                         <strong>"How long it's kept:"</strong>
-                        " an order is deleted automatically " {orders::RETAIN_CLOSED_ORDER_DAYS} " days after \
-                         it's completed or cancelled, and any order is deleted after "
-                        {orders::RETAIN_ANY_ORDER_DAYS} " days without a change. You can ask for it to be \
-                         deleted sooner. Cloudflare's database backups keep deleted data for up to 30 days, \
-                         and Resend keeps copies of the emails it delivered for its own retention period."
+                        " an order is deleted automatically " {orders::RETAIN_CLOSED_ORDER_DAYS} " days \
+                         after it's completed or cancelled, or after " {orders::RETAIN_ANY_ORDER_DAYS}
+                        " days without a change. A 3D model proof is deleted as soon as the order closes. \
+                         Invoices are kept as long as German tax law requires. You can ask for anything \
+                         else to be deleted sooner."
                     </li>
                     <li>
-                        <strong>"Children under 13:"</strong>
-                        " please ask a parent or guardian to send the request for \
-                         you."
+                        <strong>"Under 13:"</strong>
+                        " please ask a parent or guardian to send the request for you."
                     </li>
                 </ul>
 
                 <h2>"collaboration inquiries"</h2>
-                <p>
-                    "The inquiry form on the " <a href="/collaborate">"collaborate"</a>
-                    " page is for companies and media who'd like to work with Alice. It sends your answers to \
-                     the same server as the order form, which stores them in the same Cloudflare D1 database, \
-                     encrypted when they're stored, just like orders. It's protected by Cloudflare Turnstile, as \
-                     described above."
-                </p>
                 <ul>
                     <li>
                         <strong>"What's collected:"</strong>
-                        " your name, email address, company or brand, and your message, plus your company's \
-                         website, budget and timeline if you give them."
+                        " your name, email, company or brand and message, and your website, budget and \
+                         timeline if you give them."
                     </li>
                     <li>
-                        <strong>"Why:"</strong>
-                        " only to reply to your inquiry and discuss a possible collaboration. It's never sold or \
-                         used for marketing."
+                        <strong>"Why and on what basis:"</strong>
+                        " to reply and discuss working together (steps toward an agreement you asked \
+                         about, GDPR Art. 6(1)(b))."
                     </li>
                     <li>
                         <strong>"How long it's kept:"</strong>
-                        " an inquiry is deleted automatically " {orders::RETAIN_INQUIRY_DAYS} " days after its \
-                         last change, or sooner if you ask. Backups keep it for up to 30 days after that."
+                        " deleted automatically " {orders::RETAIN_INQUIRY_DAYS} " days after its last \
+                         change, or sooner if you ask."
                     </li>
                 </ul>
 
-                <h2>"your choices"</h2>
+                <h2>"newsletter"</h2>
                 <p>
-                    "You can ask to see, correct or delete the details you sent with a Hoksi Haus request by \
-                     emailing Hoksi Haus at " <MailLink /> ". For a collaboration inquiry, reply to the \
-                     confirmation email you received after sending it. To leave the newsletter, use the unsubscribe link in any email. \
-                     If you live in the EU or UK, you can also complain to your local data protection authority."
+                    "If you join Crosby's Crew on the book page, MailerLite keeps your email address so \
+                     Alice can send you the newsletter (your consent, GDPR Art. 6(1)(a)). Every email has \
+                     an unsubscribe link, and unsubscribing withdraws your consent."
+                </p>
+
+                <h2>"spam checks and security"</h2>
+                <p>
+                    "Delivering the site, blocking attacks, the spam check on the forms and limiting how \
+                     often a form can be sent all rely on keeping the site working and safe (legitimate \
+                     interest, GDPR Art. 6(1)(f)). For the limit, the site keeps only a scrambled form of \
+                     your network address, deleted within a day."
+                </p>
+
+                <h2>"crosby's cosmic dash"</h2>
+                <p>
+                    "The game keeps your best score on your own device. It's never sent anywhere."
+                </p>
+
+                <h2>"backups"</h2>
+                <p>
+                    "Cloudflare's database backups keep deleted data for up to 30 days. Resend keeps copies \
+                     of the emails it delivered for its own retention period."
+                </p>
+
+                <h2>"your rights"</h2>
+                <p>
+                    "You can ask to see, correct, delete or receive a copy of your data, to limit its use, \
+                     or object to it. Email " <MailLink /> ", or for a collaboration inquiry, reply to its \
+                     confirmation email. You can also complain to a data protection authority, for example \
+                     the one where you live."
                 </p>
 
                 <h2>"other sites"</h2>
