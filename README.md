@@ -22,7 +22,7 @@ merge. GitHub Pages no longer serves the site.
 | Backend    | `worker/`: Rust on Cloudflare Workers (`workers-rs`), only for `/api/*` |
 | Data       | Cloudflare D1 `DB` (orders, proofs, messages, inquiries, prices, filaments, gallery, blocked days, rate limits) and a second D1, `ANALYTICS_DB`, for social stats (both in `wrangler.toml`) |
 | Static     | Workers Static Assets serve `dist/`; the Worker only runs for `/api/*` |
-| Spam       | Cloudflare Turnstile, verified by the Worker before anything is stored, plus honeypots and per-IP rate limits |
+| Spam       | Cloudflare Turnstile, verified by the Worker before an order or inquiry is stored, plus honeypots and per-network rate limits |
 | Admin auth | Cloudflare Access in front of `/admin` and `/api/admin/*`; the Worker also verifies the Access JWT on every admin call |
 | Email      | Resend: customer confirmations, status links, invoices and owner notices (Email Routing `send_email` is supported but off) |
 
@@ -71,8 +71,9 @@ deploy/node_modules/.bin/wrangler d1 migrations apply catchupwithalice-analytics
 deploy/node_modules/.bin/wrangler dev   # site + API on http://localhost:8787
 ```
 
-CI (`.github/workflows/ci.yml`) runs these tests plus formatting and Clippy on every push and
-pull request that touches code:
+CI (`.github/workflows/ci.yml`) runs these tests plus formatting and Clippy on pushes to `main`
+and `claude/leptos-cloudflare` and on pull requests, skipping changes that touch only docs or
+Markdown:
 
 ```sh
 cargo fmt --all --check
@@ -91,16 +92,20 @@ through Cloudflare Access" message locally. That is expected.
 1. A customer fills in the form on `/hoksi-haus`: painted banner, painted ball, custom 3D
    print or custom artwork. Days that orders hold or that the owner blocked can't be picked
    (`GET /api/availability`), and the Worker refuses them too. 3D prints are limited to
-   `MAX_3D_PRINT_COLORS` (2) colours (`orders/src/lib.rs`). Once the admin page lists
-   filaments, the 3D form offers only those types and the colours in stock, and the Worker
-   accepts only those.
-2. The Worker verifies Turnstile, validates, encrypts the personal fields and stores the order.
+   `MAX_3D_PRINT_COLORS` (2) colours (`orders/src/lib.rs`). Once at least one filament
+   colour on the admin page is marked in stock, the 3D form offers only the types and colours in
+   stock, and the Worker accepts only those. Until then the form takes colours as free text.
+2. The Worker counts the request against a rate limit (the counter is written even if the
+   Turnstile check then fails), verifies Turnstile, validates, encrypts the personal fields and
+   stores the order.
    It returns an order number and a status link (`/hoksi-haus/order-status#t=<token>`). Only a
    hash of the token is stored, and a link stops working after `TOKEN_TTL_DAYS` (90).
 3. A customer without a working link asks on the status page with their email and, optionally,
-   an order number (rate-limited, Turnstile). The answer is always `{"emailed": true}`. If
-   anything matched, the Worker emails a fresh link for each matching open order to the address
-   on the order, and older links to those orders stop working.
+   an order number (rate-limited, Turnstile). A request that passes both checks always gets
+   `{"emailed": true}`, whether or not anything matched; it doesn't mean an email was delivered.
+   With the email alone, the Worker looks only at open orders, up to `MAX_LOOKUP_ORDERS`; with a
+   matching order number it also finds a closed order. For each match it revokes the old links,
+   then emails fresh ones to the address on the order (`worker/src/handlers/public.rs`).
 4. In `/admin` the owner sees orders, changes status, writes notes and messages, and uploads
    proofs. A new proof replaces the earlier proofs of its kind that weren't approved.
    - Banners, balls and custom artwork take photos. They are resized in the browser before
@@ -112,15 +117,17 @@ through Cloudflare Access" message locally. That is expected.
      draws it with WebGL 2 (`components/model_viewer.rs`, no libraries). Then a sliced
      `.gcode` or `.bgcode`: the admin page reads PrusaSlicer's filament weight and print time
      from it (`app/src/gcode.rs`) and uploads only those as a print proof
-     (`PRINT_PROOF_TYPE`), which the customer sees with the price saved for it.
+     (`PRINT_PROOF_TYPE`), which the customer sees with the price saved for it. The admin can
+     upload the print proof before the customer approves the model.
    - Only the mesh is wiped when the order is completed or cancelled.
 5. The customer sees the proof on the status page and approves it or asks for changes.
    Approving signs the sales agreement (`orders/src/agreement.rs`) with a drawn or typed
    signature and moves the order to In progress. A 3D print is signed on its print proof: the
-   customer approves the model first (no signature), then signs the print proof once its price
-   is saved.
-6. When an order moves to In progress (or its prices are saved while it is), the Worker emails
-   the invoice PDF with the signed agreement, once. Without prices or the `SELLER_*` details it
+   customer must have approved the model (no signature) and the print proof's price must be
+   saved before they can sign it. That order is enforced at signing.
+6. When an order moves to In progress (or its prices are saved while it is), the Worker queues
+   an email with the invoice PDF and the signed agreement, once, and records the invoice as sent
+   without waiting for Resend to deliver it. Without prices or the `SELLER_*` details it
    waits, and the owner gets a notice. The admin page can also send it by hand.
 7. The customer can cancel on the status page at any time before signing, and for
    `CANCELLATION_DAYS` (14) after; not once the order is completed. The day it held is free
@@ -160,8 +167,9 @@ they ask for, and the invoice PDF. Replies go to `EMAIL_REPLY_TO`. The customer'
 to Resend only for these emails and is not logged. A failed send never fails the request, and
 the confirmation screen shows the order number and status link anyway.
 
-Each invoice also goes as a hidden copy (Bcc) to `NOTIFY_TO`, so the studio keeps every invoice
-it sends. That copy carries the customer's name, email, phone and address.
+When `NOTIFY_TO` is set to a valid address, each invoice email also goes to it as a hidden
+copy (Bcc). That copy carries the customer's name, email, phone and address. Nothing checks that
+an email or its copy was delivered or kept.
 
 ### Notification emails
 

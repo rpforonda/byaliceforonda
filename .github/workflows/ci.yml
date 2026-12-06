@@ -1,4 +1,4 @@
-# Format, test and lint on every push and pull request. The deploy build is in
+# Format, test and lint on pushes to main and the live branch and on pull requests. The deploy build is in
 # cloudflare-build.yml, and Cloudflare Workers Builds applies the migrations and deploys.
 name: CI
 

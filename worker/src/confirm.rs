@@ -1,8 +1,8 @@
 //! Emails to the customer, sent through Resend (https://resend.com): the confirmation right
 //! after an order (order number and the private status link) or a media inquiry (its
 //! reference), fresh status links asked for on the status page, and the invoice PDF with the
-//! signed sales agreement. The invoice also goes as a hidden copy (Bcc) to NOTIFY_TO, so the
-//! studio keeps every invoice it sends; that copy carries the customer's details.
+//! signed sales agreement. When NOTIFY_TO is set to a valid address, the invoice also goes to it
+//! as a hidden copy (Bcc); that copy carries the customer's details.
 //!
 //! This module only builds the messages and the Resend request body. The platform side
 //! ([`crate::glue`]) sends them after the response has gone out, so a failed send never fails a
@@ -232,8 +232,8 @@ fn resend_body_with(
     serde_json::to_string(&body).unwrap_or_default()
 }
 
-/// The JSON body for one confirmation. `studio_copy` (NOTIFY_TO) gets a hidden copy of an
-/// invoice, so the studio keeps every invoice it sends; other confirmations ignore it.
+/// The JSON body for one confirmation. `studio_copy` (NOTIFY_TO, when set) gets a hidden copy
+/// of an invoice; other confirmations ignore it.
 pub fn confirmation_body(
     from_address: &str,
     to: &str,

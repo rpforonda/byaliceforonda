@@ -1,7 +1,8 @@
 //! JSON shapes for the Worker's endpoints. The site's pages and the Worker share these, so a
 //! field can't be renamed on one side only.
 //!
-//! Public (form posts are Turnstile-protected and rate-limited):
+//! Public (every post is rate-limited; orders, inquiries, lookup, feedback and cancel also need a
+//! Turnstile token, while status and proof fetches are authorized by the status link's token):
 //! - `POST /api/orders` [`crate::form::OrderRequest`] → 201 [`OrderCreated`] | 400 [`ApiError`] with `fields`
 //! - `POST /api/orders/status` [`StatusRequest`] → 200 [`OrderStatusView`] | 404
 //! - `POST /api/orders/lookup` [`LookupRequest`] → 200 [`LookupResponse`] (the same answer
