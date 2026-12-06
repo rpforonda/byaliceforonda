@@ -52,7 +52,7 @@ fn hero_section() -> AnyView {
         <section class="relative w-full bg-[#fbe3e3] text-[#5c3d33]">
             <div class="page-shell grid items-center gap-8 py-10 md:py-14 lg:grid-cols-[1.1fr_1fr] lg:gap-12">
                 <img
-                    src="/assets/charime.jpeg"
+                    src="/assets/charime.webp"
                     width="1086"
                     height="724"
                     alt="Alice Foronda sitting on a stool in a bright studio"
@@ -97,7 +97,7 @@ fn book_section() -> AnyView {
             <div class="page-shell grid items-center gap-8 py-12 md:grid-cols-2 md:py-16">
                 <a href="/book" class="mx-auto block w-full max-w-sm" aria-label="More about Crosby's Cosmic Adventure">
                     <img
-                        src="/assets/crosbycoverhome.png"
+                        src="/assets/crosbycoverhome.webp"
                         width="464"
                         height="456"
                         alt="Crosby's Cosmic Adventure book cover"
@@ -154,7 +154,7 @@ fn hoksi_section() -> AnyView {
                             view! {
                                 <li>
                                     <img
-                                        src=photo.src
+                                        src=crate::hoksi::photo_src(&photo)
                                         width=photo.width
                                         height=photo.height
                                         alt=photo.alt

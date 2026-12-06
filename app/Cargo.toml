@@ -100,4 +100,8 @@ hydrate = [
   "dep:console_error_panic_hook",
   "dep:cosmic-dash",
 ]
+# The browser bundle for the pages that need a lot of code: admin, the order status page (3D
+# model viewer) and Cosmic Dash. Every other page loads the smaller `hydrate` bundle, which
+# sends those three routes to a full page load (lib.rs, `heavy`).
+full = ["hydrate"]
 ssr = ["leptos/ssr", "leptos_router/ssr"]

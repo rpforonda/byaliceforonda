@@ -11,6 +11,7 @@ use crate::components::model_viewer::ModelViewer;
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::{AgreementText, SignatureInputBox, Strokes};
 use crate::components::turnstile::{Turnstile, TurnstileControl};
+use crate::rules::{self, CancelHint};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::api::{
@@ -95,6 +96,9 @@ pub(crate) fn order_rows(o: &OrderStatusView) -> Vec<(&'static str, String)> {
     }
     if let Some(ball) = o.ball_type {
         rows.push(("Ball", ball_label(ball).to_string()));
+    }
+    if !o.print_material.is_empty() {
+        rows.push(("Filament", o.print_material.clone()));
     }
     if !o.print_colors.is_empty() {
         rows.push(("Print colors", o.print_colors.join(", ")));
@@ -419,34 +423,23 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
 
 // ---------- the order ----------
 
-/// Whether the order still takes proof decisions (the Worker refuses them once it's ready,
-/// completed or cancelled).
+/// Whether the order still takes proof decisions (`rules::decidable`).
 fn decidable(ctx: Ctx) -> bool {
-    ctx.order.with(|o| {
-        o.as_ref().is_some_and(|o| {
-            !matches!(
-                o.status,
-                OrderStatus::Ready | OrderStatus::Completed | OrderStatus::Cancelled
-            )
-        })
-    })
+    ctx.order
+        .with(|o| o.as_ref().is_some_and(|o| rules::decidable(o.status)))
 }
 
 #[component]
 fn OrderView(ctx: Ctx) -> impl IntoView {
     let has_pending = move || {
-        decidable(ctx)
-            && ctx.order.with(|o| {
-                o.as_ref()
-                    .is_some_and(|o| o.proofs.iter().any(|p| p.state == ProofState::Pending))
-            })
+        ctx.order.with(|o| {
+            o.as_ref()
+                .is_some_and(|o| rules::has_pending(o.status, &o.proofs))
+        })
     };
     let can_message = move || {
-        ctx.order.with(|o| {
-            o.as_ref().is_some_and(|o| {
-                !matches!(o.status, OrderStatus::Completed | OrderStatus::Cancelled)
-            })
-        })
+        ctx.order
+            .with(|o| o.as_ref().is_some_and(|o| rules::can_message(o.status)))
     };
 
     view! {
@@ -564,27 +557,27 @@ fn CancelOrder(ctx: Ctx) -> impl IntoView {
                 )
             })
         })?;
-        if status == OrderStatus::Cancelled {
-            return None;
-        }
-        let completed = status == OrderStatus::Completed;
-        let can = can && !completed;
-        let hint = match (can, until.map(|u| fmt_date_time(&u))) {
-            _ if completed => {
+        let offer = rules::cancel_offer(status, can, until.as_deref())?;
+        let completed = offer.hint == CancelHint::Delivered;
+        let can = offer.enabled;
+        let hint = match offer.hint {
+            CancelHint::Delivered => {
                 "This order was delivered, so it can no longer be cancelled.".to_string()
             }
-            (true, Some(until)) => format!(
-                "You can cancel this order without penalty until {until}. Cancelling can't be undone."
+            CancelHint::OpenUntil(until) => format!(
+                "You can cancel this order without penalty until {}. Cancelling can't be undone.",
+                fmt_date_time(&until)
             ),
-            (true, None) => format!(
+            CancelHint::OpenBeforeSigning => format!(
                 "You can cancel this order without penalty. Once you approve a proof and sign, you have {} days to cancel.",
                 orders::agreement::CANCELLATION_DAYS
             ),
-            (false, Some(until)) => format!(
-                "The {}-day cancellation period ended on {until}. To change or stop this order, send us a message.",
-                orders::agreement::CANCELLATION_DAYS
+            CancelHint::Ended(until) => format!(
+                "The {}-day cancellation period ended on {}. To change or stop this order, send us a message.",
+                orders::agreement::CANCELLATION_DAYS,
+                fmt_date_time(&until)
             ),
-            (false, None) => {
+            CancelHint::NotHere => {
                 "This order can't be cancelled here. To change or stop it, send us a message."
                     .into()
             }
@@ -686,6 +679,22 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
     let model = proof.content_type == orders::MODEL_PROOF_TYPE;
     let print = proof.print;
     let priced = move || !print_price(ctx, id).is_empty();
+    // On a 3D print order only the print proof is signed, and only once its price is here.
+    // The model is approved without signing; any other proof can only take change requests.
+    let approvable = ctx.order.with_untracked(|o| {
+        o.as_ref()
+            .is_none_or(|o| rules::approvable(&proof.content_type, o.kind))
+    });
+    let model_approved = move || {
+        ctx.order
+            .with(|o| o.as_ref().is_some_and(|o| rules::model_approved(&o.proofs)))
+    };
+    let content_type = StoredValue::new(proof.content_type.clone());
+    let sign_blocked =
+        move || content_type.with_value(|c| rules::sign_blocked(c, priced(), model_approved()));
+    let needs_model_first = move || {
+        content_type.with_value(|c| rules::needs_model_first(c, priced(), model_approved()))
+    };
 
     let approve_model = move || {
         send(ctx, Some(id), true, String::new(), None, error, move || {
@@ -785,13 +794,14 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                 .then(|| {
                     view! {
                         <div class="mt-4 flex flex-wrap gap-3">
+                            {approvable.then(|| view! {
                             <button
                                 type="button"
                                 class="hoksi-button compact"
                                 aria-expanded=(!model).then_some(move || sign_open.get().to_string())
                                 aria-controls=(!model).then(|| format!("sign-form-{id}"))
                                 popovertarget=model.then(|| format!("approve-model-{id}"))
-                                prop:disabled=move || print.is_some() && !priced()
+                                prop:disabled=sign_blocked
                                 on:click=move |_| {
                                     if !model {
                                         sign_open.update(|o| *o = !*o);
@@ -801,6 +811,12 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             >
                                 {if model { "Approve this model" } else { "Approve this proof" }}
                             </button>
+                            })}
+                            {move || needs_model_first().then(|| view! {
+                                <p class="basis-full text-sm font-semibold">
+                                    "Please approve the model first. Then you can sign here."
+                                </p>
+                            })}
                             <button
                                 type="button"
                                 class="order-button-outline"
@@ -826,7 +842,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                         <form
                             id=format!("sign-form-{id}")
                             class="mt-4"
-                            class:hidden=move || model || !sign_open.get()
+                            class:hidden=move || model || !approvable || sign_blocked() || !sign_open.get()
                             on:submit=approve
                             novalidate
                         >
@@ -853,7 +869,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             <button
                                 type="submit"
                                 class="hoksi-button compact mt-4"
-                                prop:disabled=move || ctx.busy.get()
+                                prop:disabled=move || ctx.busy.get() || sign_blocked()
                             >
                                 {move || if ctx.busy.get() { "sending…" } else { "approve and sign" }}
                             </button>
@@ -907,14 +923,22 @@ fn print_price(ctx: Ctx, proof_id: i64) -> Vec<orders::api::InvoiceItem> {
 fn PrintDetails(ctx: Ctx, proof_id: i64, print: orders::api::PrintProof) -> impl IntoView {
     let colors = ctx.order.with_untracked(|o| {
         o.as_ref()
-            .map(|o| o.print_colors.join(" and "))
+            .map(|o| {
+                let colors = o.print_colors.join(" and ");
+                match (o.print_material.is_empty(), colors.is_empty()) {
+                    (false, false) => format!("Filament: {} in {colors}.", o.print_material),
+                    (false, true) => format!("Filament: {}.", o.print_material),
+                    (true, false) => format!("Colours: {colors}."),
+                    (true, true) => String::new(),
+                }
+            })
             .unwrap_or_default()
     });
     view! {
         <div class="mt-3 rounded-xl border-2 border-[#3c1f08]/25 bg-white p-4">
             <p class="font-bold">"The final print of your approved model"</p>
             <p class="mt-1">{format!("{}, from the printer's estimate.", print.summary())}</p>
-            {(!colors.is_empty()).then(|| view! { <p class="mt-1">{format!("Colours: {colors}.")}</p> })}
+            {(!colors.is_empty()).then(|| view! { <p class="mt-1">{colors}</p> })}
             {move || {
                 let items = print_price(ctx, proof_id);
                 if items.is_empty() {

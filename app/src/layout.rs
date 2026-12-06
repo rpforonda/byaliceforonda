@@ -75,7 +75,7 @@ pub fn Shell(children: Children) -> impl IntoView {
                     <div class="page-shell relative flex items-center justify-between gap-3 py-5 md:block">
                         <div class="flex items-center justify-start md:justify-center gap-3">
                             <a href="/" class="header-logo-link flex w-fit select-none items-center gap-3 leading-none" aria-label="Alice Foronda, go to home">
-                                <img src="/assets/alice_logopink.jpg" alt="" width="128" height="128" class="block h-12 w-12 rounded-full md:h-16 md:w-16" />
+                                <img src="/assets/alice_logopink.webp" alt="" width="128" height="128" class="block h-12 w-12 rounded-full md:h-16 md:w-16" />
                                 <span class="header-wordmark text-2xl text-[#3a1a14] md:text-3xl" aria-hidden="true">"Alice Foronda"</span>
                             </a>
                         </div>
@@ -125,21 +125,21 @@ pub fn Shell(children: Children) -> impl IntoView {
                     <div class="absolute inset-x-0 bottom-0 h-10 bg-[#f2e6db]"></div>
                     <div class="absolute left-1/2 bottom-[.1rem] z-20 -translate-x-1/2">
                         <span class="inline-flex items-center justify-center rounded-full bg-[#f2e6db] p-2">
-                            <img src="/assets/alice_logopink.jpg" alt="Alice Foronda logo featuring the author" width="160" class="h-20 w-20 rounded-full object-cover" loading="lazy" />
+                            <img src="/assets/alice_logopink.webp" alt="Alice Foronda logo featuring the author" width="160" class="h-20 w-20 rounded-full object-cover" loading="lazy" />
                         </span>
                     </div>
                 </div>
                 <div class="relative border-t border-[#eadfd6] bg-[#3a1a14] text-white">
                     <div class="flex justify-center pt-3 pb-4">
-                        <img src="/assets/al_wordm_white.png" alt="Alice Foronda wordmark" width="320" class="h-6 w-auto md:h-8" loading="lazy" />
+                        <img src="/assets/al_wordm_white.webp" alt="Alice Foronda wordmark" width="320" class="h-6 w-auto md:h-8" loading="lazy" />
                     </div>
                     <div class="page-shell flex flex-col items-center gap-3 pb-6 text-[#fbe3e3]">
                         <div class="flex items-center gap-4">
                             <a href="https://instagram.com/byaliceforonda" target="_blank" rel="noopener noreferrer" aria-label="Visit Alice Foronda on Instagram" class="flex h-10 w-10 items-center justify-center">
-                                <img src="/assets/whiteig.png" alt="Instagram" width="80" class="h-10 w-10 cursor-pointer object-contain" loading="lazy" />
+                                <img src="/assets/whiteig.webp" alt="Instagram" width="80" class="h-10 w-10 cursor-pointer object-contain" loading="lazy" />
                             </a>
                             <a href="https://www.tiktok.com/@catchupwithalice" target="_blank" rel="noopener noreferrer" aria-label="Visit Alice Foronda on TikTok" class="flex h-10 w-10 items-center justify-center">
-                                <img src="/assets/tiktok.png" alt="TikTok" width="130" class="h-10 w-10 cursor-pointer object-cover" loading="lazy" />
+                                <img src="/assets/tiktok.webp" alt="TikTok" width="130" class="h-10 w-10 cursor-pointer object-cover" loading="lazy" />
                             </a>
                         </div>
                         <nav aria-label="Footer" class="flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm">

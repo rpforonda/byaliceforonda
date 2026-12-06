@@ -3,7 +3,7 @@
 
 use crate::components::mail_link::MailLink;
 use crate::components::order_form::OrderForm;
-use crate::hoksi::{ADD_ONS, TURNAROUND_DAYS, photo_id, photo_ratio, use_gallery};
+use crate::hoksi::{ADD_ONS, TURNAROUND_DAYS, photo_id, photo_ratio, photo_src, use_gallery};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::MAX_3D_PRINT_COLORS;
@@ -591,7 +591,7 @@ fn Carousel(photos: Vec<GalleryPhoto>) -> impl IntoView {
                 let (popover_id, close_target) = (id.clone(), id.clone());
                 let ratio = format!("--ratio: {}", photo_ratio(banner));
                 let (title, src, alt) =
-                    (banner.title.clone(), banner.src.clone(), banner.alt.clone());
+                    (banner.title.clone(), photo_src(banner), banner.alt.clone());
                 let (width, height) = (banner.width.to_string(), banner.height.to_string());
                 view! {
                     <li

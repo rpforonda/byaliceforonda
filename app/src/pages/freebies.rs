@@ -75,7 +75,7 @@ pub fn Page() -> impl IntoView {
                     class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(58, 26, 20,0.22)]"
                 >
                     <img
-                        src="/assets/crosby-coloring-page.png"
+                        src="/assets/crosby-coloring-thumb.webp"
                         width="152"
                         height="203"
                         alt="Crosby the crocodile coloring page"
@@ -92,7 +92,7 @@ pub fn Page() -> impl IntoView {
                     class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(58, 26, 20,0.22)]"
                 >
                     <img
-                        src="/assets/tank-coloring-page.png"
+                        src="/assets/tank-coloring-thumb.webp"
                         width="152"
                         height="203"
                         alt="Tank the turtle coloring page"
@@ -109,7 +109,7 @@ pub fn Page() -> impl IntoView {
                     class="inline-block w-[min(22vw,4.75rem)] rounded-[0.85rem] border border-white/90 bg-white p-1 shadow-[0_10px_20px_rgba(58, 26, 20,0.22)]"
                 >
                     <img
-                        src="/assets/carla-coloring-page.png"
+                        src="/assets/carla-coloring-thumb.webp"
                         width="152"
                         height="203"
                         alt="Carla the capybara coloring page"

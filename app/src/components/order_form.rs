@@ -9,6 +9,7 @@ use crate::components::turnstile::{Turnstile, TurnstileControl, TurnstileState};
 use crate::hoksi::ADD_ONS;
 use leptos::prelude::*;
 use orders::api::{PriceList, price_label};
+use orders::filament::{FilamentList, can_add_color, is_hex_color};
 use orders::form::{
     BallType, BannerSize, Delivery, FieldError, Occasion, OrderKind, OrderRequest, Payment,
     PrintTier, parse_date,
@@ -17,7 +18,7 @@ use orders::{MAX_3D_PRINT_COLORS, RUSH_DAYS};
 use serde::Serialize;
 
 /// Fields in the order they appear, for the error summary and for focusing the first problem.
-const FIELD_ORDER: [&str; 17] = [
+const FIELD_ORDER: [&str; 18] = [
     "kind",
     "name",
     "email",
@@ -27,6 +28,7 @@ const FIELD_ORDER: [&str; 17] = [
     "banner_size",
     "ball_type",
     "print_tier",
+    "print_material",
     "print_colors",
     "print_size",
     "design",
@@ -54,6 +56,7 @@ fn target_id(field: &str) -> Option<String> {
         "print_tier" => format!("{}-{}", field_id("print_tier"), slug(PrintTier::ALL[0])),
         "delivery" => format!("{}-{}", field_id("delivery"), slug(Delivery::ALL[0])),
         "payment" => format!("{}-{}", field_id("payment"), slug(Payment::ALL[0])),
+        "print_material" => "order-print-material-0".into(),
         "print_colors" => "order-print-color-0".into(),
         "photo_permission" => "order-photo-permission-yes".into(),
         "turnstile_token" => "order-turnstile".into(),
@@ -94,6 +97,12 @@ fn kind_note(kind: OrderKind, prices: &PriceList) -> String {
                 .to_owned()
         }
     }
+}
+
+/// A swatch's inline style; anything but "#rrggbb" draws grey.
+fn swatch_style(hex: &str) -> String {
+    let hex = if is_hex_color(hex) { hex } else { "#cccccc" };
+    format!("background-color: {hex}")
 }
 
 fn error_id(field: &str) -> String {
@@ -271,6 +280,7 @@ pub fn OrderForm() -> impl IntoView {
     let ball_type = RwSignal::new(None::<BallType>);
     let print_tier = RwSignal::new(None::<PrintTier>);
     let buy_ball = RwSignal::new(false);
+    let print_material = RwSignal::new(String::new());
     let print_colors = RwSignal::new(vec![String::new()]);
     let design = RwSignal::new(String::new());
     let rush = RwSignal::new(false);
@@ -283,6 +293,7 @@ pub fn OrderForm() -> impl IntoView {
     let token = RwSignal::new(String::new());
 
     let prices = crate::prices::use_prices();
+    let filaments = crate::filaments::use_filaments();
     // set once the page is live, so the prerendered HTML and the first browser render match
     let today = RwSignal::new(String::new());
     let live = RwSignal::new(false);
@@ -343,6 +354,13 @@ pub fn OrderForm() -> impl IntoView {
             } else {
                 Vec::new()
             },
+            print_material: if kind_now == Some(OrderKind::Print3d)
+                && filaments.with_untracked(FilamentList::offered)
+            {
+                print_material.get_untracked()
+            } else {
+                String::new()
+            },
             print_tier: if kind_now == Some(OrderKind::Print3d) {
                 print_tier.get_untracked()
             } else {
@@ -389,6 +407,15 @@ pub fn OrderForm() -> impl IntoView {
             .validate((!today_now.is_empty()).then_some(today_now.as_str()))
             .err()
             .unwrap_or_default();
+        if req.kind == Some(OrderKind::Print3d) {
+            for e in
+                filaments.with_untracked(|f| f.check_choice(&req.print_material, &req.print_colors))
+            {
+                if !list.iter().any(|l| l.field == e.field) {
+                    list.push(e);
+                }
+            }
+        }
         let unavailable = turnstile.state_untracked() == TurnstileState::Unavailable;
         if req.turnstile_token.is_empty() && !unavailable {
             list.push(FieldError {
@@ -522,6 +549,195 @@ pub fn OrderForm() -> impl IntoView {
         }
     }
 
+    // While no filament is listed: colours in words, one box each.
+    let color_text_fields = move || {
+        view! {
+            <fieldset class="hoksi-field">
+                <legend class="hoksi-label">{format!("Colours (up to {MAX_3D_PRINT_COLORS})")}</legend>
+                <p id="order-print-colors-hint" class="hoksi-hint">
+                    {format!(
+                        "One colour per box, for example red or white. Each piece can use up to {MAX_3D_PRINT_COLORS} colours for now.",
+                    )}
+                </p>
+                <div class="grid gap-2 sm:grid-cols-2 mt-1.5">
+                    <For
+                        each=move || 0..print_colors.with(|c| c.len().max(1))
+                        key=|i| *i
+                        children=move |i| {
+                            let id = format!("order-print-color-{i}");
+                            let for_id = id.clone();
+                            view! {
+                                <div>
+                                    <label for=for_id class="text-sm font-semibold">
+                                        {format!("Colour {}", i + 1)}
+                                    </label>
+                                    <input
+                                        id=id
+                                        type="text"
+                                        name="print_colors"
+                                        maxlength="40"
+                                        class="hoksi-input"
+                                        prop:value=move || print_colors.with(|c| c.get(i).cloned().unwrap_or_default())
+                                        on:input=move |ev| {
+                                            let v = event_target_value(&ev);
+                                            print_colors.update(|c| {
+                                                if c.len() <= i {
+                                                    c.resize(i + 1, String::new());
+                                                }
+                                                c[i] = v;
+                                            });
+                                            errors.clear("print_colors");
+                                        }
+                                        aria-invalid=errors.invalid("print_colors")
+                                        aria-describedby=errors.described_by("print_colors", Some("order-print-colors-hint"))
+                                    />
+                                </div>
+                            }
+                        }
+                    />
+                </div>
+                {move || {
+                    (print_colors.with(|c| c.len().max(1)) < MAX_3D_PRINT_COLORS)
+                        .then(|| {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="hoksi-button compact mt-3"
+                                    on:click=move |_| {
+                                        let next = print_colors.with_untracked(|c| c.len().max(1));
+                                        print_colors.update(|c| c.resize(next + 1, String::new()));
+                                        #[cfg(feature = "hydrate")]
+                                        focus_id(format!("order-print-color-{next}"));
+                                        #[cfg(not(feature = "hydrate"))]
+                                        let _ = next;
+                                    }
+                                >
+                                    "+ add colour"
+                                </button>
+                            }
+                        })
+                }}
+                {errors.view("print_colors")}
+            </fieldset>
+        }
+    };
+
+    // With filaments listed: pick a type, then up to the limit of its colours in stock.
+    let filament_picker = move || {
+        view! {
+            <fieldset class="hoksi-field">
+                <legend class="hoksi-label">"Filament"</legend>
+                <p id="order-print-material-hint" class="hoksi-hint">
+                    {format!(
+                        "What's on hand now, by type. Choose a type, then up to {MAX_3D_PRINT_COLORS} of its colours.",
+                    )}
+                </p>
+                <div class="grid gap-2 sm:grid-cols-2 mt-1.5">
+                    {move || {
+                        filaments
+                            .with(|f| f.types.clone())
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, t)| {
+                                let id = format!("order-print-material-{i}");
+                                let for_id = id.clone();
+                                let name = t.name.clone();
+                                let checked = name.clone();
+                                let count = t.colors.len();
+                                view! {
+                                    <label for=for_id class="hoksi-choice">
+                                        <input
+                                            type="radio"
+                                            id=id
+                                            name="print_material"
+                                            value=name.clone()
+                                            required=true
+                                            prop:checked=move || print_material.with(|m| *m == checked)
+                                            on:change=move |_| {
+                                                print_material.set(name.clone());
+                                                print_colors.set(Vec::new());
+                                                errors.clear("print_material");
+                                                errors.clear("print_colors");
+                                            }
+                                            aria-invalid=errors.invalid("print_material")
+                                            aria-describedby=errors.described_by("print_material", Some("order-print-material-hint"))
+                                        />
+                                        <span>
+                                            <span class="font-bold">{t.name.clone()}</span>
+                                            <span class="block text-sm">
+                                                {if count == 1 { "1 colour".to_string() } else { format!("{count} colours") }}
+                                            </span>
+                                            <span class="filament-swatches" aria-hidden="true">
+                                                {t.colors
+                                                    .iter()
+                                                    .map(|c| view! { <span class="filament-swatch" style=swatch_style(&c.hex) title=c.name.clone()></span> })
+                                                    .collect_view()}
+                                            </span>
+                                        </span>
+                                    </label>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
+                {errors.view("print_material")}
+            </fieldset>
+            {move || {
+                let chosen = print_material.get();
+                let t = filaments.with(|f| f.find(&chosen).cloned())?;
+                let ticked = move || print_colors.with(|v| v.iter().filter(|c| !c.trim().is_empty()).count());
+                Some(view! {
+                    <fieldset class="hoksi-field">
+                        <legend class="hoksi-label">
+                            {format!("{} colours (up to {MAX_3D_PRINT_COLORS})", t.name)}
+                        </legend>
+                        <div class="grid gap-2 sm:grid-cols-2 mt-1.5">
+                            {t.colors
+                                .iter()
+                                .enumerate()
+                                .map(|(j, c)| {
+                                    let id = format!("order-print-color-{j}");
+                                    let for_id = id.clone();
+                                    let name = c.name.clone();
+                                    let on = name.clone();
+                                    let is_on = move || print_colors.with(|v| v.contains(&on));
+                                    let is_on2 = is_on.clone();
+                                    view! {
+                                        <label for=for_id class="hoksi-choice items-center">
+                                            <input
+                                                type="checkbox"
+                                                id=id
+                                                name="print_colors"
+                                                value=name.clone()
+                                                prop:checked=is_on
+                                                prop:disabled=move || !is_on2() && !can_add_color(ticked())
+                                                on:change=move |ev| {
+                                                    let tick = event_target_checked(&ev);
+                                                    print_colors.update(|v| {
+                                                        v.retain(|x| !x.trim().is_empty() && *x != name);
+                                                        if tick {
+                                                            v.push(name.clone());
+                                                        }
+                                                    });
+                                                    errors.clear("print_colors");
+                                                }
+                                                aria-invalid=errors.invalid("print_colors")
+                                                aria-describedby=errors.described_by("print_colors", None)
+                                            />
+                                            <span class="filament-swatch" style=swatch_style(&c.hex) aria-hidden="true"></span>
+                                            <span class="font-bold">{c.name.clone()}</span>
+                                        </label>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                        {errors.view("print_colors")}
+                    </fieldset>
+                })
+            }}
+        }
+    };
+
     let kind_fields = move || {
         match kind.get() {
         // A custom request is described in the design field below.
@@ -582,68 +798,13 @@ pub fn OrderForm() -> impl IntoView {
                 errors,
                 "grid gap-2 sm:grid-cols-2 mt-1.5",
             )}
-            <fieldset class="hoksi-field">
-                <legend class="hoksi-label">{format!("Colours (up to {MAX_3D_PRINT_COLORS})")}</legend>
-                <p id="order-print-colors-hint" class="hoksi-hint">
-                    {format!(
-                        "One colour per box, for example red or white. Each piece can use up to {MAX_3D_PRINT_COLORS} colours for now.",
-                    )}
-                </p>
-                <div class="grid gap-2 sm:grid-cols-2 mt-1.5">
-                    <For
-                        each=move || 0..print_colors.with(Vec::len)
-                        key=|i| *i
-                        children=move |i| {
-                            let id = format!("order-print-color-{i}");
-                            let for_id = id.clone();
-                            view! {
-                                <div>
-                                    <label for=for_id class="text-sm font-semibold">
-                                        {format!("Colour {}", i + 1)}
-                                    </label>
-                                    <input
-                                        id=id
-                                        type="text"
-                                        name="print_colors"
-                                        maxlength="40"
-                                        class="hoksi-input"
-                                        prop:value=move || print_colors.with(|c| c.get(i).cloned().unwrap_or_default())
-                                        on:input=move |ev| {
-                                            let v = event_target_value(&ev);
-                                            print_colors.update(|c| if let Some(s) = c.get_mut(i) { *s = v });
-                                            errors.clear("print_colors");
-                                        }
-                                        aria-invalid=errors.invalid("print_colors")
-                                        aria-describedby=errors.described_by("print_colors", Some("order-print-colors-hint"))
-                                    />
-                                </div>
-                            }
-                        }
-                    />
-                </div>
-                {move || {
-                    (print_colors.with(Vec::len) < MAX_3D_PRINT_COLORS)
-                        .then(|| {
-                            view! {
-                                <button
-                                    type="button"
-                                    class="hoksi-button compact mt-3"
-                                    on:click=move |_| {
-                                        let next = print_colors.with_untracked(Vec::len);
-                                        print_colors.update(|c| c.push(String::new()));
-                                        #[cfg(feature = "hydrate")]
-                                        focus_id(format!("order-print-color-{next}"));
-                                        #[cfg(not(feature = "hydrate"))]
-                                        let _ = next;
-                                    }
-                                >
-                                    "+ add colour"
-                                </button>
-                            }
-                        })
-                }}
-                {errors.view("print_colors")}
-            </fieldset>
+            {move || {
+                if filaments.with(FilamentList::offered) {
+                    filament_picker().into_any()
+                } else {
+                    color_text_fields().into_any()
+                }
+            }}
         }
         .into_any(),
     }

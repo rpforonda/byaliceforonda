@@ -1,7 +1,6 @@
 //! About Alice: her hello letter over a pinned photo. Ported from `src/routes/about/+page.svelte`;
 //! its styles are in `styles/pages/about.css`. The letter's typefaces (Lora, Ms Madi) are
 //! self-hosted with the rest of the site's fonts (scripts/build.sh).
-use crate::components::page_backdrop::PageBackdrop;
 use crate::seo::{PageMeta, SITE_URL, author, use_title};
 use leptos::prelude::*;
 use serde_json::json;
@@ -26,21 +25,21 @@ pub fn Page() -> impl IntoView {
     view! {
         <h1 class="sr-only">"About Alice Foronda"</h1>
 
-        // 1086px is all there is of this photo, so it's shown at that size at most (`natural`)
-        <PageBackdrop
-            src="/assets/charime.jpeg"
-            alt="Author Alice Foronda"
-            natural=true
-            width=1086
-            height=724
-        />
-
-        // relative, so it paints over the pinned backdrop; over-backdrop (app.css) starts it low
-        // so the photo shows first
-        <section class="over-backdrop relative flex min-h-[35vh] items-center justify-center pt-4 pb-8 sm:min-h-[45vh] sm:pt-6 sm:pb-12 md:min-h-[50vh] md:pt-8 md:pb-16">
-            <div class="page-shell flex justify-center">
+        // The photo shows on arrival, then fades out as Alice's letter fades in in its place:
+        // both share one grid cell (about-swap, about.css). 1086px is all there is of the photo,
+        // so it's shown at that size at most.
+        <section class="relative pt-4 pb-8 sm:pt-6 sm:pb-12 md:pt-8 md:pb-16">
+            <div class="page-shell about-swap">
+                <img
+                    src="/assets/charime.webp"
+                    alt="Author Alice Foronda"
+                    width="1086"
+                    height="724"
+                    class="about-photo"
+                    fetchpriority="high"
+                />
                 // Alice's hello letter, as real text so it stays sharp and is easy to edit
-                <article class="letter" aria-labelledby="letter-hello">
+                <article class="letter about-letter" aria-labelledby="letter-hello">
                     <h2 id="letter-hello" class="letter-script letter-hello">
                         "Hello."
                     </h2>
