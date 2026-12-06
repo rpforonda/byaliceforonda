@@ -60,7 +60,7 @@ qa/                   Standalone QA checks and runbooks from past PRs
 
 ```sh
 bash scripts/ensure-tools.sh            # build tools, pinned
-bash scripts/build.sh                   # -> dist/
+bash scripts/build.sh                   # -> dist/ (size-first `site` profile, erased views)
 cargo test --workspace --exclude app    # orders/ and worker/ (no Cloudflare needed)
 cargo test -p app --lib --features ssr  # the site's plain-function tests (rules, mesh, calendar)
 

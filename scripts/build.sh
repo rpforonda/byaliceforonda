@@ -14,14 +14,20 @@ TAILWIND="$(bash scripts/tailwind.sh)"
 # a new build gets new names, so nobody runs a stale copy.
 short_hash() { sha256sum "$1" | cut -c1-12; }
 
+# Leptos's erased views (`--cfg erase_components`) roughly halve the wasm. They also change the
+# prerendered HTML, so the bundles and the prerender below must all be built with it, or
+# hydration fails.
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg erase_components"
+
 # Two browser bundles: `hydrate` for most pages, `full` for admin, order status and Cosmic Dash
-# (app/Cargo.toml). wasm-opt isn't run: on this site it made the compressed download larger.
+# (app/Cargo.toml), built with the size-first `site` profile (Cargo.toml). wasm-opt isn't run:
+# -Os and -Oz make the compressed download larger here, and -O1 saves under 2%.
 # Prints "<js path> <wasm path>" under $OUT.
 bundle() {
   local features="$1" name="$2"
-  cargo build --release -p app --lib --features "$features" --target wasm32-unknown-unknown >&2
+  cargo build --profile site -p app --lib --features "$features" --target wasm32-unknown-unknown >&2
   wasm-bindgen --target web --no-typescript --out-dir "$OUT/pkg" --out-name "$name" \
-    target/wasm32-unknown-unknown/release/app.wasm >&2
+    target/wasm32-unknown-unknown/site/app.wasm >&2
   local wasm="pkg/${name}_bg.$(short_hash "$OUT/pkg/${name}_bg.wasm").wasm"
   mv "$OUT/pkg/${name}_bg.wasm" "$OUT/$wasm"
   local js="pkg/${name}.$(short_hash "$OUT/pkg/${name}.js").js"

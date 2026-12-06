@@ -25,6 +25,12 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# The two browser bundles (scripts/build.sh). "z" makes the smallest code: on this site it ships
+# 6 to 9% less compressed wasm than "s". The Worker keeps "s", where speed counts.
+[profile.site]
+inherits = "release"
+opt-level = "z"
+
 # The prerender tool runs once per build on the build machine and is never shipped, so it
 # skips LTO and the single codegen unit: those cost over two minutes per build for no gain.
 #   cargo run --profile prerender -p app --features ssr --bin prerender
