@@ -3,14 +3,15 @@
 //! The game itself is the `cosmic-dash` crate: the simulation, the characters, and every screen
 //! including the intro/character select are drawn on the canvas. This component is the shell
 //! around it: sprites, input, the animation loop, the high score, screen-reader announcements,
-//! and score sharing. The engine only exists in the browser (feature `hydrate`); the prerendered
-//! page has the same markup with nothing chosen yet, and the engine starts after hydration.
+//! and score sharing. The engine only exists in the `full` browser bundle (feature `full`); the
+//! prerendered page has the same markup with nothing chosen yet, and the engine starts after
+//! hydration.
 //! Its styles are in `styles/pages/cosmic-dash.css`.
 use leptos::html;
 use leptos::prelude::*;
 
 /// The engine lays the world out 480 or 720 units wide and always 280 tall.
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
 const H: f64 = 280.0;
 
 /// The chosen character, as described by the engine (`Game::character`).
@@ -68,7 +69,7 @@ impl Ui {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
 struct Refs {
     wrapper: NodeRef<html::Div>,
     canvas: NodeRef<html::Canvas>,
@@ -85,7 +86,7 @@ pub fn CosmicDashGame() -> impl IntoView {
         strip: NodeRef::new(),
     };
     let ctl = Ctl::new(ui, refs);
-    #[cfg(feature = "hydrate")]
+    #[cfg(feature = "full")]
     ctl.mount();
 
     let strip_content = {
@@ -279,7 +280,7 @@ pub fn CosmicDashGame() -> impl IntoView {
 
 /// `n.toLocaleString()`, as the old SvelteKit site showed scores.
 fn locale_string(n: f64) -> String {
-    #[cfg(feature = "hydrate")]
+    #[cfg(feature = "full")]
     {
         use wasm_bindgen::JsCast;
         if let Some(s) = js_sys::Reflect::get(&js_sys::Number::from(n), &"toLocaleString".into())
@@ -296,11 +297,11 @@ fn locale_string(n: f64) -> String {
 
 // ---------- the prerender has no engine: input handlers are never called there ----------
 
-#[cfg(not(feature = "hydrate"))]
+#[cfg(not(feature = "full"))]
 #[derive(Clone)]
 struct Ctl;
 
-#[cfg(not(feature = "hydrate"))]
+#[cfg(not(feature = "full"))]
 impl Ctl {
     fn new(_ui: Ui, _refs: Refs) -> Self {
         Ctl
@@ -316,10 +317,10 @@ impl Ctl {
     fn share_score(&self) {}
 }
 
-#[cfg(feature = "hydrate")]
+#[cfg(feature = "full")]
 use browser::Ctl;
 
-#[cfg(feature = "hydrate")]
+#[cfg(feature = "full")]
 mod browser {
     use super::{Friend, H, Refs, Ui, locale_string};
     use cosmic_dash::Game;
