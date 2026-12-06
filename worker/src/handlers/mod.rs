@@ -16,7 +16,7 @@ use proofs::*;
 use public::*;
 
 use crate::access::{self, JwksCache, JwksSource};
-use crate::confirm::{Confirmation, Mailer};
+use crate::confirm::{Confirmation, Mailer, UpdateKind};
 use crate::crypto::{self, Keyring};
 use crate::http::{ApiRequest, ApiResponse};
 use crate::notify::{FeedbackKind, Notice, Notifier};
@@ -56,6 +56,9 @@ pub const LIMIT_STATUS: u32 = 120;
 pub const LIMIT_INQUIRY: u32 = 5;
 /// Recovery emails per order per hour, so nobody can flood a customer's inbox.
 pub const LIMIT_LOOKUP_MAIL_PER_ORDER: u32 = 3;
+/// Update emails to a customer per order per hour (a new message or proof): one, so a few
+/// messages in a row don't each send an email. The status page shows everything new.
+pub const LIMIT_UPDATE_MAIL_PER_ORDER: u32 = 1;
 /// Most orders one "email me my links" message lists.
 pub const MAX_LOOKUP_ORDERS: usize = 10;
 const WINDOW_SECS: i64 = 3600;
@@ -446,6 +449,32 @@ impl Ctx<'_> {
             .await
             .map_err(store_err)?;
         Ok(true)
+    }
+
+    /// Tells the customer by email that something is new on their order's status page. Never
+    /// fails the request it follows: the change is saved either way, and the email is a nudge.
+    async fn tell_customer(&self, row: &OrderRow, what: UpdateKind) {
+        let key = format!("order:{}:update-mail", row.order.order_number);
+        if self
+            .rate_limit_key(&key, LIMIT_UPDATE_MAIL_PER_ORDER)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let Ok(email) = self.dec(&row.order.pii.email_enc) else {
+            log("update email: couldn't read the address on the order");
+            return;
+        };
+        if let Some(to) = crate::confirm::safe_recipient(&email) {
+            self.mailer.confirm(
+                to,
+                Confirmation::Update {
+                    order_number: row.order.order_number.clone(),
+                    what,
+                },
+            );
+        }
     }
 
     /// An order just moved to In progress (the customer approved the final proof): the invoice

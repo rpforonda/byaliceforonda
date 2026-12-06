@@ -368,6 +368,7 @@ pub(super) async fn admin_message(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R
         body_enc: ctx.enc(body)?,
     };
     ctx.store.insert_message(&msg).await.map_err(store_err)?;
+    ctx.tell_customer(&row, UpdateKind::Message).await;
     Ok(json(200, &ctx.admin_detail(&row).await?))
 }
 
@@ -525,6 +526,7 @@ pub(super) async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str)
         .set_order_status(row.id, OrderStatus::AwaitingFeedback, &now)
         .await
         .map_err(store_err)?;
+    ctx.tell_customer(&row, UpdateKind::Proof).await;
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }
 

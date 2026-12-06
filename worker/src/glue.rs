@@ -614,6 +614,9 @@ impl Mailer for Resend {
             Confirmation::Inquiry { reference } => format!("confirmation {reference}"),
             Confirmation::StatusLinks { links } => format!("status links ({})", links.len()),
             Confirmation::Invoice { order_number, .. } => format!("invoice {order_number}"),
+            Confirmation::Update { order_number, what } => {
+                format!("{what:?} update {order_number}")
+            }
         };
         self.send(body, what);
     }
