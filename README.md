@@ -5,9 +5,10 @@ book (sold on Amazon), and **Hoksi Haus** custom art and 3D print orders (orname
 
 The site is built in **Leptos** (Rust) with a small **Rust Cloudflare Worker** backed by **D1**
 for orders and inquiries, on Cloudflare's free plan. It has been live at catchupwithalice.com
-since December 2026. `claude/leptos-cloudflare` is the live branch: every push is built by
-GitHub Actions and deployed from `cloudflare-deploy`. The old SvelteKit site is still on
-`main`, no longer served.
+since December 2026. `claude/leptos-cloudflare` is the live branch: each push with
+deployable changes is built by GitHub Actions and deployed from `cloudflare-deploy`
+(pushes that only touch docs or Markdown files are skipped). The old SvelteKit site is
+still on `main`, no longer served.
 
 ## Stack
 
