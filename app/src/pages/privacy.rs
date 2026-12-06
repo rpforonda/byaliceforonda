@@ -102,8 +102,8 @@ pub fn Page() -> impl IntoView {
                 </ul>
                 <p>
                     "Cloudflare, Resend and Google are US companies, so your data may be handled in the \
-                     US. They are covered by the EU-US Data Privacy Framework or by the EU's standard \
-                     contractual clauses, the safeguards the GDPR requires for this."
+                     US. Each says it is certified under the EU-US Data Privacy Framework and also uses \
+                     the EU's standard contractual clauses, the safeguards the GDPR requires for this."
                 </p>
 
                 <h2>"hoksi haus orders"</h2>
