@@ -53,11 +53,6 @@ impl TurnstileControl {
         }
     }
 
-    /// The widget's state (tracked).
-    pub fn state(&self) -> TurnstileState {
-        self.state.get()
-    }
-
     /// The widget's state (untracked).
     pub fn state_untracked(&self) -> TurnstileState {
         self.state.get_untracked()
