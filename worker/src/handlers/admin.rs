@@ -285,16 +285,16 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .map_err(store_err)?;
     }
     // The prices the customer saw before this save, to tell them only when those change.
-    let proofs = ctx
-        .store
-        .proofs_for_order(row.id)
-        .await
-        .map_err(store_err)?;
-    let shown_before = if u.invoice_items.is_some() {
-        ctx.visible_quote(&row.order.pii, &proofs)?.items
-    } else {
-        Vec::new()
+    // Read only when prices are saved: they bind to the latest print proof.
+    let proofs = match u.invoice_items {
+        Some(_) => ctx
+            .store
+            .proofs_for_order(row.id)
+            .await
+            .map_err(store_err)?,
+        None => Vec::new(),
     };
+    let shown_before = ctx.visible_quote(&row.order.pii, &proofs)?.items;
     if let Some(items) = &u.invoice_items {
         let items: Vec<InvoiceItem> = items
             .iter()
@@ -352,11 +352,19 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
     }
     // Prices the customer can now see that differ from what they saw. The invoice email
     // already carries the prices, and a closed order needs no nudge.
-    if u.invoice_items.is_some() && !invoice_sent && !FeedbackWrite::CLOSED.contains(&status) {
+    // Both are read again, since a proof may have been replaced or removed meanwhile.
+    if u.invoice_items.is_some() && !invoice_sent {
         let fresh = ctx.reload(n).await?;
-        let shown = ctx.visible_quote(&fresh.order.pii, &proofs)?.items;
-        if !shown.is_empty() && shown != shown_before {
-            ctx.tell_customer(&row, UpdateKind::Price).await;
+        if !FeedbackWrite::CLOSED.contains(&fresh.order.status) {
+            let proofs_now = ctx
+                .store
+                .proofs_for_order(fresh.id)
+                .await
+                .map_err(store_err)?;
+            let shown = ctx.visible_quote(&fresh.order.pii, &proofs_now)?.items;
+            if !shown.is_empty() && shown != shown_before {
+                ctx.tell_customer(&fresh, UpdateKind::Price).await;
+            }
         }
     }
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
