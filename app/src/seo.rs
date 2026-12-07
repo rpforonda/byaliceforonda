@@ -23,12 +23,23 @@ pub const OG_IMAGE: OgImage = OgImage {
     alt: "Crosby the crocodile, Carla the capybara and Tank the turtle gazing up at a starry night sky",
 };
 
-/// One page's `<head>`: title, description, canonical path and optional JSON-LD.
+/// Hoksi Haus's share image (1200×630): its logo on the Hoksi Haus cream, in public/ like
+/// [`OG_IMAGE`].
+pub const HOKSI_HAUS_OG_IMAGE: OgImage = OgImage {
+    url: "https://catchupwithalice.com/hoksi-haus-og.png",
+    width: 1200,
+    height: 630,
+    alt: "The Hoksi Haus logo",
+};
+
+/// One page's `<head>`: title, description, canonical path, share image and optional JSON-LD.
 #[derive(Clone)]
 pub struct PageMeta {
     pub path: &'static str,
     pub title: &'static str,
     pub description: &'static str,
+    /// The picture link previews show; [`OG_IMAGE`] unless the page sets its own.
+    pub image: &'static OgImage,
     pub noindex: bool,
     pub json_ld: Option<Value>,
 }
@@ -39,9 +50,16 @@ impl PageMeta {
             path,
             title,
             description,
+            image: &OG_IMAGE,
             noindex: false,
             json_ld: None,
         }
+    }
+
+    /// Shows `image` in link previews instead of the site-wide [`OG_IMAGE`].
+    pub fn image(mut self, image: &'static OgImage) -> Self {
+        self.image = image;
+        self
     }
 
     pub fn noindex(mut self) -> Self {
@@ -69,7 +87,7 @@ impl PageMeta {
         } else {
             h.push_str(&format!("<link rel=\"canonical\" href=\"{c}\">\n"));
         }
-        let og = &OG_IMAGE;
+        let og = self.image;
         h.push_str(&format!(
             "<meta property=\"og:site_name\" content=\"{SITE_NAME}\">\n\
              <meta property=\"og:type\" content=\"website\">\n\
