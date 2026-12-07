@@ -4,7 +4,7 @@
 use crate::components::mail_link::MailLink;
 use crate::components::order_form::OrderForm;
 use crate::hoksi::{ADD_ONS, TURNAROUND_DAYS, photo_id, photo_ratio, photo_src, use_gallery};
-use crate::seo::{PageMeta, use_title};
+use crate::seo::{HOKSI_HAUS_OG_IMAGE, PageMeta, use_title};
 use leptos::prelude::*;
 use orders::MAX_3D_PRINT_COLORS;
 use orders::api::GalleryPhoto;
@@ -17,6 +17,7 @@ pub fn meta() -> PageMeta {
         "Hoksi Haus | Custom Hand-Painted Banners, Painted Balls & 3D Prints",
         "Custom art to order: hand-painted banners for every kind of celebration in five sizes, hand-painted balls, 3D printed ornaments and custom pieces, and other custom artwork such as photo backdrops. Request yours with the order form on this page.",
     )
+    .image(&HOKSI_HAUS_OG_IMAGE)
 }
 
 #[component]
