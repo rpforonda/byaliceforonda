@@ -16,7 +16,7 @@ use proofs::*;
 use public::*;
 
 use crate::access::{self, JwksCache, JwksSource};
-use crate::confirm::{Confirmation, Mailer};
+use crate::confirm::{Confirmation, Mailer, UpdateKind};
 use crate::crypto::{self, Keyring};
 use crate::http::{ApiRequest, ApiResponse};
 use crate::notify::{FeedbackKind, Notice, Notifier};
@@ -56,6 +56,9 @@ pub const LIMIT_STATUS: u32 = 120;
 pub const LIMIT_INQUIRY: u32 = 5;
 /// Recovery emails per order per hour, so nobody can flood a customer's inbox.
 pub const LIMIT_LOOKUP_MAIL_PER_ORDER: u32 = 3;
+/// Update emails to a customer per order per hour (a new message or proof): one, so a few
+/// messages in a row don't each send an email. The status page shows everything new.
+pub const LIMIT_UPDATE_MAIL_PER_ORDER: u32 = 1;
 /// Most orders one "email me my links" message lists.
 pub const MAX_LOOKUP_ORDERS: usize = 10;
 const WINDOW_SECS: i64 = 3600;
@@ -448,6 +451,32 @@ impl Ctx<'_> {
         Ok(true)
     }
 
+    /// Tells the customer by email that something is new on their order's status page. Never
+    /// fails the request it follows: the change is saved either way, and the email is a nudge.
+    async fn tell_customer(&self, row: &OrderRow, what: UpdateKind) {
+        let key = format!("order:{}:update-mail", row.order.order_number);
+        if self
+            .rate_limit_key(&key, LIMIT_UPDATE_MAIL_PER_ORDER)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let Ok(email) = self.dec(&row.order.pii.email_enc) else {
+            log("update email: couldn't read the address on the order");
+            return;
+        };
+        if let Some(to) = crate::confirm::safe_recipient(&email) {
+            self.mailer.confirm(
+                to,
+                Confirmation::Update {
+                    order_number: row.order.order_number.clone(),
+                    what,
+                },
+            );
+        }
+    }
+
     /// An order just moved to In progress (the customer approved the final proof): the invoice
     /// goes out once, or the admin hears that it's waiting for prices.
     async fn started(&self, order_number: &str) -> R<()> {
@@ -529,6 +558,16 @@ impl Ctx<'_> {
             .ok_or_else(|| error(404, NOT_FOUND_ORDER))
     }
 
+    /// The prices the customer sees on the status page. Only a 3D print order's latest print
+    /// proof has them, and only when they were saved for that proof: a revised one starts
+    /// unpriced. Other orders show no prices there; their invoice carries them.
+    fn visible_quote(&self, pii: &OrderPii, proofs: &[ProofMeta]) -> R<Quote> {
+        Ok(match latest_print_proof(proofs) {
+            Some(pid) => self.quote(pii)?.for_proof(pid),
+            None => Quote::default(),
+        })
+    }
+
     async fn status_view(&self, row: &OrderRow) -> R<OrderStatusView> {
         let o = &row.order;
         let proofs = self
@@ -536,11 +575,7 @@ impl Ctx<'_> {
             .proofs_for_order(row.id)
             .await
             .map_err(store_err)?;
-        // A print proof shows only the price saved for it: a revised one starts unpriced.
-        let print_price = match latest_print_proof(&proofs) {
-            Some(pid) => self.quote(&o.pii)?.for_proof(pid),
-            None => Quote::default(),
-        };
+        let print_price = self.visible_quote(&o.pii, &proofs)?;
         let (can_cancel, cancel_until) = cancel_window(row, &self.now());
         let mut messages = Vec::new();
         for m in self

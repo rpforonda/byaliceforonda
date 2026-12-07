@@ -2751,6 +2751,161 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
 }
 
 // Independent cross-checks for sliced-file quotes and the model/print proof workflow.
+fn update_mail_quote(
+    order: &OrderCreated,
+    description: &str,
+    status: Option<OrderStatus>,
+) -> ApiRequest {
+    let items = if description.is_empty() {
+        Vec::new()
+    } else {
+        vec![InvoiceItem {
+            description: description.into(),
+            quantity: 1,
+            unit_price_cents: 3143,
+        }]
+    };
+    patch(
+        &order.order_number,
+        &AdminUpdate {
+            status,
+            invoice_items: Some(items),
+            ..Default::default()
+        },
+    )
+}
+
+async fn update_mail_put_slice(env: &TestEnv, order: &OrderCreated, grams: f64) {
+    let proof = PrintProof::new(grams, 2400).unwrap();
+    let data = serde_json::to_vec(&proof).unwrap();
+    let req = proof_req(&order.order_number, orders::PRINT_PROOF_TYPE, &data, "");
+    assert_eq!(env.admin(req).await.status, 200);
+}
+
+#[tokio::test]
+async fn update_mail_price_ignores_same_and_cleared_items() {
+    use worker_api::confirm::UpdateKind;
+
+    let env = TestEnv::new();
+    env.clock.advance_secs(-1);
+    let order = place_custom_print(&env).await;
+    env.mails.0.borrow_mut().clear();
+    update_mail_put_slice(&env, &order, 10.0).await;
+    let save = |description| update_mail_quote(&order, description, None);
+    let description = "Synthetic private quote line";
+    assert_eq!(env.admin(save(description)).await.status, 200);
+    {
+        let mails = env.mails.0.borrow();
+        assert!(matches!(
+            mails.as_slice(),
+            [(
+                _,
+                Confirmation::Update {
+                    what: UpdateKind::Proof,
+                    ..
+                }
+            )]
+        ));
+    }
+    env.clock.advance_secs(1);
+    env.mails.0.borrow_mut().clear();
+    assert_eq!(
+        env.admin(save("  Synthetic private quote line  "))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(env.admin(save("")).await.status, 200);
+    assert!(env.mails.0.borrow().is_empty());
+    assert_eq!(env.admin(save(description)).await.status, 200);
+    let mails = env.mails.0.borrow();
+    let [(to, mail)] = mails.as_slice() else {
+        panic!("expected one price update");
+    };
+    assert!(matches!(
+        mail,
+        Confirmation::Update { order_number, what: UpdateKind::Price }
+            if order_number == &order.order_number
+    ));
+    let body = worker_api::confirm::confirmation_body(
+        "studio@example.com",
+        to,
+        None,
+        Some("archive@example.com"),
+        mail,
+        "https://site.test",
+    );
+    for private in [
+        description,
+        "3143",
+        "31.43",
+        "31,43",
+        order.status_token.as_str(),
+    ] {
+        assert!(!body.contains(private));
+    }
+}
+
+async fn update_mail_status(env: &TestEnv, order: &OrderCreated) -> OrderStatusView {
+    let res = env.status(&order.status_token).await;
+    assert_eq!(res.status, 200);
+    serde_json::from_slice(&res.body).unwrap()
+}
+
+#[tokio::test]
+async fn update_mail_rebinding_an_identical_quote_notifies_when_it_becomes_visible() {
+    use worker_api::confirm::UpdateKind;
+
+    let env = TestEnv::new();
+    env.clock.advance_secs(-1);
+    let order = place_custom_print(&env).await;
+    let save = || update_mail_quote(&order, "Synthetic print", None);
+    update_mail_put_slice(&env, &order, 10.0).await;
+    assert_eq!(env.admin(save()).await.status, 200);
+    let status = || update_mail_status(&env, &order);
+    let old_proof = status().await.print_price_proof.unwrap();
+    update_mail_put_slice(&env, &order, 11.0).await;
+    assert!(status().await.print_price.is_empty());
+    env.clock.advance_secs(1);
+    env.mails.0.borrow_mut().clear();
+    assert_eq!(env.admin(save()).await.status, 200);
+    let view = status().await;
+    assert_ne!(view.print_price_proof.unwrap(), old_proof);
+    assert_eq!(view.print_price[0].unit_price_cents, 3143);
+    assert!(matches!(
+        env.mails.0.borrow().as_slice(),
+        [(
+            _,
+            Confirmation::Update {
+                what: UpdateKind::Price,
+                ..
+            }
+        )]
+    ));
+}
+
+#[tokio::test]
+async fn update_mail_does_not_duplicate_the_invoice() {
+    let mut env = TestEnv::new();
+    env.config.seller = Some(worker_api::invoice::Seller {
+        name: "Test Seller".into(),
+        address: "Teststr. 1, 12345 Teststadt".into(),
+        iban: "DE00 0000 0000 0000 0000 00".into(),
+        ..Default::default()
+    });
+    let order = env.place().await;
+    env.mails.0.borrow_mut().clear();
+    let req = update_mail_quote(&order, "Synthetic banner", Some(OrderStatus::InProgress));
+    let res = env.admin(req).await;
+    assert_eq!(res.status, 200);
+    let detail: AdminOrderDetail = serde_json::from_slice(&res.body).unwrap();
+    assert!(detail.invoice_sent_at.is_some());
+    assert!(matches!(
+        env.mails.0.borrow().as_slice(),
+        [(_, Confirmation::Invoice { order_number, .. })] if order_number == &order.order_number
+    ));
+}
+
 async fn place_custom_print(env: &TestEnv) -> OrderCreated {
     let r = env
         .submit(&OrderRequest {
@@ -4429,4 +4584,124 @@ async fn filament_order_accepts_free_text_without_stock_and_limits_material_leng
     assert_eq!(r.status, 200);
     let status: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert!(status.print_material.is_empty());
+}
+
+fn update_mail_message(order: &str, body: &str) -> ApiRequest {
+    ApiRequest::new("POST", &format!("/api/admin/orders/{order}/messages"))
+        .json(&AdminMessage { body: body.into() })
+}
+
+fn assert_update_mail(
+    env: &TestEnv,
+    order: &OrderCreated,
+    what: worker_api::confirm::UpdateKind,
+    forbidden: &str,
+) {
+    use worker_api::confirm::confirmation_body;
+
+    let mails = env.mails.0.borrow();
+    assert_eq!(mails.len(), 1);
+    let (to, mail) = &mails[0];
+    assert_eq!(to.as_str(), banner().email.trim());
+    assert!(matches!(
+        mail,
+        Confirmation::Update { order_number, what: actual }
+            if order_number == &order.order_number && *actual == what
+    ));
+    let wire: Value = serde_json::from_str(&confirmation_body(
+        "studio@example.com",
+        to,
+        None,
+        Some("archive@example.com"),
+        mail,
+        "https://site.test",
+    ))
+    .unwrap();
+    assert_eq!(wire["to"], json!([to]));
+    assert!(wire.get("bcc").is_none());
+    assert!(wire.get("attachments").is_none());
+    let subject = wire["subject"].as_str().unwrap();
+    let body = wire["text"].as_str().unwrap();
+    assert!(subject.contains(&order.order_number));
+    assert!(body.contains("https://site.test/hoksi-haus/order-status"));
+    for s in [subject, body] {
+        assert!(!s.contains(forbidden));
+        assert!(!s.contains(&order.status_token));
+        assert!(!s.contains("#t="));
+    }
+}
+
+#[tokio::test]
+async fn update_mail_is_private_and_message_and_proof_share_the_hourly_slot() {
+    use worker_api::confirm::UpdateKind;
+
+    let env = TestEnv::new();
+    env.clock.advance_secs(-1);
+    let a = env.place().await;
+    let b = env.place().await;
+    env.mails.0.borrow_mut().clear();
+    let tokens_before = env.store.state.borrow().tokens.clone();
+
+    let private_message = "Private message fixture 8349";
+    let private_note = "Private proof note fixture 0267";
+    let message = |order: &str| update_mail_message(order, private_message);
+    let proof = || proof_req(&a.order_number, "image/png", PNG, private_note);
+    assert_eq!(env.admin(message(&a.order_number)).await.status, 200);
+    assert_update_mail(&env, &a, UpdateKind::Message, private_message);
+
+    assert_eq!(env.admin(proof()).await.status, 200);
+    assert_update_mail(&env, &a, UpdateKind::Message, private_message);
+    let first: OrderStatusView =
+        serde_json::from_slice(&env.status(&a.status_token).await.body).unwrap();
+    assert_eq!(first.proofs.len(), 1, "suppression must not prevent saving");
+    assert_eq!(first.proofs[0].note, private_note);
+
+    env.mails.0.borrow_mut().clear();
+    assert_eq!(env.admin(message(&b.order_number)).await.status, 200);
+    assert_update_mail(&env, &b, UpdateKind::Message, private_message);
+
+    env.mails.0.borrow_mut().clear();
+    env.clock.advance_secs(1);
+    assert_eq!(env.admin(proof()).await.status, 200);
+    assert_update_mail(&env, &a, UpdateKind::Proof, private_note);
+    let next: OrderStatusView =
+        serde_json::from_slice(&env.status(&a.status_token).await.body).unwrap();
+    assert_eq!(next.proofs.len(), 1);
+    assert_ne!(next.proofs[0].id, first.proofs[0].id);
+    assert_eq!(env.store.state.borrow().tokens, tokens_before);
+}
+
+#[tokio::test]
+async fn update_mail_is_not_queued_for_rejected_proofs() {
+    use worker_api::confirm::UpdateKind;
+
+    let env = TestEnv::new();
+    let a = env.place().await;
+    let b = env.place().await;
+    env.mails.0.borrow_mut().clear();
+
+    let bad = proof_req(&a.order_number, "image/gif", b"GIF89a", "Rejected");
+    assert_eq!(env.admin(bad).await.status, 415);
+    assert_eq!(
+        env.admin(
+            ApiRequest::new("PATCH", &format!("/api/admin/orders/{}", b.order_number)).json(
+                &AdminUpdate {
+                    status: Some(OrderStatus::Completed),
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .status,
+        200
+    );
+    let note = "Private proof note fixture 1930";
+    let closed = proof_req(&b.order_number, "image/png", PNG, note);
+    assert_eq!(env.admin(closed).await.status, 409);
+    assert!(env.mails.0.borrow().is_empty());
+    assert!(env.store.state.borrow().proofs.is_empty());
+
+    let valid = proof_req(&a.order_number, "image/png", PNG, note);
+    assert_eq!(env.admin(valid).await.status, 200);
+    assert_update_mail(&env, &a, UpdateKind::Proof, note);
 }

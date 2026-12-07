@@ -1,8 +1,9 @@
 //! Emails to the customer, sent through Resend (https://resend.com): the confirmation right
 //! after an order (order number and the private status link) or a media inquiry (its
-//! reference), fresh status links asked for on the status page, and the invoice PDF with the
-//! signed sales agreement. When NOTIFY_TO is set to a valid address, the invoice also goes to it
-//! as a hidden copy (Bcc); that copy carries the customer's details.
+//! reference), fresh status links asked for on the status page, the invoice PDF with the signed
+//! sales agreement, and a short note when the studio sends a message, a proof or a price. When
+//! NOTIFY_TO is set to a valid address, the invoice also goes to it as a hidden copy (Bcc); that
+//! copy carries the customer's details.
 //!
 //! This module only builds the messages and the Resend request body. The platform side
 //! ([`crate::glue`]) sends them after the response has gone out, so a failed send never fails a
@@ -34,6 +35,24 @@ pub enum Confirmation {
         order_number: String,
         pdf: Vec<u8>,
     },
+    /// Something new for the customer on the order's status page. It says only what kind of
+    /// thing is new, never what a message says or a proof shows, and carries no status link:
+    /// an inbox can be read by others, and the status page is where the order's details live.
+    Update {
+        order_number: String,
+        what: UpdateKind,
+    },
+}
+
+/// What is new on an order, for [`Confirmation::Update`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateKind {
+    /// The studio wrote to the customer.
+    Message,
+    /// The studio uploaded a proof, new or in place of an earlier one.
+    Proof,
+    /// The studio set or changed the order's prices.
+    Price,
 }
 
 pub trait Mailer {
@@ -65,7 +84,8 @@ impl Confirmation {
         match self {
             Confirmation::Order { .. }
             | Confirmation::StatusLinks { .. }
-            | Confirmation::Invoice { .. } => "Hoksi Haus",
+            | Confirmation::Invoice { .. }
+            | Confirmation::Update { .. } => "Hoksi Haus",
             Confirmation::Inquiry { .. } => "Catch up with Alice",
         }
     }
@@ -85,6 +105,18 @@ impl Confirmation {
             Confirmation::Invoice { order_number, .. } => {
                 format!("Invoice for your Hoksi Haus order {order_number}")
             }
+            Confirmation::Update {
+                order_number,
+                what: UpdateKind::Message,
+            } => format!("New message about your Hoksi Haus order {order_number}"),
+            Confirmation::Update {
+                order_number,
+                what: UpdateKind::Proof,
+            } => format!("A proof is ready for your Hoksi Haus order {order_number}"),
+            Confirmation::Update {
+                order_number,
+                what: UpdateKind::Price,
+            } => format!("The price for your Hoksi Haus order {order_number}"),
         }
     }
 
@@ -147,6 +179,32 @@ impl Confirmation {
                  transfer.\n\n\
                  Hoksi Haus\n"
             ),
+            Confirmation::Update { order_number, what } => {
+                let lead = match what {
+                    UpdateKind::Message => {
+                        format!("Hoksi Haus sent you a message about your order {order_number}.")
+                    }
+                    UpdateKind::Proof => format!(
+                        "There's a new proof of your design for order {order_number}. Please \
+                         look it over, then approve it or ask for changes."
+                    ),
+                    UpdateKind::Price => {
+                        format!(
+                            "Hoksi Haus set or updated the price for your order {order_number}."
+                        )
+                    }
+                };
+                format!(
+                    "{lead}\n\n\
+                     You'll find it on your order's status page, through the link in our \
+                     earlier emails. Anything else new on your order is there too.\n\n\
+                     If you no longer have the link, or it has stopped working, enter your \
+                     order number and this email address at {origin}/hoksi-haus/order-status \
+                     and we'll email you a new one.\n\n\
+                     For your privacy, the details are only on the status page.\n\n\
+                     Hoksi Haus\n"
+                )
+            }
             Confirmation::Inquiry { reference } => format!(
                 "Thank you for getting in touch.\n\n\
                  Your reference is {reference}. Alice replies by email; \

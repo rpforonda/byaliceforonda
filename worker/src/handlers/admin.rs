@@ -284,6 +284,17 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .await
             .map_err(store_err)?;
     }
+    // The prices the customer saw before this save, to tell them only when those change.
+    // Read only when prices are saved: they bind to the latest print proof.
+    let proofs = match u.invoice_items {
+        Some(_) => ctx
+            .store
+            .proofs_for_order(row.id)
+            .await
+            .map_err(store_err)?,
+        None => Vec::new(),
+    };
+    let shown_before = ctx.visible_quote(&row.order.pii, &proofs)?.items;
     if let Some(items) = &u.invoice_items {
         let items: Vec<InvoiceItem> = items
             .iter()
@@ -294,12 +305,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .collect();
         // A custom print's prices are for its latest print proof.
         let proof_id = if row.order.kind == OrderKind::Print3d {
-            latest_print_proof(
-                &ctx.store
-                    .proofs_for_order(row.id)
-                    .await
-                    .map_err(store_err)?,
-            )
+            latest_print_proof(&proofs)
         } else {
             None
         };
@@ -330,17 +336,35 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
     let status = u.status.unwrap_or(row.order.status);
     let became_started = status == OrderStatus::InProgress
         && (row.order.status != OrderStatus::InProgress || u.invoice_items.is_some());
+    let mut invoice_sent = false;
     if became_started {
         // Moved to In progress, or prices added while it was: the invoice goes out once. Prices
         // saved without a status change don't nag the admin again.
         let fresh = ctx.reload(n).await?;
-        if fresh.invoice_sent_at.is_none()
-            && !ctx.send_invoice(&fresh).await?
-            && row.order.status != OrderStatus::InProgress
-        {
-            ctx.notifier.notify(Notice::InvoiceWaiting {
-                order_number: fresh.order.order_number.clone(),
-            });
+        if fresh.invoice_sent_at.is_none() {
+            invoice_sent = ctx.send_invoice(&fresh).await?;
+            if !invoice_sent && row.order.status != OrderStatus::InProgress {
+                ctx.notifier.notify(Notice::InvoiceWaiting {
+                    order_number: fresh.order.order_number.clone(),
+                });
+            }
+        }
+    }
+    // Prices the customer can now see that differ from what they saw. The invoice email
+    // already carries the prices, and a closed order needs no nudge.
+    // Both are read again, since a proof may have been replaced or removed meanwhile.
+    if u.invoice_items.is_some() && !invoice_sent {
+        let fresh = ctx.reload(n).await?;
+        if !FeedbackWrite::CLOSED.contains(&fresh.order.status) {
+            let proofs_now = ctx
+                .store
+                .proofs_for_order(fresh.id)
+                .await
+                .map_err(store_err)?;
+            let shown = ctx.visible_quote(&fresh.order.pii, &proofs_now)?.items;
+            if !shown.is_empty() && shown != shown_before {
+                ctx.tell_customer(&fresh, UpdateKind::Price).await;
+            }
         }
     }
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
@@ -368,6 +392,7 @@ pub(super) async fn admin_message(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R
         body_enc: ctx.enc(body)?,
     };
     ctx.store.insert_message(&msg).await.map_err(store_err)?;
+    ctx.tell_customer(&row, UpdateKind::Message).await;
     Ok(json(200, &ctx.admin_detail(&row).await?))
 }
 
@@ -525,6 +550,7 @@ pub(super) async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str)
         .set_order_status(row.id, OrderStatus::AwaitingFeedback, &now)
         .await
         .map_err(store_err)?;
+    ctx.tell_customer(&row, UpdateKind::Proof).await;
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }
 
