@@ -558,6 +558,16 @@ impl Ctx<'_> {
             .ok_or_else(|| error(404, NOT_FOUND_ORDER))
     }
 
+    /// The prices the customer sees on the status page. Only a 3D print order's latest print
+    /// proof has them, and only when they were saved for that proof: a revised one starts
+    /// unpriced. Other orders show no prices there; their invoice carries them.
+    fn visible_quote(&self, pii: &OrderPii, proofs: &[ProofMeta]) -> R<Quote> {
+        Ok(match latest_print_proof(proofs) {
+            Some(pid) => self.quote(pii)?.for_proof(pid),
+            None => Quote::default(),
+        })
+    }
+
     async fn status_view(&self, row: &OrderRow) -> R<OrderStatusView> {
         let o = &row.order;
         let proofs = self
@@ -565,11 +575,7 @@ impl Ctx<'_> {
             .proofs_for_order(row.id)
             .await
             .map_err(store_err)?;
-        // A print proof shows only the price saved for it: a revised one starts unpriced.
-        let print_price = match latest_print_proof(&proofs) {
-            Some(pid) => self.quote(&o.pii)?.for_proof(pid),
-            None => Quote::default(),
-        };
+        let print_price = self.visible_quote(&o.pii, &proofs)?;
         let (can_cancel, cancel_until) = cancel_window(row, &self.now());
         let mut messages = Vec::new();
         for m in self

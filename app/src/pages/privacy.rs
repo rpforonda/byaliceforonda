@@ -85,9 +85,9 @@ pub fn Page() -> impl IntoView {
                     />
                     <Provider
                         name="Resend"
-                        role="sends the site's emails: order and inquiry confirmations, status links and \
-                              invoices. It receives your email address and each email's content, \
-                              including the invoice PDF."
+                        role="sends the site's emails: order and inquiry confirmations, status links, \
+                              order update emails and invoices. It receives your email address and each \
+                              email's content, including the invoice PDF."
                         url=RESEND_PRIVACY_URL
                     />
                     <Provider

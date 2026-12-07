@@ -284,10 +284,18 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .await
             .map_err(store_err)?;
     }
-    // Whether the customer sees new prices: set for the first time, or different from before.
-    let mut prices_changed = false;
+    // The prices the customer saw before this save, to tell them only when those change.
+    let proofs = ctx
+        .store
+        .proofs_for_order(row.id)
+        .await
+        .map_err(store_err)?;
+    let shown_before = if u.invoice_items.is_some() {
+        ctx.visible_quote(&row.order.pii, &proofs)?.items
+    } else {
+        Vec::new()
+    };
     if let Some(items) = &u.invoice_items {
-        let before = ctx.invoice_items(&row.order.pii)?;
         let items: Vec<InvoiceItem> = items
             .iter()
             .map(|it| InvoiceItem {
@@ -297,16 +305,10 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .collect();
         // A custom print's prices are for its latest print proof.
         let proof_id = if row.order.kind == OrderKind::Print3d {
-            latest_print_proof(
-                &ctx.store
-                    .proofs_for_order(row.id)
-                    .await
-                    .map_err(store_err)?,
-            )
+            latest_print_proof(&proofs)
         } else {
             None
         };
-        prices_changed = !items.is_empty() && items != before;
         let enc = if items.is_empty() {
             String::new()
         } else {
@@ -348,9 +350,14 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             }
         }
     }
-    // The invoice email already carries the prices; a closed order needs no nudge.
-    if prices_changed && !invoice_sent && !FeedbackWrite::CLOSED.contains(&status) {
-        ctx.tell_customer(&row, UpdateKind::Price).await;
+    // Prices the customer can now see that differ from what they saw. The invoice email
+    // already carries the prices, and a closed order needs no nudge.
+    if u.invoice_items.is_some() && !invoice_sent && !FeedbackWrite::CLOSED.contains(&status) {
+        let fresh = ctx.reload(n).await?;
+        let shown = ctx.visible_quote(&fresh.order.pii, &proofs)?.items;
+        if !shown.is_empty() && shown != shown_before {
+            ctx.tell_customer(&row, UpdateKind::Price).await;
+        }
     }
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }
