@@ -125,6 +125,7 @@ fn base_headers(content_type: &str) -> Vec<(String, String)> {
         ("referrer-policy".into(), "no-referrer".into()),
         ("x-frame-options".into(), "DENY".into()),
         ("content-security-policy".into(), API_CSP.into()),
+        ("strict-transport-security".into(), crate::http::HSTS.into()),
     ]
 }
 

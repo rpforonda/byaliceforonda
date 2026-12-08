@@ -1,5 +1,6 @@
 //! The Hoksi Haus Worker: `/api/*` order and inquiry endpoints on D1, Turnstile and Cloudflare
-//! Access. Everything else is served by Workers Static Assets (see wrangler.toml).
+//! Access. Everything else is served by Workers Static Assets (see wrangler.toml), after the Worker
+//! sends any plain-http request to https.
 //!
 //! The core ([`handlers`]) is platform-independent and tested natively with [`memory`] and fakes;
 //! [`d1`] and the `#[event(fetch)]` glue in [`glue`] exist only on wasm32.

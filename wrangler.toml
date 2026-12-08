@@ -59,8 +59,12 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "404-page"
 html_handling = "auto-trailing-slash"
-# Only the API runs the Worker; every other path is served straight from dist/.
-run_worker_first = ["/api/*"]
+# The Worker runs first for the API and for pages, so it can send plain-http visits to https
+# (worker/src/glue.rs) whether or not the zone's "Always Use HTTPS" is on. Built files skip it:
+# a page loaded over https only asks for them over https, and they stay free static-asset
+# requests rather than Worker requests (free plan: 100,000 Worker requests a day).
+# Negative patterns win over the others.
+run_worker_first = ["/*", "!/pkg/*", "!/assets/*", "!/fonts/*"]
 
 [[d1_databases]]
 binding = "DB"

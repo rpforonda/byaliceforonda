@@ -1,6 +1,8 @@
 //! The Worker entry point: converts `worker::Request`/`Response`, reads vars and secrets, and
-//! hands `/api/*` to [`crate::handlers`]. Everything else goes to Workers Static Assets (normally
-//! the platform serves it without running the Worker, see `run_worker_first` in wrangler.toml).
+//! hands `/api/*` to [`crate::handlers`]. Everything else goes to Workers Static Assets, which
+//! adds the headers in public/_headers. A request over plain http is first sent to the same
+//! address on https. Built files (/pkg, /assets, /fonts) are served without running the Worker,
+//! see `run_worker_first` in wrangler.toml.
 //!
 //! Vars: TURNSTILE_SITE_KEY, ACCESS_TEAM_DOMAIN, ACCESS_AUD, EMAIL_FROM, NOTIFY_EMAIL.
 //! Secrets: TURNSTILE_SECRET_KEY, PII_ENC_KEY, PII_ENC_KEY_ID (optional, default "1"),
@@ -22,7 +24,7 @@ use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
 use crate::crypto::{Keyring, decode_key};
 use crate::d1::{D1Analytics, D1Store};
 use crate::handlers::{self, Config, Ctx};
-use crate::http::{ApiRequest, ApiResponse};
+use crate::http::{ApiRequest, ApiResponse, https_redirect};
 use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
 use crate::time::Clock;
 use crate::turnstile::{self, Turnstile};
@@ -329,12 +331,24 @@ async fn read_body_capped(req: &mut Request) -> Result<Option<Vec<u8>>> {
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
     let url = req.url()?;
+    let method = req.method().to_string();
+    // Before anything else, so nothing is answered or read over plain http.
+    if let Some(r) = https_redirect(
+        url.scheme(),
+        url.host_str().unwrap_or(""),
+        url.path(),
+        url.query(),
+        &method,
+    ) {
+        let mut resp = Response::empty()?.with_status(r.status);
+        resp.headers_mut().set("location", &r.location)?;
+        return Ok(resp);
+    }
     let path = url.path().to_string();
     if path != "/api" && !path.starts_with("/api/") {
         return env.assets("ASSETS")?.fetch_request(req).await;
     }
 
-    let method = req.method().to_string();
     let headers: Vec<(String, String)> = req.headers().entries().collect();
     let declared_len = req
         .headers()
