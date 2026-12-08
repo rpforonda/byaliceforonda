@@ -80,7 +80,7 @@ pub struct HttpsRedirect {
     /// 301 for GET and HEAD; 308 for any other method, so the browser repeats the same method
     /// and body on https rather than turning it into a GET.
     pub status: u16,
-    /// The same host, path and query on https, without the port.
+    /// The same host, path and query (an empty one keeps its "?") on https, without the port.
     pub location: String,
 }
 
@@ -101,11 +101,13 @@ pub fn https_redirect(
     }
     let path = if path.starts_with('/') { path } else { "/" };
     let mut location = format!("https://{host}{path}");
-    if let Some(q) = query.filter(|q| !q.is_empty()) {
+    // An empty query keeps its "?", so the address stays exactly as sent.
+    if let Some(q) = query {
         location.push('?');
         location.push_str(q);
     }
-    let status = if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+    // Methods are case-sensitive (RFC 9110): only "GET" and "HEAD" are GET and HEAD.
+    let status = if method == "GET" || method == "HEAD" {
         301
     } else {
         308
