@@ -1,0 +1,15 @@
+{
+  "description": "Cloudflare Worker for the /api endpoints (orders, inquiries, analytics; D1, Turnstile). Workers Static Assets serve the site.",
+  "files": [
+    "index_bg.wasm",
+    "index.js",
+    "index.d.ts"
+  ],
+  "main": "index.js",
+  "name": "worker-api",
+  "sideEffects": [
+    "./index.js"
+  ],
+  "type": "module",
+  "version": "0.1.0"
+}
