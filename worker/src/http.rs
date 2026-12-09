@@ -68,6 +68,57 @@ impl ApiResponse {
     }
 }
 
+/// The Strict-Transport-Security value for every response the site sends over https, the same as
+/// public/_headers sends with the static pages. No includeSubDomains: the zone's other names (such
+/// as mail.catchupwithalice.com, the email sending domain) aren't checked to serve https. No
+/// preload.
+pub const HSTS: &str = "max-age=31536000";
+
+/// Where a plain-http request is sent instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpsRedirect {
+    /// 301 for GET and HEAD; 308 for any other method, so the browser repeats the same method
+    /// and body on https rather than turning it into a GET.
+    pub status: u16,
+    /// The same host, path and query (an empty one keeps its "?") on https, without the port.
+    pub location: String,
+}
+
+/// The redirect for a request that came over plain http: the same address on https.
+///
+/// `None` when the request already came over https, so the redirect can never loop, and for a
+/// loopback host (`wrangler dev` serves over http). `path` is the URL's path as sent
+/// (percent-encoded) and `query` its query without the "?".
+pub fn https_redirect(
+    scheme: &str,
+    host: &str,
+    path: &str,
+    query: Option<&str>,
+    method: &str,
+) -> Option<HttpsRedirect> {
+    if !scheme.eq_ignore_ascii_case("http") || host.is_empty() || is_loopback(host) {
+        return None;
+    }
+    let path = if path.starts_with('/') { path } else { "/" };
+    let mut location = format!("https://{host}{path}");
+    // An empty query keeps its "?", so the address stays exactly as sent.
+    if let Some(q) = query {
+        location.push('?');
+        location.push_str(q);
+    }
+    // Methods are case-sensitive (RFC 9110): only "GET" and "HEAD" are GET and HEAD.
+    let status = if method == "GET" || method == "HEAD" {
+        301
+    } else {
+        308
+    };
+    Some(HttpsRedirect { status, location })
+}
+
+fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
 /// application/x-www-form-urlencoded decoding ('+' is a space); invalid escapes stay as typed.
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();

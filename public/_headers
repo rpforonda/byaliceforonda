@@ -1,5 +1,7 @@
-# Response headers for the static site (Cloudflare Workers static assets).
-# /api/* responses come from the Worker, which sets its own (worker/src/handlers/).
+# Response headers for the static site (Cloudflare Workers static assets). They also apply when
+# the Worker passes a page on to the ASSETS binding (worker/src/glue.rs).
+# /api/* responses come from the Worker, which sets its own (worker/src/handlers/), and the
+# Worker's http -> https redirects carry none.
 #
 # Content-Security-Policy, by directive:
 #   script-src   this site, Turnstile; 'wasm-unsafe-eval' lets the page compile its own wasm

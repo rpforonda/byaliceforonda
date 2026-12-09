@@ -4705,3 +4705,56 @@ async fn update_mail_is_not_queued_for_rejected_proofs() {
     assert_eq!(env.admin(valid).await.status, 200);
     assert_update_mail(&env, &a, UpdateKind::Proof, note);
 }
+
+#[test]
+fn kdot_https_redirect_preserves_target_and_method() {
+    use worker_api::http::https_redirect;
+    let host = "catchupwithalice.com";
+    let path = "/api/admin/a%2Fb/%e2%82%ac";
+    let query = "x=a%2Bb&x=%2f+z&flag&blank=";
+    for (method, status) in [
+        ("GET", 301),
+        ("HEAD", 301),
+        ("POST", 308),
+        ("PATCH", 308),
+        ("OPTIONS", 308),
+        ("get", 308),
+    ] {
+        let r = https_redirect("http", host, path, Some(query), method).unwrap();
+        assert_eq!(r.status, status, "{method}");
+        assert_eq!(r.location, format!("https://{host}{path}?{query}"));
+    }
+    for (query, suffix) in [(None, ""), (Some(""), "?")] {
+        let r = https_redirect("http", host, path, query, "GET").unwrap();
+        assert_eq!(r.location, format!("https://{host}{path}{suffix}"));
+    }
+    assert!(https_redirect("https", host, path, None, "POST").is_none());
+    for host in ["", "localhost", "LOCALHOST", "127.0.0.1", "[::1]"] {
+        assert!(https_redirect("http", host, path, None, "GET").is_none());
+    }
+}
+
+#[tokio::test]
+async fn kdot_api_errors_carry_the_exact_hsts_header() {
+    let env = TestEnv::new();
+    for (request, expected) in [
+        (
+            ApiRequest::new("POST", "/api/orders").body("{not json"),
+            400,
+        ),
+        (
+            ApiRequest::new("POST", "/api/orders").body(vec![b' '; 40_000]),
+            413,
+        ),
+        (ApiRequest::new("GET", "/api/no-such-route"), 404),
+    ] {
+        let r = env.call(request).await;
+        assert_eq!(r.status, expected);
+        assert_eq!(
+            r.get_header("strict-transport-security"),
+            Some("max-age=31536000"),
+            "status {expected}"
+        );
+    }
+    assert_eq!(env.store.order_count(), 0);
+}
