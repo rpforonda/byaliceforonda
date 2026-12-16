@@ -720,7 +720,7 @@ pub struct GalleryUpload {
     pub data: String,
 }
 
-/// Where an uploaded gallery image is served.
+/// Where an uploaded gallery image can be previewed before the gallery is saved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GalleryImageCreated {
     pub src: String,

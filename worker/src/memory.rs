@@ -695,6 +695,15 @@ impl AnalyticsStore for MemoryStore {
             .insert(key.into(), value.into());
         Ok(())
     }
+    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool> {
+        let mut s = self.state.borrow_mut();
+        if s.analytics.settings.get(key).is_some_and(|v| v == value) {
+            s.analytics.settings.remove(key);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
         self.state.borrow_mut().analytics.settings.remove(key);
         Ok(())
