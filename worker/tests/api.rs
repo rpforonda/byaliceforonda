@@ -163,6 +163,11 @@ impl Mailer for MailRecorder {
     }
 }
 
+struct DroppingMailer;
+impl Mailer for DroppingMailer {
+    fn confirm(&self, _to: &str, _c: Confirmation) {}
+}
+
 fn sig_for(approve: bool) -> Option<SignatureInput> {
     approve.then(|| SignatureInput {
         mode: SignatureMode::Drawn,
@@ -215,7 +220,7 @@ impl TestEnv {
             http: FakeHttp::default(),
         }
     }
-    async fn call(&self, req: ApiRequest) -> ApiResponse {
+    async fn call_with_mailer(&self, req: ApiRequest, mailer: &dyn Mailer) -> ApiResponse {
         let ctx = Ctx {
             store: &self.store,
             turnstile: &self.turnstile,
@@ -224,7 +229,7 @@ impl TestEnv {
             clock: &self.clock,
             config: &self.config,
             notifier: &self.notices,
-            mailer: &self.mails,
+            mailer,
             analytics: Some(&self.store),
             http: &self.http,
             origin: "https://site.test",
@@ -242,6 +247,9 @@ impl TestEnv {
             assert!(cache.contains("no-store"));
         }
         res
+    }
+    async fn call(&self, req: ApiRequest) -> ApiResponse {
+        self.call_with_mailer(req, &self.mails).await
     }
     async fn admin(&self, req: ApiRequest) -> ApiResponse {
         // as the admin page sends it; a header set by the test itself comes first and wins
@@ -493,7 +501,7 @@ async fn valid_order_is_encrypted_and_status_hides_pii() {
 }
 
 #[tokio::test]
-async fn lookup_answers_alike_and_emails_new_link() {
+async fn lookup_answers_alike_and_emails_additional_link() {
     let env = TestEnv::new();
     let created = env.place().await;
     let look = |n: &str, e: &str| {
@@ -539,8 +547,8 @@ async fn lookup_answers_alike_and_emails_new_link() {
     assert_eq!(env.status(&token).await.status, 200);
     assert_eq!(
         env.status(&created.status_token).await.status,
-        404,
-        "a new link revokes the old ones"
+        200,
+        "recovery must not revoke an existing link"
     );
 
     let bad_turnstile = env
@@ -553,6 +561,62 @@ async fn lookup_answers_alike_and_emails_new_link() {
         )
         .await;
     assert_eq!(bad_turnstile.status, 403);
+}
+
+#[tokio::test]
+async fn lookup_keeps_existing_link_when_mail_is_dropped() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let response = env
+        .call_with_mailer(
+            ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+                order_number: created.order_number.clone(),
+                email: "samira@example.com".into(),
+                turnstile_token: PASS.into(),
+            }),
+            &DroppingMailer,
+        )
+        .await;
+
+    assert_eq!(response.status, 200);
+    assert_eq!(env.status(&created.status_token).await.status, 200);
+}
+
+#[tokio::test]
+async fn overlapping_lookups_keep_every_link_valid() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let look = || {
+        ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+            order_number: created.order_number.clone(),
+            email: "samira@example.com".into(),
+            turnstile_token: PASS.into(),
+        })
+    };
+    let mails_before = env.mails.0.borrow().len();
+
+    let (first, second) = tokio::join!(env.call(look()), env.call(look()));
+
+    assert_eq!(first.status, 200);
+    assert_eq!(second.status, 200);
+    let tokens: Vec<String> = env
+        .mails
+        .0
+        .borrow()
+        .iter()
+        .skip(mails_before)
+        .flat_map(|(_, confirmation)| match confirmation {
+            Confirmation::StatusLinks { links } => {
+                links.iter().map(|(_, token)| token.clone()).collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(env.status(&created.status_token).await.status, 200);
+    for token in tokens {
+        assert_eq!(env.status(&token).await.status, 200);
+    }
 }
 
 #[tokio::test]
@@ -1259,6 +1323,21 @@ async fn links_expire_and_can_be_revoked() {
     let env = TestEnv::new();
     let a = env.place().await;
     assert_eq!(env.status(&a.status_token).await.status, 200);
+    env.call(
+        ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+            order_number: a.order_number.clone(),
+            email: "samira@example.com".into(),
+            turnstile_token: PASS.into(),
+        }),
+    )
+    .await;
+    let recovered = match &env.mails.0.borrow().last().unwrap().1 {
+        Confirmation::StatusLinks { links } => links[0].1.clone(),
+        other => panic!("expected status links, got {other:?}"),
+    };
+    assert_eq!(env.status(&a.status_token).await.status, 200);
+    assert_eq!(env.status(&recovered).await.status, 200);
+
     let r = env
         .admin(ApiRequest::new(
             "POST",
@@ -1267,6 +1346,7 @@ async fn links_expire_and_can_be_revoked() {
         .await;
     assert_eq!(r.status, 200);
     assert_eq!(env.status(&a.status_token).await.status, 404);
+    assert_eq!(env.status(&recovered).await.status, 404);
 
     let b = env.place().await;
     env.clock
@@ -1533,7 +1613,8 @@ async fn lookup_by_email_alone_lists_open_orders() {
     for (_, t) in &links {
         assert_eq!(env.status(t).await.status, 200);
     }
-    assert_eq!(env.status(&a.status_token).await.status, 404);
+    assert_eq!(env.status(&a.status_token).await.status, 200);
+    assert_eq!(env.status(&b.status_token).await.status, 200);
 }
 
 #[tokio::test]
@@ -1953,8 +2034,8 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     env.config.instagram = instagram_app();
     fake_instagram(&env.http);
 
-    // A wrong state is refused and the reason shows on the dashboard.
-    env.connect().await;
+    // A wrong state is refused without consuming the valid callback.
+    let state = env.connect().await;
     let r = env.callback("code=abc&state=nope").await;
     assert_eq!(
         r.get_header("location"),
@@ -1962,13 +2043,8 @@ async fn instagram_connects_collects_and_feeds_both_views() {
     );
     let ig = env.analytics().await.platforms[0].clone();
     assert!(!ig.connected && ig.can_connect);
-    assert!(
-        ig.last_error.contains("expired or didn't match"),
-        "{}",
-        ig.last_error
-    );
+    assert_eq!(ig.last_error, "");
 
-    let state = env.connect().await;
     let r = env.callback(&format!("code=abc%23_&state={state}")).await;
     assert_eq!(
         r.get_header("location"),
@@ -2046,6 +2122,84 @@ async fn instagram_connects_collects_and_feeds_both_views() {
         )
         .await;
     assert_eq!(r.status, 200);
+}
+
+#[tokio::test]
+async fn invalid_oauth_callbacks_leave_pending_state_and_errors_unchanged() {
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    let state = env.connect().await;
+    let saved = env
+        .store
+        .state
+        .borrow()
+        .analytics
+        .settings
+        .get("instagram_oauth_state")
+        .cloned()
+        .unwrap();
+    env.store.state.borrow_mut().analytics.settings.insert(
+        "instagram_connect_error".into(),
+        "Previous legitimate failure".into(),
+    );
+
+    for query in ["error=access_denied", "error=access_denied&state=wrong"] {
+        let r = env.callback(query).await;
+        assert_eq!(
+            r.get_header("location"),
+            Some("/admin/?view=analytics&connected=failed&platform=instagram")
+        );
+        {
+            let stored = env.store.state.borrow();
+            let settings = &stored.analytics.settings;
+            assert_eq!(settings.get("instagram_oauth_state"), Some(&saved));
+            assert_eq!(
+                settings.get("instagram_connect_error").map(String::as_str),
+                Some("Previous legitimate failure")
+            );
+        }
+    }
+
+    let r = env
+        .admin(ApiRequest::new(
+            "HEAD",
+            &format!("/api/admin/analytics/instagram/callback?code=abc&state={state}"),
+        ))
+        .await;
+    assert_eq!(r.status, 405);
+    {
+        let stored = env.store.state.borrow();
+        let settings = &stored.analytics.settings;
+        assert_eq!(settings.get("instagram_oauth_state"), Some(&saved));
+        assert_eq!(
+            settings.get("instagram_connect_error").map(String::as_str),
+            Some("Previous legitimate failure")
+        );
+    }
+
+    for at in [NOW_MS - 16 * 60 * 1000, NOW_MS + 1] {
+        let invalid = format!("{state}|{at}");
+        env.store
+            .state
+            .borrow_mut()
+            .analytics
+            .settings
+            .insert("instagram_oauth_state".into(), invalid.clone());
+        let r = env.callback(&format!("code=abc&state={state}")).await;
+        assert_eq!(
+            r.get_header("location"),
+            Some("/admin/?view=analytics&connected=failed&platform=instagram")
+        );
+        {
+            let stored = env.store.state.borrow();
+            let settings = &stored.analytics.settings;
+            assert_eq!(settings.get("instagram_oauth_state"), Some(&invalid));
+            assert_eq!(
+                settings.get("instagram_connect_error").map(String::as_str),
+                Some("Previous legitimate failure")
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -2173,6 +2327,12 @@ async fn tiktok_connects_collects_and_never_adds_views_to_reach() {
         a.platforms[1].last_error
     );
     assert_eq!(a.platforms[0].last_error, "");
+    {
+        let stored = env.store.state.borrow();
+        let settings = &stored.analytics.settings;
+        assert!(!settings.contains_key("tiktok_oauth_state"));
+        assert!(settings.contains_key("tiktok_connect_error"));
+    }
 
     let r = env
         .admin(
@@ -2654,8 +2814,17 @@ async fn upload_gallery_png(env: &TestEnv) -> String {
     let response = env.admin(gallery_upload("image/png", &png)).await;
     assert_eq!(response.status, 201);
     let image: GalleryImageCreated = serde_json::from_slice(&response.body).unwrap();
-    assert!(image.src.starts_with("/api/gallery/"));
+    assert!(image.src.starts_with("/api/admin/gallery/images/"));
     image.src
+}
+
+fn public_gallery_src(draft_src: &str) -> String {
+    format!(
+        "/api/gallery/{}",
+        draft_src
+            .strip_prefix("/api/admin/gallery/images/")
+            .unwrap()
+    )
 }
 
 async fn read_gallery(env: &TestEnv) -> Option<Vec<GalleryPhoto>> {
@@ -2680,15 +2849,34 @@ async fn gallery_requires_admin_for_both_mutations() {
 }
 
 #[tokio::test]
-async fn gallery_upload_checks_format_and_serves_image_with_public_cache() {
+async fn gallery_upload_stays_private_until_saved_then_serves_publicly() {
     let env = TestEnv::new();
     let png = base64::engine::general_purpose::STANDARD.encode(PNG);
     for (declared, bytes) in [("image/jpeg", png.as_str()), ("image/png", "!")] {
         assert_eq!(env.admin(gallery_upload(declared, bytes)).await.status, 400);
     }
-    let src = upload_gallery_png(&env).await;
+    let draft_src = upload_gallery_png(&env).await;
+    let public_src = public_gallery_src(&draft_src);
     assert_eq!(read_gallery(&env).await, None);
-    let image = env.call(ApiRequest::new("GET", &src)).await;
+    assert_eq!(
+        env.call(ApiRequest::new("GET", &public_src)).await.status,
+        404
+    );
+    assert_eq!(
+        env.call(ApiRequest::new("GET", &draft_src)).await.status,
+        403
+    );
+    let preview = env.admin(ApiRequest::new("GET", &draft_src)).await;
+    assert_eq!(preview.status, 200);
+    assert_eq!(preview.get_header("content-type"), Some("image/png"));
+    assert_eq!(preview.body, PNG);
+
+    let response = env.admin(save_gallery(&[gallery_photo(draft_src)])).await;
+    assert_eq!(response.status, 200);
+    let saved: Vec<GalleryPhoto> = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(saved[0].src, public_src);
+    assert_eq!(read_gallery(&env).await, Some(saved.clone()));
+    let image = env.call(ApiRequest::new("GET", &public_src)).await;
     assert_eq!(image.status, 200);
     assert_eq!(image.get_header("content-type"), Some("image/png"));
     assert_eq!(image.body, PNG);
@@ -2697,11 +2885,14 @@ async fn gallery_upload_checks_format_and_serves_image_with_public_cache() {
 #[tokio::test]
 async fn gallery_rejects_invalid_saves_without_changing_saved_list_or_uploads() {
     let env = TestEnv::new();
-    let src = upload_gallery_png(&env).await;
-    let kept = gallery_photo(src.clone());
+    let draft_src = upload_gallery_png(&env).await;
+    let kept = gallery_photo(draft_src);
     let site = gallery_photo("/assets/hoksi/gallery/birthday-bunting.jpg".into());
-    let saved = vec![site, kept.clone()];
-    assert_eq!(env.admin(save_gallery(&saved)).await.status, 200);
+    let response = env.admin(save_gallery(&[site, kept])).await;
+    assert_eq!(response.status, 200);
+    let saved: Vec<GalleryPhoto> = serde_json::from_slice(&response.body).unwrap();
+    let kept = saved[1].clone();
+    let src = kept.src.clone();
     let mut blank_alt = kept.clone();
     blank_alt.alt = " \t ".into();
     for invalid in [
@@ -2723,17 +2914,27 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
     for _ in 0..MAX_GALLERY_PHOTOS {
         photos.push(gallery_photo(upload_gallery_png(&env).await));
     }
-    assert_eq!(env.admin(save_gallery(&photos)).await.status, 200);
+    let response = env.admin(save_gallery(&photos)).await;
+    assert_eq!(response.status, 200);
+    let mut photos: Vec<GalleryPhoto> = serde_json::from_slice(&response.body).unwrap();
     let extra = gallery_photo(upload_gallery_png(&env).await);
-    let extra_src = extra.src.clone();
+    let extra_draft_src = extra.src.clone();
+    let extra_src = public_gallery_src(&extra_draft_src);
     let mut too_many = photos.clone();
     too_many.push(extra);
     assert_eq!(env.admin(save_gallery(&too_many)).await.status, 400);
     assert_eq!(read_gallery(&env).await.as_ref(), Some(&photos));
     assert_eq!(
         env.call(ApiRequest::new("GET", &extra_src)).await.status,
+        404,
+        "a refused save must not publish an upload"
+    );
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", &extra_draft_src))
+            .await
+            .status,
         200,
-        "a refused save must not delete an upload"
+        "a refused save must retain the admin's draft preview"
     );
 
     let omitted = photos.remove(0);
@@ -2742,6 +2943,12 @@ async fn gallery_accepts_40_and_rejects_41_then_removes_omitted_uploads() {
     for removed in [&omitted.src, &extra_src] {
         assert_eq!(env.call(ApiRequest::new("GET", removed)).await.status, 404);
     }
+    assert_eq!(
+        env.admin(ApiRequest::new("GET", &extra_draft_src))
+            .await
+            .status,
+        404
+    );
     assert_eq!(
         env.call(ApiRequest::new("GET", &photos[0].src))
             .await

@@ -1321,6 +1321,17 @@ impl AnalyticsStore for D1Analytics {
         )
         .await
     }
+    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool> {
+        let deleted = self
+            .stmt(
+                "DELETE FROM analytics_settings WHERE key = ?1 AND value = ?2 RETURNING value",
+                &[s(key), s(value)],
+            )?
+            .first::<String>(Some("value"))
+            .await
+            .map_err(err)?;
+        Ok(deleted.is_some())
+    }
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
         self.run("DELETE FROM analytics_settings WHERE key = ?1", &[s(key)])
             .await

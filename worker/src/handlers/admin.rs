@@ -184,6 +184,7 @@ pub(super) async fn admin(
         }
         ("PUT", ["gallery"]) if is_json() => admin_save_gallery(ctx, req).await,
         ("POST", ["gallery", "images"]) if is_json() => admin_upload_gallery_image(ctx, req).await,
+        ("GET", ["gallery", "images", id]) => admin_gallery_image(ctx, id).await,
         ("POST", ["rotate-keys"]) => rotate(ctx).await,
         ("GET", ["inquiries"]) => admin_list_inquiries(ctx, req).await,
         ("GET", ["inquiries", r]) => Ok(json(

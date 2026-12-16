@@ -25,8 +25,8 @@ pub enum Confirmation {
     Inquiry {
         reference: String,
     },
-    /// Fresh status links (order number, token), asked for on the status page; goes only to the
-    /// email on the orders.
+    /// Additional status links (order number, token), asked for on the status page; goes only to
+    /// the email on the orders.
     StatusLinks {
         links: Vec<(String, String)>,
     },
@@ -163,8 +163,8 @@ impl Confirmation {
                     .collect();
                 format!(
                     "{lead}{list}\n\
-                     Each link works for {days} days. Earlier links to these orders no longer \
-                     work.\n\n\
+                     Each link works for {days} days. Earlier links keep working until they \
+                     expire or Hoksi Haus revokes them.\n\n\
                      If you didn't ask for this, you can ignore this email; nobody else received \
                      the links.\n\n\
                      Hoksi Haus\n",
@@ -361,6 +361,10 @@ mod tests {
         assert!(
             one.text("https://e")
                 .contains("https://e/hoksi-haus/order-status#t=t1\n")
+        );
+        assert!(
+            one.text("https://e")
+                .contains("Earlier links keep working until they expire")
         );
         let two = Confirmation::StatusLinks {
             links: vec![("HH-1".into(), "t1".into()), ("HH-2".into(), "t2".into())],

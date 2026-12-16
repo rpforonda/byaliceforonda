@@ -199,7 +199,8 @@ pub(super) async fn lookup(ctx: &Ctx<'_>, req: &ApiRequest) -> R<(ApiResponse, O
     Ok((answer, Some(job)))
 }
 
-/// Fresh status links go only to the email on the orders, so whoever asked gets nothing.
+/// Additional status links go only to the email on the orders, so whoever asked gets nothing.
+/// Existing links stay valid until they expire or an administrator revokes them.
 pub(super) async fn send_status_links(ctx: &Ctx<'_>, r: LinkRequest) -> R<()> {
     let given = r.email_hmac;
     let rows: Vec<OrderRow> = match &r.order_number {
@@ -244,8 +245,6 @@ pub(super) async fn send_status_links(ctx: &Ctx<'_>, r: LinkRequest) -> R<()> {
     };
     let mut links = Vec::new();
     for row in &rows {
-        // A new link replaces the old ones, so a link that went astray stops working.
-        ctx.store.revoke_tokens(row.id).await.map_err(store_err)?;
         links.push((
             row.order.order_number.clone(),
             ctx.issue_token(row.id).await?,

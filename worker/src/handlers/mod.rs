@@ -762,7 +762,7 @@ fn is_lookup(req: &ApiRequest) -> bool {
 /// about the data behind it.
 #[derive(Debug)]
 pub enum Job {
-    /// Email fresh status links for the orders a lookup matched, if any.
+    /// Email additional status links for the orders a lookup matched, if any.
     StatusLinks(LinkRequest),
 }
 
