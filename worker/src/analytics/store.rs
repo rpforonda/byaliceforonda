@@ -96,6 +96,8 @@ pub trait AnalyticsStore {
     /// Connection state (encrypted tokens, sign-in states).
     async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>>;
     async fn set_analytics_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()>;
+    /// Atomically deletes a setting only when its current value is exactly `value`.
+    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool>;
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()>;
 }
 

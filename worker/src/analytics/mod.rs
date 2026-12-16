@@ -140,7 +140,9 @@ pub async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R
         ("POST", [p, "connect"]) => connect(ctx, platform(p)?).await,
         ("POST", [p, "import"]) => import::upload(ctx, req, platform(p)?).await,
         ("POST", [p, "manual"]) => import::manual(ctx, req, platform(p)?).await,
-        ("GET", [p, "callback"]) => Ok(callback(ctx, req, platform(p)?).await),
+        ("GET", [p, "callback"]) if req.method.eq_ignore_ascii_case("GET") => {
+            Ok(callback(ctx, req, platform(p)?).await)
+        }
         ("DELETE", [p]) => {
             let p = platform(p)?;
             let store = db(ctx)?;
@@ -224,6 +226,10 @@ fn redirect(to: &str) -> ApiResponse {
 /// shown there on the platform's card.
 async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
     let done = format!("{ADMIN_PAGE}?view=analytics");
+    if let Err(msg) = consume_oauth_state(ctx, req, p).await {
+        log(&format!("{} connect: {msg}", p.key()));
+        return redirect(&format!("{done}&connected=failed&platform={}", p.key()));
+    }
     match finish_connect(ctx, req, p).await {
         Ok(()) => {
             if let Some(s) = ctx.analytics {
@@ -243,7 +249,7 @@ async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
     }
 }
 
-async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<(), String> {
+async fn consume_oauth_state(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<(), String> {
     let store = ctx
         .analytics
         .ok_or("The analytics database isn't connected.")?;
@@ -256,25 +262,45 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         .await
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    let _ = store.delete_analytics_setting(&state_key).await;
+    let (state, at) = saved
+        .split_once('|')
+        .ok_or("The connect link expired. Start again.")?;
+    let given = req.query_param("state").unwrap_or_default();
+    let at: i64 = at
+        .parse()
+        .map_err(|_| "The connect link expired. Start again.")?;
+    let now = ctx.clock.now_ms();
+    let fresh = now
+        .checked_sub(at)
+        .is_some_and(|age| (0..=STATE_TTL_MS).contains(&age));
+    if state.is_empty()
+        || given.is_empty()
+        || !crypto::ct_eq(state.as_bytes(), given.as_bytes())
+        || !fresh
+    {
+        return Err("The connect link expired or didn't match. Start again.".into());
+    }
+    if !store
+        .consume_analytics_setting(&state_key, &saved)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Err("The connect link expired or didn't match. Start again.".into());
+    }
+    Ok(())
+}
+
+async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<(), String> {
+    let store = ctx
+        .analytics
+        .ok_or("The analytics database isn't connected.")?;
     if req.query_param("error").is_some() {
         return Err(format!(
             "{} access wasn't allowed. Connect again and choose Allow.",
             p.label()
         ));
     }
-    let (state, at) = saved
-        .split_once('|')
-        .ok_or("The connect link expired. Start again.")?;
-    let given = req.query_param("state").unwrap_or_default();
-    let at: i64 = at.parse().unwrap_or(0);
     let now = ctx.clock.now_ms();
-    if state.is_empty()
-        || !crypto::ct_eq(state.as_bytes(), given.as_bytes())
-        || now - at > STATE_TTL_MS
-    {
-        return Err("The connect link expired or didn't match. Start again.".into());
-    }
     let code = req
         .query_param("code")
         .filter(|c| !c.is_empty())
