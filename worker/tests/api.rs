@@ -163,6 +163,11 @@ impl Mailer for MailRecorder {
     }
 }
 
+struct DroppingMailer;
+impl Mailer for DroppingMailer {
+    fn confirm(&self, _to: &str, _c: Confirmation) {}
+}
+
 fn sig_for(approve: bool) -> Option<SignatureInput> {
     approve.then(|| SignatureInput {
         mode: SignatureMode::Drawn,
@@ -215,7 +220,7 @@ impl TestEnv {
             http: FakeHttp::default(),
         }
     }
-    async fn call(&self, req: ApiRequest) -> ApiResponse {
+    async fn call_with_mailer(&self, req: ApiRequest, mailer: &dyn Mailer) -> ApiResponse {
         let ctx = Ctx {
             store: &self.store,
             turnstile: &self.turnstile,
@@ -224,7 +229,7 @@ impl TestEnv {
             clock: &self.clock,
             config: &self.config,
             notifier: &self.notices,
-            mailer: &self.mails,
+            mailer,
             analytics: Some(&self.store),
             http: &self.http,
             origin: "https://site.test",
@@ -242,6 +247,9 @@ impl TestEnv {
             assert!(cache.contains("no-store"));
         }
         res
+    }
+    async fn call(&self, req: ApiRequest) -> ApiResponse {
+        self.call_with_mailer(req, &self.mails).await
     }
     async fn admin(&self, req: ApiRequest) -> ApiResponse {
         // as the admin page sends it; a header set by the test itself comes first and wins
@@ -493,7 +501,7 @@ async fn valid_order_is_encrypted_and_status_hides_pii() {
 }
 
 #[tokio::test]
-async fn lookup_answers_alike_and_emails_new_link() {
+async fn lookup_answers_alike_and_emails_additional_link() {
     let env = TestEnv::new();
     let created = env.place().await;
     let look = |n: &str, e: &str| {
@@ -539,8 +547,8 @@ async fn lookup_answers_alike_and_emails_new_link() {
     assert_eq!(env.status(&token).await.status, 200);
     assert_eq!(
         env.status(&created.status_token).await.status,
-        404,
-        "a new link revokes the old ones"
+        200,
+        "recovery must not revoke an existing link"
     );
 
     let bad_turnstile = env
@@ -553,6 +561,62 @@ async fn lookup_answers_alike_and_emails_new_link() {
         )
         .await;
     assert_eq!(bad_turnstile.status, 403);
+}
+
+#[tokio::test]
+async fn lookup_keeps_existing_link_when_mail_is_dropped() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let response = env
+        .call_with_mailer(
+            ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+                order_number: created.order_number.clone(),
+                email: "samira@example.com".into(),
+                turnstile_token: PASS.into(),
+            }),
+            &DroppingMailer,
+        )
+        .await;
+
+    assert_eq!(response.status, 200);
+    assert_eq!(env.status(&created.status_token).await.status, 200);
+}
+
+#[tokio::test]
+async fn overlapping_lookups_keep_every_link_valid() {
+    let env = TestEnv::new();
+    let created = env.place().await;
+    let look = || {
+        ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+            order_number: created.order_number.clone(),
+            email: "samira@example.com".into(),
+            turnstile_token: PASS.into(),
+        })
+    };
+    let mails_before = env.mails.0.borrow().len();
+
+    let (first, second) = tokio::join!(env.call(look()), env.call(look()));
+
+    assert_eq!(first.status, 200);
+    assert_eq!(second.status, 200);
+    let tokens: Vec<String> = env
+        .mails
+        .0
+        .borrow()
+        .iter()
+        .skip(mails_before)
+        .flat_map(|(_, confirmation)| match confirmation {
+            Confirmation::StatusLinks { links } => {
+                links.iter().map(|(_, token)| token.clone()).collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(env.status(&created.status_token).await.status, 200);
+    for token in tokens {
+        assert_eq!(env.status(&token).await.status, 200);
+    }
 }
 
 #[tokio::test]
@@ -1259,6 +1323,21 @@ async fn links_expire_and_can_be_revoked() {
     let env = TestEnv::new();
     let a = env.place().await;
     assert_eq!(env.status(&a.status_token).await.status, 200);
+    env.call(
+        ApiRequest::new("POST", "/api/orders/lookup").json(&LookupRequest {
+            order_number: a.order_number.clone(),
+            email: "samira@example.com".into(),
+            turnstile_token: PASS.into(),
+        }),
+    )
+    .await;
+    let recovered = match &env.mails.0.borrow().last().unwrap().1 {
+        Confirmation::StatusLinks { links } => links[0].1.clone(),
+        other => panic!("expected status links, got {other:?}"),
+    };
+    assert_eq!(env.status(&a.status_token).await.status, 200);
+    assert_eq!(env.status(&recovered).await.status, 200);
+
     let r = env
         .admin(ApiRequest::new(
             "POST",
@@ -1267,6 +1346,7 @@ async fn links_expire_and_can_be_revoked() {
         .await;
     assert_eq!(r.status, 200);
     assert_eq!(env.status(&a.status_token).await.status, 404);
+    assert_eq!(env.status(&recovered).await.status, 404);
 
     let b = env.place().await;
     env.clock
@@ -1533,7 +1613,8 @@ async fn lookup_by_email_alone_lists_open_orders() {
     for (_, t) in &links {
         assert_eq!(env.status(t).await.status, 200);
     }
-    assert_eq!(env.status(&a.status_token).await.status, 404);
+    assert_eq!(env.status(&a.status_token).await.status, 200);
+    assert_eq!(env.status(&b.status_token).await.status, 200);
 }
 
 #[tokio::test]

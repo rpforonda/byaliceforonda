@@ -6,7 +6,7 @@
 //! - `POST /api/orders` [`crate::form::OrderRequest`] → 201 [`OrderCreated`] | 400 [`ApiError`] with `fields`
 //! - `POST /api/orders/status` [`StatusRequest`] → 200 [`OrderStatusView`] | 404
 //! - `POST /api/orders/lookup` [`LookupRequest`] → 200 [`LookupResponse`] (the same answer
-//!   whether or not anything matched; a match gets a fresh link by email)
+//!   whether or not anything matched; a match gets an additional link by email)
 //! - `POST /api/orders/feedback` [`FeedbackRequest`] → 200 [`OrderStatusView`]
 //! - `POST /api/orders/cancel` [`CancelRequest`] → 200 [`OrderStatusView`] (within the
 //!   cancellation period)
@@ -168,8 +168,9 @@ pub struct LookupRequest {
     pub turnstile_token: String,
 }
 
-/// Always the same answer: if the email (and the order number, when given) matched, fresh status
-/// links went to the email on the order (and older links to those orders stopped working).
+/// Always the same answer: if the email (and the order number, when given) matched, additional
+/// status links went to the email on the order. Existing links remain valid until expiry or an
+/// administrator revokes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LookupResponse {
     pub emailed: bool,

@@ -135,7 +135,7 @@ pub fn Page() -> impl IntoView {
                     <li>
                         <strong>"Your status link:"</strong>
                         " works for " {orders::TOKEN_TTL_DAYS} " days. A new link, sent to the email on \
-                         the order, replaces the old ones."
+                         the order, leaves earlier links valid until they expire or Hoksi Haus revokes them."
                     </li>
                     <li>
                         <strong>"How long it's kept:"</strong>
