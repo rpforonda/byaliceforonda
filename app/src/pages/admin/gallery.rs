@@ -21,7 +21,7 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
 
     let rows = RwSignal::new(Vec::<GalleryRow>::new());
     let next_key = StoredValue::new(0u64);
-    let loaded = RwSignal::new(false);
+    let state = RwSignal::new(FormLoad::Closed);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(String::new());
 
@@ -39,13 +39,13 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
     };
     let fill = move |list: Vec<GalleryPhoto>| rows.set(list.into_iter().map(row_of).collect());
 
-    let open = move |_| {
-        if loaded.get_untracked() {
+    let load = move || {
+        if !state.get_untracked().wants_load() {
             return;
         }
-        loaded.set(true);
+        state.set(FormLoad::Loading);
         #[cfg(feature = "hydrate")]
-        net::load_gallery(ctx, fill, message);
+        net::load_gallery(ctx, fill, state, message);
         #[cfg(not(feature = "hydrate"))]
         let _ = (fill, ctx);
     };
@@ -103,6 +103,9 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if state.get_untracked() != FormLoad::Ready {
+            return;
+        }
         let list: Vec<GalleryPhoto> = rows.with_untracked(|r| {
             r.iter()
                 .map(|x| GalleryPhoto {
@@ -130,7 +133,7 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
     };
 
     view! {
-        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=open>
+        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=move |_| load()>
             <summary class="cursor-pointer text-lg font-black lowercase">"gallery photos"</summary>
             <form class="mt-2" on:submit=save>
                 <p class="text-xs">
@@ -218,17 +221,18 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
                             accept="image/*"
                             multiple
                             class="sr-only"
-                            prop:disabled=move || busy.get() || !loaded.get()
+                            prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
                             on:change=add_files
                         />
                     </label>
                     <button
                         type="submit"
                         class="hoksi-button compact"
-                        prop:disabled=move || busy.get() || !loaded.get()
+                        prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
                     >
                         "save gallery"
                     </button>
+                    <RetryLoad state=state load=load />
                     <p class="text-sm font-semibold" role="status" aria-live="polite">
                         {move || message.get()}
                     </p>

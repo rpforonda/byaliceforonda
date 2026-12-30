@@ -81,7 +81,7 @@ fn collect(types: &[TypeEdit]) -> FilamentList {
 pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
     let keys = Keys(StoredValue::new(0));
     let types = RwSignal::new(Vec::<TypeEdit>::new());
-    let loaded = RwSignal::new(false);
+    let state = RwSignal::new(FormLoad::Closed);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(String::new());
 
@@ -102,19 +102,22 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
         types.set(rows);
     };
 
-    let open = move |_| {
-        if loaded.get_untracked() {
+    let load = move || {
+        if !state.get_untracked().wants_load() {
             return;
         }
-        loaded.set(true);
+        state.set(FormLoad::Loading);
         #[cfg(feature = "hydrate")]
-        net::load_filaments(ctx, fill, message);
+        net::load_filaments(ctx, fill, state, message);
         #[cfg(not(feature = "hydrate"))]
         let _ = (fill, ctx);
     };
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if state.get_untracked() != FormLoad::Ready {
+            return;
+        }
         let list = types.with_untracked(|t| collect(t));
         let problems = list.validate();
         if !problems.is_empty() {
@@ -230,7 +233,7 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
     };
 
     view! {
-        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=open>
+        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=move |_| load()>
             <summary class="cursor-pointer text-lg font-black lowercase">"filaments"</summary>
             <form class="mt-2" on:submit=save>
                 <p class="text-xs">
@@ -238,16 +241,22 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
                 </p>
                 <For each=move || types.get() key=|t| t.key children=type_block />
                 <div class="mt-3 flex flex-wrap items-center gap-3">
-                    <button type="button" class="hoksi-button compact" on:click=add_type>
+                    <button
+                        type="button"
+                        class="hoksi-button compact"
+                        prop:disabled=move || state.get() != FormLoad::Ready
+                        on:click=add_type
+                    >
                         "+ add filament type"
                     </button>
                     <button
                         type="submit"
                         class="hoksi-button compact"
-                        prop:disabled=move || busy.get() || !loaded.get()
+                        prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
                     >
                         "save filaments"
                     </button>
+                    <RetryLoad state=state load=load />
                     <p class="text-sm font-semibold" role="status" aria-live="polite">
                         {move || message.get()}
                     </p>

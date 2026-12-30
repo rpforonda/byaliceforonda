@@ -73,13 +73,19 @@ pub(crate) fn handle(ctx: Ctx, fail: Fail) -> Option<String> {
 
 pub(super) fn load_list(ctx: Ctx, filter: String) {
     ctx.list.set(ListState::Loading);
+    let request = ctx.list_request.get_value() + 1;
+    ctx.list_request.set_value(request);
     spawn_local(async move {
         let url = if filter.is_empty() {
             "/api/admin/orders".to_string()
         } else {
             format!("/api/admin/orders?status={}", encode(&filter))
         };
-        match run::<Vec<AdminOrderSummary>>(get(&url)).await {
+        let result = run::<Vec<AdminOrderSummary>>(get(&url)).await;
+        if ctx.list_request.try_get_value() != Some(request) {
+            return;
+        }
+        match result {
             Ok(mut orders) => {
                 orders.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                 ctx.notice.set(format!("{} orders loaded.", orders.len()));
@@ -254,6 +260,7 @@ pub(super) fn load_calendar(
 pub(super) fn load_prices(
     ctx: Ctx,
     fill: impl Fn(&orders::api::PriceList) + 'static,
+    state: RwSignal<super::FormLoad>,
     message: RwSignal<String>,
 ) {
     message.set("Loading…".into());
@@ -262,9 +269,11 @@ pub(super) fn load_prices(
             Ok(p) => {
                 fill(&p);
                 message.try_set(String::new());
+                state.try_set(super::FormLoad::Ready);
             }
             Err(f) => {
                 message.try_set(handle(ctx, f).unwrap_or_default());
+                state.try_set(super::FormLoad::Failed);
             }
         }
     });
@@ -273,6 +282,7 @@ pub(super) fn load_prices(
 pub(super) fn load_filaments(
     ctx: Ctx,
     fill: impl Fn(&orders::filament::FilamentList) + 'static,
+    state: RwSignal<super::FormLoad>,
     message: RwSignal<String>,
 ) {
     message.set("Loading…".into());
@@ -283,9 +293,11 @@ pub(super) fn load_filaments(
             Ok(list) => {
                 fill(&list);
                 message.try_set(String::new());
+                state.try_set(super::FormLoad::Ready);
             }
             Err(f) => {
                 message.try_set(handle(ctx, f).unwrap_or_default());
+                state.try_set(super::FormLoad::Failed);
             }
         }
     });
@@ -326,6 +338,7 @@ pub(super) fn save_filaments(
 pub(super) fn load_gallery(
     ctx: Ctx,
     fill: impl Fn(Vec<orders::api::GalleryPhoto>) + 'static,
+    state: RwSignal<super::FormLoad>,
     message: RwSignal<String>,
 ) {
     message.set("Loading…".into());
@@ -334,9 +347,11 @@ pub(super) fn load_gallery(
             Ok(list) => {
                 fill(list.unwrap_or_else(crate::hoksi::default_gallery));
                 message.try_set(String::new());
+                state.try_set(super::FormLoad::Ready);
             }
             Err(f) => {
                 message.try_set(handle(ctx, f).unwrap_or_default());
+                state.try_set(super::FormLoad::Failed);
             }
         }
     });

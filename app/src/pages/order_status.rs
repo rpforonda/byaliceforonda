@@ -1158,18 +1158,33 @@ mod net {
         }
     }
 
+    /// Whether the page still shows the order that `token` opens. A second link opened meanwhile
+    /// (or leaving the page) makes an answer for the first one stale.
+    fn is_current(ctx: Ctx, token: &str) -> bool {
+        ctx.token.try_get_untracked().flatten().as_deref() == Some(token)
+    }
+
     pub(super) fn load(ctx: Ctx, token: String) {
         ctx.token.set(Some(token.clone()));
         ctx.mode.set(Mode::Loading);
         spawn_local(async move {
-            let response = match gloo_net::http::Request::post("/api/orders/status")
-                .json(&StatusRequest { token })
-            {
-                Ok(r) => r.send().await.ok(),
-                Err(_) => None,
+            let response =
+                match gloo_net::http::Request::post("/api/orders/status").json(&StatusRequest {
+                    token: token.clone(),
+                }) {
+                    Ok(r) => r.send().await.ok(),
+                    Err(_) => None,
+                };
+            let response = match response {
+                Some(r) if r.ok() => Some(Ok(r.json::<OrderStatusView>().await)),
+                Some(r) => Some(Err(r.status())),
+                None => None,
             };
+            if !is_current(ctx, &token) {
+                return;
+            }
             match response {
-                Some(r) if r.ok() => match r.json::<OrderStatusView>().await {
+                Some(Ok(view)) => match view {
                     Ok(view) => {
                         ctx.order.set(Some(view));
                         ctx.mode.set(Mode::Loaded);
@@ -1178,7 +1193,7 @@ mod net {
                     }
                     Err(_) => ctx.mode.set(Mode::Failed),
                 },
-                Some(r) if r.status() == 404 || r.status() == 400 => link_failed(ctx),
+                Some(Err(404 | 400)) => link_failed(ctx),
                 _ => ctx.mode.set(Mode::Failed),
             }
         });
@@ -1245,6 +1260,7 @@ mod net {
         on_success: impl FnOnce() + 'static,
     ) {
         ctx.busy.set(true);
+        let token = ctx.token.get_untracked().unwrap_or_default();
         spawn_local(async move {
             let response = match gloo_net::http::Request::post(url).json(&req) {
                 Ok(r) => r.send().await.ok(),
@@ -1252,12 +1268,16 @@ mod net {
             };
             ctx.busy.set(false);
             reset_check(ctx);
+            if !is_current(ctx, &token) {
+                return;
+            }
             match response {
                 Some(r) if r.ok() => match r.json::<OrderStatusView>().await {
-                    Ok(view) => {
+                    Ok(view) if is_current(ctx, &token) => {
                         on_success();
                         ctx.order.set(Some(view));
                     }
+                    Ok(_) => {}
                     Err(_) => {
                         error.try_set(GENERIC_ERROR.into());
                     }

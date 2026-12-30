@@ -24,7 +24,7 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
     const N: usize = 17;
     const OPTIONAL: [usize; 2] = [8, 9];
     let fields: [RwSignal<String>; N] = std::array::from_fn(|_| RwSignal::new(String::new()));
-    let loaded = RwSignal::new(false);
+    let state = RwSignal::new(FormLoad::Closed);
     let busy = RwSignal::new(false);
     let message = RwSignal::new(String::new());
     let markup = RwSignal::new(String::new());
@@ -48,19 +48,22 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
         markup.set(r.markup_percent.to_string());
     };
 
-    let open = move |_| {
-        if loaded.get_untracked() {
+    let load = move || {
+        if !state.get_untracked().wants_load() {
             return;
         }
-        loaded.set(true);
+        state.set(FormLoad::Loading);
         #[cfg(feature = "hydrate")]
-        net::load_prices(ctx, fill, message);
+        net::load_prices(ctx, fill, state, message);
         #[cfg(not(feature = "hydrate"))]
         let _ = (fill, ctx);
     };
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if state.get_untracked() != FormLoad::Ready {
+            return;
+        }
         let mut cents = [None::<i64>; N];
         for (i, f) in fields.iter().enumerate() {
             let text = f.get_untracked();
@@ -131,7 +134,7 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
     };
 
     view! {
-        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=open>
+        <details class="hoksi-card mt-4 p-3 md:p-4" on:toggle=move |_| load()>
             <summary class="cursor-pointer text-lg font-black lowercase">"prices"</summary>
             <form class="mt-2" on:submit=save>
                 <p class="text-xs">
@@ -196,10 +199,11 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
                     <button
                         type="submit"
                         class="hoksi-button compact"
-                        prop:disabled=move || busy.get() || !loaded.get()
+                        prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
                     >
                         "save prices"
                     </button>
+                    <RetryLoad state=state load=load />
                     <p class="text-sm font-semibold" role="status" aria-live="polite">
                         {move || message.get()}
                     </p>

@@ -30,6 +30,8 @@ struct InqCtx {
     page: Ctx,
     filter: RwSignal<String>,
     list: RwSignal<Load<Vec<AdminInquirySummary>>>,
+    /// The newest list request: an answer to an older one (another filter) is ignored.
+    list_request: StoredValue<u32>,
     selected: RwSignal<Option<String>>,
     reload: RwSignal<u32>,
 }
@@ -40,6 +42,7 @@ pub(crate) fn InquiriesPanel(ctx: Ctx) -> impl IntoView {
         page: ctx,
         filter: RwSignal::new(String::new()),
         list: RwSignal::new(Load::Loading),
+        list_request: StoredValue::new(0),
         selected: RwSignal::new(None),
         reload: RwSignal::new(0),
     };
@@ -445,13 +448,20 @@ mod net {
 
     pub(super) fn load_list(q: InqCtx, filter: String) {
         q.list.set(Load::Loading);
+        let request = q.list_request.get_value() + 1;
+        q.list_request.set_value(request);
         spawn_local(async move {
             let url = if filter.is_empty() {
                 "/api/admin/inquiries".to_string()
             } else {
                 format!("/api/admin/inquiries?status={}", encode(&filter))
             };
-            match run::<Vec<AdminInquirySummary>>(get(&url)).await {
+            let result = run::<Vec<AdminInquirySummary>>(get(&url)).await;
+            // Gone with the panel, or overtaken by a newer request.
+            if q.list_request.try_get_value() != Some(request) {
+                return;
+            }
+            match result {
                 Ok(mut list) => {
                     list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                     q.page

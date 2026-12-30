@@ -23,8 +23,7 @@ use crate::pages::order_status::{
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::api::{
-    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, PrintProof, ProofState,
-    fmt_euro, parse_euro,
+    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, ProofState, fmt_euro, parse_euro,
 };
 use orders::form::OrderKind;
 
@@ -114,6 +113,39 @@ enum ListState {
     Failed(String),
 }
 
+/// Where a settings form (prices, filaments, gallery) stands. It can be saved only once what's
+/// stored is on it: saving an empty form would replace the stored list with nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum FormLoad {
+    /// Not opened yet.
+    Closed,
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl FormLoad {
+    /// Whether opening the form (or pressing "try again") should load it.
+    fn wants_load(self) -> bool {
+        matches!(self, FormLoad::Closed | FormLoad::Failed)
+    }
+}
+
+/// "try again", while a settings form couldn't be loaded.
+#[component]
+fn RetryLoad(state: RwSignal<FormLoad>, load: impl Fn() + Copy + Send + 'static) -> impl IntoView {
+    move || {
+        (state.get() == FormLoad::Failed).then(|| {
+            view! {
+                <button type="button" class="order-button-outline compact" on:click=move |_| load()>
+                    "try again"
+                </button>
+            }
+        })
+    }
+}
+
 /// Shared by the page's parts. All signals, so it is `Copy`.
 #[derive(Clone, Copy)]
 pub struct Ctx {
@@ -122,6 +154,9 @@ pub struct Ctx {
     pub(crate) tab: RwSignal<Tab>,
     filter: RwSignal<String>,
     list: RwSignal<ListState>,
+    /// The newest list request: an answer to an older one (another filter) is ignored.
+    #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+    list_request: StoredValue<u32>,
     /// The open order's number.
     selected: RwSignal<Option<String>>,
     /// Polite announcements for screen readers.
@@ -165,6 +200,7 @@ pub fn Page() -> impl IntoView {
         tab: RwSignal::new(Tab::Orders),
         filter: RwSignal::new(String::new()),
         list: RwSignal::new(ListState::Loading),
+        list_request: StoredValue::new(0),
         selected: RwSignal::new(None),
         notice: RwSignal::new(String::new()),
         reload: RwSignal::new(0),

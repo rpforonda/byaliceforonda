@@ -125,24 +125,38 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
         o.as_ref()
             .and_then(|o| orders::form::PrintTier::from_print_size(&o.print_size))
     });
-    // The print proof just uploaded, else the newest one on the order.
+    // The newest print proof on the order.
     let latest_print = move || {
-        d.sliced.get().or_else(|| {
-            d.detail.with(|o| {
-                o.as_ref()
-                    .and_then(|o| o.view.proofs.iter().rev().find_map(|p| p.print))
-            })
+        d.detail.with(|o| {
+            o.as_ref()
+                .and_then(|o| o.view.proofs.iter().rev().find_map(|p| p.print))
         })
     };
     let hands_on = RwSignal::new(orders::api::DEFAULT_HANDS_ON_MINUTES.to_string());
     let reorder = RwSignal::new(false);
     let prices: RwSignal<Option<orders::api::PriceList>> = RwSignal::new(None);
+    let prices_state = RwSignal::new(FormLoad::Closed);
+    let load_prices = move || {
+        if !prices_state.get_untracked().wants_load() {
+            return;
+        }
+        prices_state.set(FormLoad::Loading);
+        #[cfg(feature = "hydrate")]
+        net::load_prices(
+            d.page,
+            move |p| prices.set(Some(p.clone())),
+            prices_state,
+            message,
+        );
+    };
     let fill_print = move || {
         let Some(proof) = untrack(latest_print) else {
             message.set("Upload the sliced G-code as a proof first.".into());
             return;
         };
         let Some(list) = prices.get_untracked() else {
+            // Loads it again if that failed.
+            load_prices();
             message.set("The price list is still loading. Try again in a moment.".into());
             return;
         };
@@ -190,10 +204,10 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
     };
     #[cfg(feature = "hydrate")]
     if is_print {
-        net::load_prices(d.page, move |p| prices.set(Some(p.clone())), message);
+        load_prices();
         // A print proof was just uploaded: price it as soon as the list is here.
         Effect::new(move |_| {
-            if d.sliced.get().is_some() && prices.with(Option::is_some) {
+            if d.prints_uploaded.get() > 0 && prices.with(Option::is_some) {
                 untrack(fill_print);
             }
         });
