@@ -8,8 +8,8 @@ use super::admin::Ctx;
 use crate::pages::order_status::{fmt_date, fmt_date_time};
 use leptos::prelude::*;
 use orders::analytics::{
-    AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, PERIOD_CHOICES, PERIOD_DAYS,
-    Platform, PostStats, Series, Stat, Unit, metric_label, parse_number, period_label,
+    AccountSwitch, AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, PERIOD_CHOICES,
+    PERIOD_DAYS, Platform, PostStats, Series, Stat, Unit, metric_label, parse_number, period_label,
 };
 
 /// 1234 → "1,234"; 0.0345 as a percent → "3.5%".
@@ -231,6 +231,7 @@ fn PlatformFigures(a: ACtx, p: AdminPlatform) -> impl IntoView {
                 </div>
                 {action}
             </div>
+            {p.switch.clone().map(|s| view! { <SwitchAccount a=a platform=platform switch=s /> })}
             {(!p.last_error.is_empty()).then(|| view! { <p class="order-error mt-3" role="alert">{p.last_error.clone()}</p> })}
             {has_data.then(|| view! { <StatGrid stats=p.latest.clone() /> })}
             {(!p.series.is_empty()).then(|| view! {
@@ -240,6 +241,59 @@ fn PlatformFigures(a: ACtx, p: AdminPlatform) -> impl IntoView {
             })}
             {(!p.top_posts.is_empty()).then(|| view! { <TopPosts posts=p.top_posts.clone() /> })}
             {(!p.audience.is_empty()).then(|| view! { <Audience audience=p.audience.clone() /> })}
+    }
+}
+
+/// Another account signed in than the one the figures are from: which one stays?
+#[component]
+fn SwitchAccount(a: ACtx, platform: Platform, switch: AccountSwitch) -> impl IntoView {
+    let label = platform.label();
+    let named = |username: &str, unknown: &str| {
+        if username.is_empty() {
+            unknown.to_string()
+        } else {
+            format!("@{username}")
+        }
+    };
+    let from = named(&switch.from, "the earlier account");
+    let to = named(&switch.to, "the new account");
+    let question = format!(
+        "You signed in to {label} as {to}, but the figures here are from {from}. Two accounts \
+         can't share one card: switching deletes the stored figures and starts with {to}'s."
+    );
+    let warning = format!("Delete every stored {label} figure from {from}? This can't be undone.");
+    view! {
+        <div class="order-error mt-3" role="alert">
+            <p>{question}</p>
+            <div class="mt-3 flex flex-wrap gap-3">
+                <button
+                    type="button"
+                    class="order-button-outline compact"
+                    disabled=move || a.busy.get()
+                    on:click=move |_| {
+                        #[cfg(feature = "hydrate")]
+                        net::keep_account(a, platform);
+                    }
+                >
+                    {format!("keep {from}")}
+                </button>
+                <button
+                    type="button"
+                    class="order-button-outline compact"
+                    disabled=move || a.busy.get()
+                    on:click=move |_| {
+                        #[cfg(feature = "hydrate")]
+                        if super::admin::confirm(&warning) {
+                            net::switch_account(a, platform);
+                        }
+                        #[cfg(not(feature = "hydrate"))]
+                        let _ = &warning;
+                    }
+                >
+                    {format!("delete the figures and switch to {to}")}
+                </button>
+            </div>
+        </div>
     }
 }
 
@@ -661,6 +715,26 @@ mod net {
         });
     }
 
+    /// Keeps the stored figures and forgets the other account's sign-in.
+    pub(super) fn keep_account(a: ACtx, p: Platform) {
+        a.busy.set(true);
+        spawn_local(async move {
+            let url = format!("{URL}/{}/switch", p.key());
+            let r = run::<AdminAnalytics>(Request::delete(&url).build()).await;
+            after(a, r, "Nothing changed. The figures stay.");
+        });
+    }
+
+    /// Deletes the stored figures and connects the other account.
+    pub(super) fn switch_account(a: ACtx, p: Platform) {
+        a.busy.set(true);
+        spawn_local(async move {
+            let url = format!("{URL}/{}/switch", p.key());
+            let r = run::<AdminAnalytics>(Request::post(&url).build()).await;
+            after(a, r, "Switched. The figures are from the new account now.");
+        });
+    }
+
     fn imported(
         a: ACtx,
         r: Result<ImportResult, crate::pages::admin::net::Fail>,
@@ -763,6 +837,11 @@ mod net {
         };
         if let Some(p) = named("connected=") {
             a.page.notice.set(format!("{} connected.", p.label()));
+        } else if search.contains("connected=switch") {
+            let label = named("platform=").map_or("The platform", |p| p.label());
+            a.page.notice.set(format!(
+                "{label}: you signed in with another account. Choose on its card."
+            ));
         } else if search.contains("connected=failed") {
             let label = named("platform=").map_or("The account", |p| p.label());
             a.flash.set(format!(

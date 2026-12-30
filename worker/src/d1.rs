@@ -1,6 +1,6 @@
 //! [`Store`] on Cloudflare D1 (schema: migrations/0001_init.sql).
 
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow, SwitchWrite};
 use crate::store::*;
 use async_trait::async_trait;
 use orders::analytics::{PERIOD_DAYS, Platform, metric};
@@ -1132,6 +1132,59 @@ impl AnalyticsStore for D1Analytics {
             &[s(platform.key())],
         )
         .await
+    }
+    async fn switch_analytics_account(&self, w: &SwitchWrite<'_>) -> StoreResult<bool> {
+        // One transaction. Every statement checks the held sign-in, which goes last.
+        const HELD: &str =
+            "EXISTS (SELECT 1 FROM analytics_settings WHERE key = ?1 AND value = ?2)";
+        let held = [s(w.held.0), s(w.held.1)];
+        let with = |args: &[JsValue]| [&held[..], args].concat();
+        let a = w.account;
+        let platform = s(a.platform.key());
+        let mut stmts = Vec::new();
+        for table in ["analytics_daily", "analytics_posts", "analytics_audience"] {
+            stmts.push(self.stmt(
+                &format!("DELETE FROM {table} WHERE platform = ?3 AND {HELD}"),
+                &with(std::slice::from_ref(&platform)),
+            )?);
+        }
+        stmts.push(self.stmt(
+            &format!(
+                "INSERT OR REPLACE INTO analytics_accounts \
+                 (platform, account_id, username, source, connected_at, last_sync_at, last_error) \
+                 SELECT ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE {HELD}"
+            ),
+            &with(&[
+                platform,
+                s(&a.account_id),
+                s(&a.username),
+                s(&a.source),
+                s(&a.connected_at),
+                opt(a.last_sync_at.clone()),
+                s(&a.last_error),
+            ]),
+        )?);
+        stmts.push(self.stmt(
+            &format!(
+                "INSERT OR REPLACE INTO analytics_settings (key, value, updated_at) \
+                 SELECT ?3, ?4, ?5 WHERE {HELD}"
+            ),
+            &with(&[s(w.token.0), s(w.token.1), s(w.now)]),
+        )?);
+        stmts.push(self.stmt(
+            &format!("DELETE FROM analytics_settings WHERE key = ?3 AND {HELD}"),
+            &with(&[s(w.owner_key)]),
+        )?);
+        stmts.push(self.stmt(
+            "DELETE FROM analytics_settings WHERE key = ?1 AND value = ?2 RETURNING key",
+            &held,
+        )?);
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        let consumed: Vec<serde_json::Value> = match results.last() {
+            Some(r) => r.results().map_err(err)?,
+            None => Vec::new(),
+        };
+        Ok(!consumed.is_empty())
     }
     async fn set_analytics_sync(
         &self,

@@ -34,12 +34,29 @@ pub struct DailyValue {
     pub value: f64,
 }
 
+/// Another account takes over a platform. See [`AnalyticsStore::switch_analytics_account`].
+#[derive(Debug, Clone)]
+pub struct SwitchWrite<'a> {
+    pub account: &'a AccountRow,
+    /// The setting (key, value) that holds the new account's sign-in until now.
+    pub held: (&'a str, &'a str),
+    /// The setting (key, value) that its sign-in moves to.
+    pub token: (&'a str, &'a str),
+    /// The setting that named the account of the deleted figures.
+    pub owner_key: &'a str,
+    pub now: &'a str,
+}
+
 #[async_trait(?Send)]
 pub trait AnalyticsStore {
     async fn analytics_accounts(&self) -> StoreResult<Vec<AccountRow>>;
     /// Inserts or replaces the platform's account row.
     async fn put_analytics_account(&self, row: &AccountRow) -> StoreResult<()>;
     async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()>;
+    /// Deletes everything stored for the platform and puts the new account and its sign-in in
+    /// place, all together or not at all. `false`, having changed nothing, when the held sign-in
+    /// is gone or another one took its place.
+    async fn switch_analytics_account(&self, w: &SwitchWrite<'_>) -> StoreResult<bool>;
     /// Records a collection: when, if it stored anything (a failed one keeps the last time), and
     /// its problem ("" when it worked).
     async fn set_analytics_sync(

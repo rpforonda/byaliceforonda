@@ -15,6 +15,10 @@
 //!   body → [`ImportResult`]
 //! - `POST /api/admin/analytics/{platform}/manual` [`ManualFigures`] → [`ImportResult`]
 //!   (figures typed in, with the period they cover)
+//! - `POST /api/admin/analytics/{platform}/switch` → [`AdminAnalytics`] (deletes the stored
+//!   figures and connects the account in [`AdminPlatform::switch`])
+//! - `DELETE /api/admin/analytics/{platform}/switch` → [`AdminAnalytics`] (keeps the stored
+//!   figures and forgets that account's sign-in)
 //! - `DELETE /api/admin/analytics/{platform}` → [`AdminAnalytics`] (forgets the connection and
 //!   its token; collected numbers stay)
 //!
@@ -336,6 +340,10 @@ pub struct AdminPlatform {
     pub can_connect: bool,
     pub username: String,
     pub last_sync_at: Option<String>,
+    /// Another account signed in than the one the stored figures are from: the admin decides
+    /// whether it replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<AccountSwitch>,
     /// The last collection's problem, in words, or empty.
     pub last_error: String,
     /// The latest value of each stored account metric.
@@ -344,6 +352,15 @@ pub struct AdminPlatform {
     pub series: Vec<Series>,
     pub top_posts: Vec<PostStats>,
     pub audience: Vec<AudienceBreakdown>,
+}
+
+/// Two accounts of one platform, by username; empty when it isn't known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSwitch {
+    /// The account the stored figures are from.
+    pub from: String,
+    /// The account that signed in.
+    pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

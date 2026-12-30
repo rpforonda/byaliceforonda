@@ -11,11 +11,13 @@
 pub mod import;
 pub mod instagram;
 pub mod store;
+mod switch;
 pub mod tiktok;
 
 use crate::crypto;
 use crate::handlers::{Ctx, R, error, internal, json, log, store_err};
 use crate::http::{ApiRequest, ApiResponse};
+use crate::store::StoreResult;
 use crate::time::{rfc3339, utc_date};
 use async_trait::async_trait;
 use orders::analytics::*;
@@ -90,8 +92,8 @@ const STATE_TTL_MS: i64 = 15 * 60 * 1000;
 const DAY_MS: i64 = 86_400_000;
 /// How far back the dashboard reads.
 pub const HISTORY_DAYS: i64 = 90;
-/// How far back the public figures look for a latest value.
-const PUBLIC_DAYS: i64 = 14;
+/// How long the public figures stay without an update. Their date is shown with them.
+const PUBLIC_DAYS: i64 = 45;
 const TOP_POSTS: usize = 10;
 const AUDIENCE_BUCKETS: usize = 10;
 pub const BREAKDOWNS: [&str; 4] = ["age", "gender", "country", "city"];
@@ -143,17 +145,19 @@ pub async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R
         ("GET", [p, "callback"]) if req.method.eq_ignore_ascii_case("GET") => {
             Ok(callback(ctx, req, platform(p)?).await)
         }
-        ("DELETE", [p]) => {
-            let p = platform(p)?;
-            let store = db(ctx)?;
-            store.delete_analytics_account(p).await.map_err(store_err)?;
-            store
-                .delete_analytics_setting(&key(p, "token"))
-                .await
-                .map_err(store_err)?;
+        ("POST", [p, "switch"]) => {
+            switch::confirm(ctx, db(ctx)?, platform(p)?).await?;
             Ok(json(200, &admin_view(ctx).await?))
         }
-        (_, [] | ["sync"] | [_, "connect" | "callback" | "import" | "manual"] | [_]) => {
+        ("DELETE", [p, "switch"]) => {
+            switch::cancel(db(ctx)?, platform(p)?).await?;
+            Ok(json(200, &admin_view(ctx).await?))
+        }
+        ("DELETE", [p]) => {
+            switch::disconnect(ctx, db(ctx)?, platform(p)?).await?;
+            Ok(json(200, &admin_view(ctx).await?))
+        }
+        (_, [] | ["sync"] | [_, "connect" | "callback" | "import" | "manual" | "switch"] | [_]) => {
             Err(error(405, "Method not allowed."))
         }
         _ => Err(error(404, "Not found.")),
@@ -231,11 +235,14 @@ async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
         return redirect(&format!("{done}&connected=failed&platform={}", p.key()));
     }
     match finish_connect(ctx, req, p).await {
-        Ok(()) => {
+        Ok(connected) => {
             if let Some(s) = ctx.analytics {
                 let _ = s.delete_analytics_setting(&key(p, "connect_error")).await;
             }
-            redirect(&format!("{done}&connected={}", p.key()))
+            redirect(&match connected {
+                Connected::Yes => format!("{done}&connected={}", p.key()),
+                Connected::Held => format!("{done}&connected=switch&platform={}", p.key()),
+            })
         }
         Err(msg) => {
             log(&format!("{} connect: {msg}", p.key()));
@@ -290,7 +297,14 @@ async fn consume_oauth_state(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Re
     Ok(())
 }
 
-async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<(), String> {
+/// How a sign-in ended.
+enum Connected {
+    Yes,
+    /// The stored figures are another account's: it waits for the admin's decision.
+    Held,
+}
+
+async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<Connected, String> {
     let store = ctx
         .analytics
         .ok_or("The analytics database isn't connected.")?;
@@ -309,33 +323,44 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
     let code = code.trim_end_matches("#_");
     let redirect = format!("{}{}", ctx.origin, callback_path(p));
     let c = ctx.config;
-    let (account_id, username) = match (p, &c.instagram, &c.tiktok) {
+    let (account, token) = match (p, &c.instagram, &c.tiktok) {
         (Platform::Instagram, Some(app), _) => {
             let (token, user_id) =
                 instagram::exchange_code(ctx.http, app, &redirect, code, now).await?;
             // Read first: a sign-in is stored only together with whose it is.
             let profile = instagram::profile(ctx.http, &token.access_token).await?;
-            save_secret(ctx, store, p, &ig_token_json(&token)).await?;
             let id = if profile.user_id.is_empty() {
                 user_id
             } else {
                 profile.user_id
             };
-            (id, profile.username)
+            let username = profile.username;
+            (switch::Identity { id, username }, ig_token_json(&token))
         }
         (Platform::Tiktok, _, Some(app)) => {
             let token = tiktok::exchange_code(ctx.http, app, &redirect, code, now).await?;
             let profile = tiktok::profile(ctx.http, &token.access_token).await?;
-            save_secret(ctx, store, p, &tt_token_json(&token)).await?;
-            (token.open_id, profile.username)
+            let account = switch::Identity {
+                id: token.open_id.clone(),
+                username: profile.username,
+            };
+            (account, tt_token_json(&token))
         }
         _ => return Err(missing_app(p).into()),
     };
+    let anothers = switch::figures_are_anothers(store, p, &account)
+        .await
+        .map_err(|e| e.to_string())?;
+    if anothers {
+        switch::hold(ctx, store, p, account, token).await?;
+        return Ok(Connected::Held);
+    }
+    save_secret(ctx, store, p, &token).await?;
     store
         .put_analytics_account(&AccountRow {
             platform: p,
-            account_id,
-            username,
+            account_id: account.id,
+            username: account.username,
             source: "api".into(),
             connected_at: rfc3339(now),
             last_sync_at: None,
@@ -343,8 +368,15 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         })
         .await
         .map_err(|e| e.to_string())?;
+    // The account row says whose the figures are now, and an earlier question is settled.
+    for what in ["figures_of", "pending"] {
+        store
+            .delete_analytics_setting(&key(p, what))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     sync_platform(ctx, store, p).await;
-    Ok(())
+    Ok(Connected::Yes)
 }
 
 // ---- tokens: stored encrypted with the personal-data key ---------------------------------------
@@ -399,14 +431,14 @@ async fn renew_secret(
     }
 }
 
-/// The stored sign-in: as stored (for [`renew_secret`]) and decrypted.
+/// A stored sign-in: as stored (for [`renew_secret`]) and decrypted.
 async fn load_secret(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
-    p: Platform,
+    key: &str,
 ) -> Result<Option<(String, serde_json::Value)>, String> {
     let Some(enc) = store
-        .analytics_setting(&key(p, "token"))
+        .analytics_setting(key)
         .await
         .map_err(|e| e.to_string())?
     else {
@@ -429,8 +461,10 @@ pub(crate) async fn rotate_tokens(ctx: &Ctx<'_>, keyring: &crypto::Keyring) -> R
         return Ok(true);
     };
     let mut all = true;
-    for p in Platform::ALL {
-        let key = key(p, "token");
+    let keys = Platform::ALL
+        .into_iter()
+        .flat_map(|p| [key(p, "token"), key(p, "pending")]);
+    for key in keys {
         let Some(old) = store.analytics_setting(&key).await.map_err(store_err)? else {
             continue;
         };
@@ -521,7 +555,7 @@ async fn sync_instagram(
     now: i64,
 ) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
-    let (stored, value) = load_secret(ctx, store, Platform::Instagram)
+    let (stored, value) = load_secret(ctx, store, &key(Platform::Instagram, "token"))
         .await?
         .ok_or("Instagram isn't connected. Connect it on the admin page.")?;
     let mut token = ig_token(&value);
@@ -696,7 +730,7 @@ async fn sync_tiktok(
         .tiktok
         .as_ref()
         .ok_or("Set TIKTOK_CLIENT_KEY and the TIKTOK_CLIENT_SECRET secret first.")?;
-    let (stored, value) = load_secret(ctx, store, Platform::Tiktok)
+    let (stored, value) = load_secret(ctx, store, &key(Platform::Tiktok, "token"))
         .await?
         .ok_or("TikTok isn't connected. Connect it on the admin page.")?;
     let mut token = tt_token(&value);
@@ -952,6 +986,7 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
             can_connect: can_connect(ctx, p),
             username: acct.map(|a| a.username.clone()).unwrap_or_default(),
             last_sync_at: acct.and_then(|a| a.last_sync_at.clone()),
+            switch: switch::question(ctx, store, p).await?,
             last_error,
             latest: stats,
             series,

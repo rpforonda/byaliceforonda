@@ -1,7 +1,9 @@
 //! In-memory [`Store`] for tests and native runs. Mirrors the D1 schema's behaviour (unique
 //! order numbers, newest-first lists).
 
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow, superseded};
+use crate::analytics::store::{
+    AccountRow, AnalyticsStore, DailyValue, PostRow, SwitchWrite, superseded,
+};
 use crate::store::*;
 use async_trait::async_trait;
 use orders::analytics::Platform;
@@ -600,6 +602,21 @@ impl AnalyticsStore for MemoryStore {
             .accounts
             .retain(|a| a.platform != platform);
         Ok(())
+    }
+    async fn switch_analytics_account(&self, w: &SwitchWrite<'_>) -> StoreResult<bool> {
+        if !self.consume_analytics_setting(w.held.0, w.held.1).await? {
+            return Ok(false);
+        }
+        self.put_analytics_account(w.account).await?;
+        let p = w.account.platform;
+        let mut s = self.state.borrow_mut();
+        let a = &mut s.analytics;
+        a.daily.retain(|(platform, ..), _| *platform != p.key());
+        a.posts.retain(|(platform, _)| *platform != p);
+        a.audience.retain(|(platform, ..)| *platform != p);
+        a.settings.insert(w.token.0.into(), w.token.1.into());
+        a.settings.remove(w.owner_key);
+        Ok(true)
     }
     async fn set_analytics_sync(
         &self,

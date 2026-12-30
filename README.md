@@ -141,8 +141,10 @@ uploaded photos are stored in D1).
 Its analytics tab shows Instagram and TikTok figures from `ANALYTICS_DB`, each platform on its
 own. Figures come from each platform's API once connected (collected daily by the cron or with
 "update now"), from an insights export (CSV) imported on the page, or typed in by hand with the
-period they cover. "In numbers" on `/collaborate` shows a few of them (`GET /api/stats`) once
-any platform has figures.
+period they cover. Figures from two accounts of one platform never mix: signing in with another
+one waits until the owner switches, which deletes the stored figures, or keeps them. "In numbers"
+on `/collaborate` shows a few of them (`GET /api/stats`), with their date, for `PUBLIC_DAYS` (45)
+after the last update.
 
 Endpoints are listed at the top of `orders/src/api.rs` (analytics in `orders/src/analytics.rs`).
 
