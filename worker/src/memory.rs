@@ -61,6 +61,35 @@ impl MemoryStore {
         f(q);
         Ok(())
     }
+    /// Whether [`Store::move_order`] would make this move now.
+    fn can_move(&self, m: &StatusMove<'_>) -> bool {
+        let s = self.state.borrow();
+        let Some(order) = s
+            .orders
+            .iter()
+            .find(|o| o.id == m.order_id && o.order.status == m.from)
+        else {
+            return false;
+        };
+        let day = &order.order.needed_by;
+        let taken = || {
+            s.blocked_days.contains(day)
+                || s.orders.iter().any(|o| {
+                    o.id != m.order_id
+                        && o.order.needed_by == *day
+                        && DATE_HOLDING.contains(&o.order.status)
+                })
+        };
+        !(m.needs_free_day && taken())
+    }
+    fn clear_proof_data(&self, order_id: i64, content_type: &str) {
+        for (m, d) in self.state.borrow_mut().proofs.iter_mut() {
+            if m.order_id == order_id && m.content_type == content_type {
+                m.size = 0;
+                d.clear();
+            }
+        }
+    }
     fn next_id(&self) -> i64 {
         let mut s = self.state.borrow_mut();
         s.next_id += 1;
@@ -134,11 +163,18 @@ impl Store for MemoryStore {
         });
         Ok(v)
     }
-    async fn set_order_status(&self, id: i64, status: OrderStatus, now: &str) -> StoreResult<()> {
-        self.with_order(id, |o| {
-            o.order.status = status;
-            o.updated_at = now.into();
-        })
+    async fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool> {
+        if !self.can_move(m) {
+            return Ok(false);
+        }
+        self.with_order(m.order_id, |o| {
+            o.order.status = m.to;
+            o.updated_at = m.now.into();
+        })?;
+        if let Some(kind) = m.clear_proof_type {
+            self.clear_proof_data(m.order_id, kind);
+        }
+        Ok(true)
     }
     async fn set_admin_notes(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
         self.with_order(id, |o| {
@@ -253,12 +289,22 @@ impl Store for MemoryStore {
             .retain(|_, (id, _)| *id != order_id);
         Ok(())
     }
-    async fn insert_proof(&self, meta: &ProofMeta, data: &[u8]) -> StoreResult<i64> {
+    async fn add_proof(
+        &self,
+        meta: &ProofMeta,
+        data: &[u8],
+        replaces: &[i64],
+        m: &StatusMove<'_>,
+    ) -> StoreResult<Option<i64>> {
+        if !self.move_order(m).await? {
+            return Ok(None);
+        }
+        self.delete_proofs(meta.order_id, replaces).await?;
         let id = self.next_id();
-        let mut m = meta.clone();
-        m.id = id;
-        self.state.borrow_mut().proofs.push((m, data.to_vec()));
-        Ok(id)
+        let mut meta = meta.clone();
+        meta.id = id;
+        self.state.borrow_mut().proofs.push((meta, data.to_vec()));
+        Ok(Some(id))
     }
     async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>> {
         Ok(self
@@ -297,15 +343,6 @@ impl Store for MemoryStore {
             .map(|(m, _)| m.clone())
             .collect())
     }
-    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()> {
-        for (m, d) in self.state.borrow_mut().proofs.iter_mut() {
-            if m.order_id == order_id && m.content_type == content_type {
-                m.size = 0;
-                d.clear();
-            }
-        }
-        Ok(())
-    }
     async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
         let doomed: Vec<i64> = s
@@ -343,6 +380,7 @@ impl Store for MemoryStore {
             let order_ok = s.orders.iter().any(|o| {
                 o.id == w.order_id
                     && !w.blocking().contains(&o.order.status)
+                    && w.status.is_none_or(|(from, _)| o.order.status == from)
                     && w.invoice_enc
                         .is_none_or(|enc| o.order.pii.invoice_enc == enc)
             });
@@ -359,33 +397,18 @@ impl Store for MemoryStore {
         if let Some(m) = w.message {
             self.insert_message(m).await?;
         }
-        if let Some(sig) = w.signature_enc {
-            self.with_order(w.order_id, |o| {
+        self.with_order(w.order_id, |o| {
+            if let Some(sig) = w.signature_enc {
                 o.order.pii.signature_enc = sig.into();
                 o.signed_at = Some(w.now.into());
-            })?;
-        }
-        // Mirrors D1: the status update is guarded on the status as read, and a write without
-        // a proof reports whether that update matched.
-        let mut status_moved = true;
-        if let Some((from, to)) = w.status {
-            let mut s = self.state.borrow_mut();
-            match s
-                .orders
-                .iter_mut()
-                .find(|o| o.id == w.order_id && o.order.status == from)
-            {
-                Some(o) => {
-                    o.order.status = to;
-                    o.updated_at = w.now.into();
-                }
-                None => status_moved = false,
             }
-        }
-        if let Some(kind) = w.clear_proof_type
-            && status_moved
-        {
-            self.clear_proof_data(w.order_id, kind).await?;
+            if let Some((_, to)) = w.status {
+                o.order.status = to;
+                o.updated_at = w.now.into();
+            }
+        })?;
+        if let Some(kind) = w.clear_proof_type {
+            self.clear_proof_data(w.order_id, kind);
         }
         if let Some((pid, state)) = w.proof
             && let Some((m, _)) = self
@@ -397,7 +420,7 @@ impl Store for MemoryStore {
         {
             m.state = state;
         }
-        Ok(w.proof.is_some() || status_moved)
+        Ok(true)
     }
     async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64> {
         let id = self.next_id();

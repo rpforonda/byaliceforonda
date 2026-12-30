@@ -402,6 +402,19 @@ impl Ctx<'_> {
             .then(|| "blocked".to_string()))
     }
 
+    /// Who else holds this order's day, as a sentence for the admin; `None` when it's free.
+    async fn day_taken(&self, row: &OrderRow) -> R<Option<String>> {
+        let o = &row.order;
+        let day = orders::agreement::long_date(&o.needed_by);
+        Ok(self
+            .day_taken_by(&o.needed_by, &o.order_number)
+            .await?
+            .map(|by| match by.as_str() {
+                "blocked" => format!("{day} is blocked in the calendar."),
+                other => format!("Order {other} already holds {day}."),
+            }))
+    }
+
     /// Builds the invoice PDF and emails it to the address on the order. `Ok(false)` when it
     /// can't go yet: no prices, no seller details, or no usable address.
     async fn send_invoice(&self, row: &OrderRow) -> R<bool> {

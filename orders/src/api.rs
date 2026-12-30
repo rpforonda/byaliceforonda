@@ -915,10 +915,29 @@ pub struct AdminUpdate {
     pub admin_notes: Option<String>,
     #[serde(default)]
     pub invoice_items: Option<Vec<InvoiceItem>>,
+    /// The status the page showed when `status` was chosen. The save is refused with 412 if the
+    /// order has moved since; `None` skips the check.
+    #[serde(default)]
+    pub status_was: Option<OrderStatus>,
     /// Confirm the order even though another order already holds its date (or the day is
     /// blocked). Without it, that answers 409.
     #[serde(default)]
     pub allow_double_booking: bool,
+}
+
+impl AdminUpdate {
+    /// What "save" under status and notes sends: the notes always, the status only when it was
+    /// changed from the one `shown`. Saving a note then never moves an order that a proof, the
+    /// customer or another admin has moved since the page loaded.
+    pub fn status_and_notes(selected: OrderStatus, shown: OrderStatus, notes: String) -> Self {
+        let status = (selected != shown).then_some(selected);
+        AdminUpdate {
+            status,
+            status_was: status.map(|_| shown),
+            admin_notes: Some(notes),
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -233,6 +233,18 @@ pub(super) async fn admin_list(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse
     Ok(json(200, &out))
 }
 
+/// The order changed between being read and being written. 412, not 409: the admin page offers
+/// "confirm anyway" on a 409, and there is nothing to confirm here.
+fn order_moved(now: OrderStatus) -> ApiResponse {
+    error(
+        412,
+        &format!(
+            "This order changed in the meantime (now: {}). Nothing was saved. Open it again and check it first.",
+            now.label().trim_end_matches('.')
+        ),
+    )
+}
+
 pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
     let u: AdminUpdate = parse_json(req)?;
     let row = ctx.reload(n).await?;
@@ -256,28 +268,42 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             ));
         }
     }
+    // The page chose the new status looking at an order that has moved since (the customer
+    // cancelled or signed, say): saving would undo that, so the admin looks again first.
+    if u.status.is_some() && u.status_was.is_some_and(|was| was != row.order.status) {
+        return Err(order_moved(row.order.status));
+    }
     // One order a day: confirming onto a day another order holds (or a blocked day) needs a
     // deliberate second click.
-    if let Some(s) = u.status
-        && DATE_HOLDING.contains(&s)
-        && !DATE_HOLDING.contains(&row.order.status)
+    let takes_day = u
+        .status
+        .is_some_and(|s| DATE_HOLDING.contains(&s) && !DATE_HOLDING.contains(&row.order.status));
+    if takes_day
         && !u.allow_double_booking
-        && let Some(other) = ctx
-            .day_taken_by(&row.order.needed_by, &row.order.order_number)
-            .await?
+        && let Some(taken) = ctx.day_taken(&row).await?
     {
-        let msg = if other == "blocked" {
-            format!(
-                "{} is blocked in the calendar. Confirm anyway?",
-                orders::agreement::long_date(&row.order.needed_by)
-            )
-        } else {
-            format!(
-                "Order {other} already holds {}. Confirm anyway?",
-                orders::agreement::long_date(&row.order.needed_by)
-            )
-        };
-        return Err(error(409, &msg));
+        return Err(error(409, &format!("{taken} Confirm anyway?")));
+    }
+    // First, because it's the only part that can be refused: then nothing else is saved.
+    if let Some(to) = u.status.filter(|to| *to != row.order.status) {
+        let moved = ctx
+            .store
+            .move_order(&StatusMove {
+                order_id: row.id,
+                from: row.order.status,
+                to,
+                needs_free_day: takes_day && !u.allow_double_booking,
+                // 3D proofs are the customer's design files: they go as soon as the order closes.
+                clear_proof_type: FeedbackWrite::CLOSED
+                    .contains(&to)
+                    .then_some(orders::MODEL_PROOF_TYPE),
+                now: &now,
+            })
+            .await
+            .map_err(store_err)?;
+        if !moved {
+            return Err(order_moved(ctx.reload(n).await?.order.status));
+        }
     }
     if let Some(notes) = &u.admin_notes {
         ctx.store
@@ -320,19 +346,6 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .set_invoice(row.id, &enc, &now)
             .await
             .map_err(store_err)?;
-    }
-    if let Some(s) = u.status {
-        ctx.store
-            .set_order_status(row.id, s, &now)
-            .await
-            .map_err(store_err)?;
-        if FeedbackWrite::CLOSED.contains(&s) {
-            // 3D proofs are the customer's design files: they go as soon as the order closes.
-            ctx.store
-                .clear_proof_data(row.id, orders::MODEL_PROOF_TYPE)
-                .await
-                .map_err(store_err)?;
-        }
     }
     let status = u.status.unwrap_or(row.order.status);
     let became_started = status == OrderStatus::InProgress
@@ -516,6 +529,16 @@ pub(super) async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str)
         }
         _ => {}
     }
+    // A proof moves the order to Awaiting feedback, which holds its day: one order a day.
+    let takes_day = !DATE_HOLDING.contains(&row.order.status);
+    if takes_day && let Some(taken) = ctx.day_taken(&row).await? {
+        return Err(error(
+            409,
+            &format!(
+                "{taken} Confirm this order first if you want it on that day anyway, then upload the proof."
+            ),
+        ));
+    }
     let now = ctx.now();
     // The new proof replaces the earlier ones of its kind that weren't approved: one version
     // to look at, and less space used.
@@ -538,19 +561,28 @@ pub(super) async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str)
         content_type: declared,
         size: data.len() as i64,
     };
-    // Added before the old ones go, so a failure part-way leaves both rather than neither.
-    ctx.store
-        .insert_proof(&meta, &ctx.enc_bytes(&data)?)
+    // Together with the move: the customer may cancel or answer the old proof while this one
+    // uploads, and then nothing is added.
+    let added = ctx
+        .store
+        .add_proof(
+            &meta,
+            &ctx.enc_bytes(&data)?,
+            &replaced,
+            &StatusMove {
+                order_id: row.id,
+                from: row.order.status,
+                to: OrderStatus::AwaitingFeedback,
+                needs_free_day: takes_day,
+                clear_proof_type: None,
+                now: &now,
+            },
+        )
         .await
         .map_err(store_err)?;
-    ctx.store
-        .delete_proofs(row.id, &replaced)
-        .await
-        .map_err(store_err)?;
-    ctx.store
-        .set_order_status(row.id, OrderStatus::AwaitingFeedback, &now)
-        .await
-        .map_err(store_err)?;
+    if added.is_none() {
+        return Err(order_moved(ctx.reload(n).await?.order.status));
+    }
     ctx.tell_customer(&row, UpdateKind::Proof).await;
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }
