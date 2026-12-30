@@ -1815,7 +1815,12 @@ async fn own_ball_orders_can_be_cancelled() {
     let cancelled: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(cancelled.status, OrderStatus::Cancelled);
     assert!(!cancelled.can_cancel);
-    assert_eq!(env.call(cancel_order_request(&c.status_token, PASS)).await.status, 409);
+    assert_eq!(
+        env.call(cancel_order_request(&c.status_token, PASS))
+            .await
+            .status,
+        409
+    );
 }
 
 #[tokio::test]
@@ -5015,7 +5020,10 @@ async fn stale_admin_status_refuses_the_entire_edit() {
         }]),
         ..Default::default()
     };
-    assert_eq!(env.admin(patch(&order.order_number, &initial)).await.status, 200);
+    assert_eq!(
+        env.admin(patch(&order.order_number, &initial)).await.status,
+        200
+    );
     let before = order_flow_row(&env, &order).await;
     let mail_count = env.mails.0.borrow().len();
     let notices = env.notices.0.borrow().len();
@@ -5030,16 +5038,25 @@ async fn stale_admin_status_refuses_the_entire_edit() {
         }]),
         ..Default::default()
     };
-    assert_eq!(env.admin(patch(&order.order_number, &stale)).await.status, 412);
+    assert_eq!(
+        env.admin(patch(&order.order_number, &stale)).await.status,
+        412
+    );
     assert_eq!(order_flow_row(&env, &order).await, before);
     assert_eq!(env.mails.0.borrow().len(), mail_count);
     assert_eq!(env.notices.0.borrow().len(), notices);
     let mut fresh = stale;
     fresh.status_was = Some(OrderStatus::Confirmed);
-    assert_eq!(env.admin(patch(&order.order_number, &fresh)).await.status, 200);
+    assert_eq!(
+        env.admin(patch(&order.order_number, &fresh)).await.status,
+        200
+    );
     let after = order_flow_row(&env, &order).await;
     assert_eq!(after.order.status, OrderStatus::InProgress);
-    assert_ne!(after.order.pii.admin_notes_enc, before.order.pii.admin_notes_enc);
+    assert_ne!(
+        after.order.pii.admin_notes_enc,
+        before.order.pii.admin_notes_enc
+    );
     assert_ne!(after.order.pii.invoice_enc, before.order.pii.invoice_enc);
 }
 
@@ -5109,8 +5126,14 @@ async fn stale_store_moves_leave_every_order_and_proof_field_untouched() {
         ..feedback
     };
     assert!(env.store.apply_feedback(&fresh).await.unwrap());
-    assert_eq!(order_flow_row(&env, &order).await.order.status, OrderStatus::InProgress);
-    assert_eq!(env.store.proof_meta(pid).await.unwrap().unwrap().state, ProofState::Approved);
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::InProgress
+    );
+    assert_eq!(
+        env.store.proof_meta(pid).await.unwrap().unwrap().state,
+        ProofState::Approved
+    );
     assert_eq!(env.store.state.borrow().messages.len(), messages.len() + 1);
 }
 
@@ -5121,11 +5144,21 @@ async fn signing_refuses_a_quote_changed_since_the_check() {
     let env = TestEnv::new();
     let order = place_custom_print(&env).await;
     let model = put_sequence_model(&env, &order).await;
-    assert_eq!(env.call(approve_print_step(&order.status_token, model, None)).await.status, 200);
+    assert_eq!(
+        env.call(approve_print_step(&order.status_token, model, None))
+            .await
+            .status,
+        200
+    );
     let proof = put_sequence_print(&env, &order).await;
     quote_sequence_print(&env, &order).await;
     let old = order_flow_row(&env, &order).await;
-    assert_eq!(env.admin(update_mail_quote(&order, "Changed quote", None)).await.status, 200);
+    assert_eq!(
+        env.admin(update_mail_quote(&order, "Changed quote", None))
+            .await
+            .status,
+        200
+    );
     let current = order_flow_row(&env, &order).await;
     assert_ne!(old.order.pii.invoice_enc, current.order.pii.invoice_enc);
     let msg = MessageRow {
@@ -5149,13 +5182,19 @@ async fn signing_refuses_a_quote_changed_since_the_check() {
     let snapshot = env.dump();
     assert!(!env.store.apply_feedback(&w).await.unwrap());
     assert_eq!(env.dump(), snapshot, "no partial approval or signature");
-    assert_eq!(env.store.proof_meta(proof).await.unwrap().unwrap().state, ProofState::Pending);
+    assert_eq!(
+        env.store.proof_meta(proof).await.unwrap().unwrap().state,
+        ProofState::Pending
+    );
     let fresh = FeedbackWrite {
         invoice_enc: Some(&current.order.pii.invoice_enc),
         ..w
     };
     assert!(env.store.apply_feedback(&fresh).await.unwrap());
-    assert_eq!(order_flow_row(&env, &order).await.order.status, OrderStatus::InProgress);
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::InProgress
+    );
 }
 
 #[tokio::test]
@@ -5163,23 +5202,46 @@ async fn proof_upload_respects_held_and_blocked_days_including_ready() {
     let env = TestEnv::new();
     let a = env.place().await;
     let b = env.place().await;
-    let c = env.submit(&OrderRequest { needed_by: "2027-01-21".into(), ..banner() }).await;
+    let c = env
+        .submit(&OrderRequest {
+            needed_by: "2027-01-21".into(),
+            ..banner()
+        })
+        .await;
     assert_eq!(c.status, 201);
     let c: OrderCreated = serde_json::from_slice(&c.body).unwrap();
-    assert_eq!(env.admin(patch(&a.order_number, &set_status(OrderStatus::Ready))).await.status, 200);
+    assert_eq!(
+        env.admin(patch(&a.order_number, &set_status(OrderStatus::Ready)))
+            .await
+            .status,
+        200
+    );
     assert_eq!(unavailable(&env).await, ["2027-01-20"]);
-    assert_eq!(env.admin(ApiRequest::new("PUT", "/api/admin/blocked-days/2027-01-21")).await.status, 200);
+    assert_eq!(
+        env.admin(ApiRequest::new("PUT", "/api/admin/blocked-days/2027-01-21"))
+            .await
+            .status,
+        200
+    );
     for order in [&b, &c] {
         let before = order_flow_row(&env, order).await;
         let proofs = env.store.state.borrow().proofs.clone();
         let mail_count = env.mails.0.borrow().len();
-        assert_eq!(env.admin(proof_req(&order.order_number, "image/png", PNG, "refused")).await.status, 409);
+        assert_eq!(
+            env.admin(proof_req(&order.order_number, "image/png", PNG, "refused"))
+                .await
+                .status,
+            409
+        );
         assert_eq!(order_flow_row(&env, order).await, before);
         assert_eq!(env.store.state.borrow().proofs, proofs);
         assert_eq!(env.mails.0.borrow().len(), mail_count);
     }
     let _pid = upload(&env, &a.order_number).await;
-    assert_eq!(order_flow_row(&env, &a).await.order.status, OrderStatus::AwaitingFeedback);
+    assert_eq!(
+        order_flow_row(&env, &a).await.order.status,
+        OrderStatus::AwaitingFeedback
+    );
 }
 
 #[tokio::test]
@@ -5205,7 +5267,10 @@ async fn two_prechecked_same_date_confirmations_have_only_one_winner() {
     let snapshot = env.dump();
     assert!(!env.store.move_order(&movement(br.id)).await.unwrap());
     assert_eq!(env.dump(), snapshot);
-    assert_eq!(order_flow_row(&env, &a).await.order.status, OrderStatus::Confirmed);
+    assert_eq!(
+        order_flow_row(&env, &a).await.order.status,
+        OrderStatus::Confirmed
+    );
     assert_eq!(order_flow_row(&env, &b).await, br);
     assert_eq!(unavailable(&env).await, ["2027-01-20"]);
 }
@@ -5215,19 +5280,52 @@ async fn newest_model_must_be_approved_and_print_pending_keeps_awaiting_feedback
     let env = TestEnv::new();
     let order = place_custom_print(&env).await;
     let old_model = put_sequence_model(&env, &order).await;
-    assert_eq!(env.call(approve_print_step(&order.status_token, old_model, None)).await.status, 200);
+    assert_eq!(
+        env.call(approve_print_step(&order.status_token, old_model, None))
+            .await
+            .status,
+        200
+    );
     let print = put_sequence_print(&env, &order).await;
     quote_sequence_print(&env, &order).await;
-    let r = env.admin(proof_req(&order.order_number, orders::MODEL_PROOF_TYPE, &tetra_mesh(), "New model")).await;
+    let r = env
+        .admin(proof_req(
+            &order.order_number,
+            orders::MODEL_PROOF_TYPE,
+            &tetra_mesh(),
+            "New model",
+        ))
+        .await;
     assert_eq!(r.status, 200);
     let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
-    let model = d.view.proofs.iter().filter(|p| p.content_type == orders::MODEL_PROOF_TYPE).max_by_key(|p| p.id).unwrap().id;
+    let model = d
+        .view
+        .proofs
+        .iter()
+        .filter(|p| p.content_type == orders::MODEL_PROOF_TYPE)
+        .max_by_key(|p| p.id)
+        .unwrap()
+        .id;
     assert_ne!(model, old_model);
-    assert!(d.view.proofs.iter().any(|p| p.id == print && p.state == ProofState::Pending));
+    assert!(
+        d.view
+            .proofs
+            .iter()
+            .any(|p| p.id == print && p.state == ProofState::Pending)
+    );
     let before = order_flow_row(&env, &order).await;
     let proofs = env.store.state.borrow().proofs.clone();
     let messages = env.store.state.borrow().messages.clone();
-    assert_eq!(env.call(approve_print_step(&order.status_token, print, sig_for(true))).await.status, 409);
+    assert_eq!(
+        env.call(approve_print_step(
+            &order.status_token,
+            print,
+            sig_for(true)
+        ))
+        .await
+        .status,
+        409
+    );
     assert_eq!(order_flow_row(&env, &order).await, before);
     assert_eq!(env.store.state.borrow().proofs, proofs);
     assert_eq!(env.store.state.borrow().messages, messages);
@@ -5235,23 +5333,67 @@ async fn newest_model_must_be_approved_and_print_pending_keeps_awaiting_feedback
 
     // Replacement print must not delete even an unapproved model.
     let raw = serde_json::to_vec(&PrintProof::new(61.0, 14_500).unwrap()).unwrap();
-    let r = env.admin(proof_req(&order.order_number, orders::PRINT_PROOF_TYPE, &raw, "New slice")).await;
+    let r = env
+        .admin(proof_req(
+            &order.order_number,
+            orders::PRINT_PROOF_TYPE,
+            &raw,
+            "New slice",
+        ))
+        .await;
     assert_eq!(r.status, 200);
     let detail: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
-    assert!(detail.view.proofs.iter().any(|p| p.id == model && p.state == ProofState::Pending));
-    assert!(detail.view.proofs.iter().any(|p| p.id == old_model && p.state == ProofState::Approved));
+    assert!(
+        detail
+            .view
+            .proofs
+            .iter()
+            .any(|p| p.id == model && p.state == ProofState::Pending)
+    );
+    assert!(
+        detail
+            .view
+            .proofs
+            .iter()
+            .any(|p| p.id == old_model && p.state == ProofState::Approved)
+    );
     assert!(!detail.view.proofs.iter().any(|p| p.id == print));
-    let new_print = detail.view.proofs.iter().find(|p| p.content_type == orders::PRINT_PROOF_TYPE).unwrap().id;
-    let r = env.call(approve_print_step(&order.status_token, model, None)).await;
+    let new_print = detail
+        .view
+        .proofs
+        .iter()
+        .find(|p| p.content_type == orders::PRINT_PROOF_TYPE)
+        .unwrap()
+        .id;
+    let r = env
+        .call(approve_print_step(&order.status_token, model, None))
+        .await;
     assert_eq!(r.status, 200);
     let v: OrderStatusView = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v.status, OrderStatus::AwaitingFeedback);
     assert!(v.signed_at.is_none());
-    assert!(v.proofs.iter().any(|p| p.id == model && p.state == ProofState::Approved));
-    assert!(v.proofs.iter().any(|p| p.id == new_print && p.state == ProofState::Pending));
+    assert!(
+        v.proofs
+            .iter()
+            .any(|p| p.id == model && p.state == ProofState::Approved)
+    );
+    assert!(
+        v.proofs
+            .iter()
+            .any(|p| p.id == new_print && p.state == ProofState::Pending)
+    );
     assert_eq!(sequence_invoice_events(&env), (0, 0));
     quote_sequence_print(&env, &order).await;
-    assert_eq!(env.call(approve_print_step(&order.status_token, new_print, sig_for(true))).await.status, 200);
+    assert_eq!(
+        env.call(approve_print_step(
+            &order.status_token,
+            new_print,
+            sig_for(true)
+        ))
+        .await
+        .status,
+        200
+    );
 }
 
 #[tokio::test]
@@ -5265,11 +5407,23 @@ async fn invoice_claim_is_once_unless_explicitly_requested_again() {
     let three = "2026-12-02T09:02:00Z";
     assert!(env.store.claim_invoice(id, one, false).await.unwrap());
     assert!(!env.store.claim_invoice(id, two, false).await.unwrap());
-    assert_eq!(order_flow_row(&env, &order).await.invoice_sent_at.as_deref(), Some(one));
+    assert_eq!(
+        order_flow_row(&env, &order)
+            .await
+            .invoice_sent_at
+            .as_deref(),
+        Some(one)
+    );
     assert!(env.store.claim_invoice(id, two, true).await.unwrap());
     assert!(env.store.claim_invoice(id, three, true).await.unwrap());
     assert!(!env.store.claim_invoice(id, one, false).await.unwrap());
-    assert_eq!(order_flow_row(&env, &order).await.invoice_sent_at.as_deref(), Some(three));
+    assert_eq!(
+        order_flow_row(&env, &order)
+            .await
+            .invoice_sent_at
+            .as_deref(),
+        Some(three)
+    );
 }
 
 #[tokio::test]
@@ -5280,19 +5434,45 @@ async fn invoice_sent_by_admin_is_not_sent_again_by_admin_or_approval() {
     env.mails.0.borrow_mut().clear();
     let save = || update_mail_quote(&order, "Synthetic banner", Some(OrderStatus::InProgress));
     assert_eq!(env.admin(save()).await.status, 200);
-    assert!(matches!(env.mails.0.borrow().as_slice(), [(_, Confirmation::Invoice { .. })]));
+    assert!(matches!(
+        env.mails.0.borrow().as_slice(),
+        [(_, Confirmation::Invoice { .. })]
+    ));
     let sent_at = order_flow_row(&env, &order).await.invoice_sent_at;
     env.clock.advance_secs(1);
     assert_eq!(env.admin(save()).await.status, 200);
     assert_eq!(sequence_invoice_events(&env), (0, 1));
 
     let proof = upload(&env, &order.order_number).await;
-    assert_eq!(order_flow_row(&env, &order).await.order.status, OrderStatus::AwaitingFeedback);
-    assert_eq!(env.call(approve_print_step(&order.status_token, proof, sig_for(true))).await.status, 200);
-    assert_eq!(order_flow_row(&env, &order).await.order.status, OrderStatus::InProgress);
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::AwaitingFeedback
+    );
+    assert_eq!(
+        env.call(approve_print_step(
+            &order.status_token,
+            proof,
+            sig_for(true)
+        ))
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::InProgress
+    );
     assert_eq!(sequence_invoice_events(&env), (0, 1));
     assert_eq!(order_flow_row(&env, &order).await.invoice_sent_at, sent_at);
-    assert_eq!(env.admin(ApiRequest::new("POST", &format!("/api/admin/orders/{}/invoice", order.order_number))).await.status, 200);
+    assert_eq!(
+        env.admin(ApiRequest::new(
+            "POST",
+            &format!("/api/admin/orders/{}/invoice", order.order_number)
+        ))
+        .await
+        .status,
+        200
+    );
     assert_eq!(sequence_invoice_events(&env), (0, 2));
 }
 
@@ -5301,9 +5481,22 @@ async fn closed_order_price_changes_send_no_customer_email() {
     let mut env = TestEnv::new();
     env.config.seller = Some(order_flow_seller());
     let order = env.place().await;
-    assert_eq!(env.admin(patch(&order.order_number, &set_status(OrderStatus::Completed))).await.status, 200);
+    assert_eq!(
+        env.admin(patch(
+            &order.order_number,
+            &set_status(OrderStatus::Completed)
+        ))
+        .await
+        .status,
+        200
+    );
     env.mails.0.borrow_mut().clear();
-    assert_eq!(env.admin(update_mail_quote(&order, "Closed quote", None)).await.status, 200);
+    assert_eq!(
+        env.admin(update_mail_quote(&order, "Closed quote", None))
+            .await
+            .status,
+        200
+    );
     assert!(env.mails.0.borrow().is_empty());
 }
 
@@ -5317,7 +5510,10 @@ async fn invoice_waiting_is_reported_once_across_repeated_unpriced_saves() {
     assert_eq!(sequence_invoice_events(&env), (1, 0));
     for _ in 0..3 {
         assert_eq!(env.admin(start()).await.status, 200);
-        assert_eq!(env.admin(update_mail_quote(&order, "", None)).await.status, 200);
+        assert_eq!(
+            env.admin(update_mail_quote(&order, "", None)).await.status,
+            200
+        );
     }
     assert_eq!(sequence_invoice_events(&env), (1, 0));
     assert!(order_flow_row(&env, &order).await.invoice_sent_at.is_none());
@@ -5346,7 +5542,13 @@ async fn status_link_mail_limit_is_three_per_address_each_hour() {
     env.clock.advance_secs(3600);
     assert_eq!(env.call(lookup(&b.order_number)).await.status, 200);
     assert_eq!(env.mails.0.borrow().len(), 4);
-    assert!(env.mails.0.borrow().iter().all(|(_, c)| matches!(c, Confirmation::StatusLinks { .. })));
+    assert!(
+        env.mails
+            .0
+            .borrow()
+            .iter()
+            .all(|(_, c)| matches!(c, Confirmation::StatusLinks { .. }))
+    );
 }
 
 #[tokio::test]
@@ -5367,8 +5569,19 @@ async fn key_rotation_is_not_done_when_more_rows_remain() {
     let first: RotateReport = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(first.orders as usize, handlers::ROTATE_BATCH);
     assert!(!first.done);
-    let left = env.store.list_orders(None).await.unwrap().into_iter()
-        .filter(|row| env.config.keyring.as_ref().unwrap().needs_rotation(&row.order.pii.name_enc))
+    let left = env
+        .store
+        .list_orders(None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| {
+            env.config
+                .keyring
+                .as_ref()
+                .unwrap()
+                .needs_rotation(&row.order.pii.name_enc)
+        })
         .count();
     assert_eq!(left, 1);
     let r = env.admin(rotate()).await;
@@ -5376,15 +5589,31 @@ async fn key_rotation_is_not_done_when_more_rows_remain() {
     let second: RotateReport = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(second.orders, 1);
     assert!(second.done);
-    assert!(env.store.list_orders(None).await.unwrap().iter().all(|row|
-        !env.config.keyring.as_ref().unwrap().needs_rotation(&row.order.pii.name_enc)));
+    assert!(
+        env.store
+            .list_orders(None)
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| !env
+                .config
+                .keyring
+                .as_ref()
+                .unwrap()
+                .needs_rotation(&row.order.pii.name_enc))
+    );
 }
 
 #[tokio::test]
 async fn unknown_kid_refetch_is_rate_limited_within_the_cache_interval() {
     let env = TestEnv::new();
     let get = || ApiRequest::new("GET", "/api/admin/orders");
-    let unknown = || get().header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "unknown", claims()));
+    let unknown = || {
+        get().header(
+            "cf-access-jwt-assertion",
+            &jwt_with(&keypair().0, "unknown", claims()),
+        )
+    };
     assert_eq!(env.admin(get()).await.status, 200);
     assert_eq!(env.jwks.calls.get(), 1);
     env.clock.advance_secs(59);
