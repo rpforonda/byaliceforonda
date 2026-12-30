@@ -5518,7 +5518,13 @@ async fn closed_order_price_changes_send_no_customer_email() {
     assert_eq!(open.print_price[0].description, "Open quote");
     assert!(matches!(
         env.mails.0.borrow().as_slice(),
-        [(_, Confirmation::Update { what: UpdateKind::Price, .. })]
+        [(
+            _,
+            Confirmation::Update {
+                what: UpdateKind::Price,
+                ..
+            }
+        )]
     ));
 
     // A closed order still has the print proof and can have its price edited.
@@ -5526,14 +5532,17 @@ async fn closed_order_price_changes_send_no_customer_email() {
     // rather than the per-order update limiter.
     let closed = order_flow_row(&env, &order).await;
     assert_eq!(
-        order_flow_admin_at_clock(&env, patch(
-            &order.order_number,
-            &AdminUpdate {
-                status: Some(OrderStatus::Completed),
-                status_was: Some(closed.order.status),
-                ..Default::default()
-            }
-        ))
+        order_flow_admin_at_clock(
+            &env,
+            patch(
+                &order.order_number,
+                &AdminUpdate {
+                    status: Some(OrderStatus::Completed),
+                    status_was: Some(closed.order.status),
+                    ..Default::default()
+                }
+            )
+        )
         .await
         .status,
         200
@@ -5578,25 +5587,35 @@ async fn visible_print_price_and_invoice_same_save_send_only_invoice() {
     );
     assert!(matches!(
         env.mails.0.borrow().as_slice(),
-        [(_, Confirmation::Update { what: UpdateKind::Price, .. })]
+        [(
+            _,
+            Confirmation::Update {
+                what: UpdateKind::Price,
+                ..
+            }
+        )]
     ));
     let old = update_mail_status(&env, &order).await;
     assert_eq!(old.print_price_proof, Some(print));
     env.clock.advance_secs(3600);
     env.mails.0.borrow_mut().clear();
-    let r = order_flow_admin_at_clock(&env, patch(
-        &order.order_number,
-        &AdminUpdate {
-            status: Some(OrderStatus::InProgress),
-            status_was: Some(old.status),
-            invoice_items: Some(vec![InvoiceItem {
-                description: "New visible price".into(),
-                quantity: 1,
-                unit_price_cents: 4000,
-            }]),
-            ..Default::default()
-        }
-    )).await;
+    let r = order_flow_admin_at_clock(
+        &env,
+        patch(
+            &order.order_number,
+            &AdminUpdate {
+                status: Some(OrderStatus::InProgress),
+                status_was: Some(old.status),
+                invoice_items: Some(vec![InvoiceItem {
+                    description: "New visible price".into(),
+                    quantity: 1,
+                    unit_price_cents: 4000,
+                }]),
+                ..Default::default()
+            },
+        ),
+    )
+    .await;
     assert_eq!(r.status, 200);
     let saved = update_mail_status(&env, &order).await;
     assert_eq!(saved.status, OrderStatus::InProgress);

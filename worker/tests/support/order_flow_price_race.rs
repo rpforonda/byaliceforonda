@@ -106,7 +106,11 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
     // Restore the first quote so the handler really checks it. The fake store
     // changes it to the valid revised ciphertext immediately before the write.
     env.store
-        .set_invoice(initial.id, &initial.order.pii.invoice_enc, &initial.updated_at)
+        .set_invoice(
+            initial.id,
+            &initial.order.pii.invoice_enc,
+            &initial.updated_at,
+        )
         .await
         .unwrap();
     let before = order_flow_row(&env, &order).await;
@@ -146,12 +150,18 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
     };
     let r = handlers::handle(&ctx, &req().header("cf-connecting-ip", "203.0.113.7")).await;
     assert_eq!(race.calls.get(), 1);
-    assert_eq!(race.checked.borrow().as_deref(), Some(before.order.pii.invoice_enc.as_str()));
+    assert_eq!(
+        race.checked.borrow().as_deref(),
+        Some(before.order.pii.invoice_enc.as_str())
+    );
     assert_eq!(r.status, 409);
     let after = order_flow_row(&env, &order).await;
     assert_eq!(after.order.status, before.order.status);
     assert_eq!(after.order.pii.invoice_enc, revised.order.pii.invoice_enc);
-    assert_eq!(after.order.pii.signature_enc, before.order.pii.signature_enc);
+    assert_eq!(
+        after.order.pii.signature_enc,
+        before.order.pii.signature_enc
+    );
     assert_eq!(after.signed_at, before.signed_at);
     assert_eq!(after.invoice_sent_at, before.invoice_sent_at);
     assert_eq!(env.store.state.borrow().proofs, proofs);
