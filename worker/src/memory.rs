@@ -196,8 +196,15 @@ impl Store for MemoryStore {
             o.updated_at = now.into();
         })
     }
-    async fn set_invoice_sent(&self, id: i64, at: &str) -> StoreResult<()> {
-        self.with_order(id, |o| o.invoice_sent_at = Some(at.into()))
+    async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
+        let mut claimed = false;
+        self.with_order(id, |o| {
+            claimed = again || o.invoice_sent_at.is_none();
+            if claimed {
+                o.invoice_sent_at = Some(at.into());
+            }
+        })?;
+        Ok(claimed)
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         let mut v: Vec<(String, String)> = self

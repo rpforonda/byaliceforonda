@@ -114,7 +114,7 @@ pub(super) async fn admin(
                     "Set the SELLER_NAME, SELLER_ADDRESS and SELLER_IBAN secrets in Cloudflare first.",
                 ));
             }
-            if !ctx.send_invoice(&row).await? {
+            if ctx.send_invoice(&row, true).await? == InvoiceMail::Waiting {
                 return Err(error(
                     409,
                     "Add the prices first (and check the customer's email address).",
@@ -355,13 +355,17 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
         // Moved to In progress, or prices added while it was: the invoice goes out once. Prices
         // saved without a status change don't nag the admin again.
         let fresh = ctx.reload(n).await?;
-        if fresh.invoice_sent_at.is_none() {
-            invoice_sent = ctx.send_invoice(&fresh).await?;
-            if !invoice_sent && row.order.status != OrderStatus::InProgress {
+        match ctx.send_invoice(&fresh, false).await? {
+            InvoiceMail::Sent => invoice_sent = true,
+            InvoiceMail::Waiting
+                if row.order.status != OrderStatus::InProgress
+                    && fresh.invoice_sent_at.is_none() =>
+            {
                 ctx.notifier.notify(Notice::InvoiceWaiting {
                     order_number: fresh.order.order_number.clone(),
                 });
             }
+            InvoiceMail::Waiting | InvoiceMail::AlreadySent => {}
         }
     }
     // Prices the customer can now see that differ from what they saw. The invoice email

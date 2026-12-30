@@ -113,6 +113,16 @@ pub struct Ctx<'a> {
     pub origin: &'a str,
 }
 
+/// What became of an order's invoice email.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InvoiceMail {
+    Sent,
+    /// It went out before and wasn't asked for again.
+    AlreadySent,
+    /// It can't go yet: no prices, no seller details, or no usable address.
+    Waiting,
+}
+
 pub(crate) type R<T> = Result<T, ApiResponse>;
 
 // ---- responses ------------------------------------------------------------------------------
@@ -415,20 +425,20 @@ impl Ctx<'_> {
             }))
     }
 
-    /// Builds the invoice PDF and emails it to the address on the order. `Ok(false)` when it
-    /// can't go yet: no prices, no seller details, or no usable address.
-    async fn send_invoice(&self, row: &OrderRow) -> R<bool> {
+    /// Builds the invoice PDF and emails it to the address on the order. By itself it goes out
+    /// once; `again` is the admin's button, which sends it every time.
+    async fn send_invoice(&self, row: &OrderRow, again: bool) -> R<InvoiceMail> {
         let Some(seller) = &self.config.seller else {
-            return Ok(false);
+            return Ok(InvoiceMail::Waiting);
         };
         let p = &row.order.pii;
         let items = self.invoice_items(p)?;
         if items.is_empty() {
-            return Ok(false);
+            return Ok(InvoiceMail::Waiting);
         }
         let email = self.dec(&p.email_enc)?;
         let Some(to) = crate::confirm::safe_recipient(&email) else {
-            return Ok(false);
+            return Ok(InvoiceMail::Waiting);
         };
         let o = &row.order;
         let signature = self.signature(p)?;
@@ -451,6 +461,15 @@ impl Ctx<'_> {
             photo_permission: o.photo_permission,
             signature: signature.as_ref(),
         });
+        // Claimed before it's queued: two requests can both find it unsent.
+        let claimed = self
+            .store
+            .claim_invoice(row.id, &now, again)
+            .await
+            .map_err(store_err)?;
+        if !claimed {
+            return Ok(InvoiceMail::AlreadySent);
+        }
         self.mailer.confirm(
             to,
             Confirmation::Invoice {
@@ -458,11 +477,7 @@ impl Ctx<'_> {
                 pdf,
             },
         );
-        self.store
-            .set_invoice_sent(row.id, &now)
-            .await
-            .map_err(store_err)?;
-        Ok(true)
+        Ok(InvoiceMail::Sent)
     }
 
     /// Tells the customer by email that something is new on their order's status page. Never
@@ -495,10 +510,9 @@ impl Ctx<'_> {
     /// goes out once, or the admin hears that it's waiting for prices.
     async fn started(&self, order_number: &str) -> R<()> {
         let row = self.reload(order_number).await?;
-        if row.invoice_sent_at.is_some() {
-            return Ok(());
-        }
-        if !self.send_invoice(&row).await? {
+        if self.send_invoice(&row, false).await? == InvoiceMail::Waiting
+            && row.invoice_sent_at.is_none()
+        {
             self.notifier.notify(Notice::InvoiceWaiting {
                 order_number: order_number.to_string(),
             });

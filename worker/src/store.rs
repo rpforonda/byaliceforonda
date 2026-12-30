@@ -231,7 +231,9 @@ pub trait Store {
     /// Every order whose email has this keyed hash, newest first.
     async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     async fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
-    async fn set_invoice_sent(&self, order_id: i64, at: &str) -> StoreResult<()>;
+    /// Records that the invoice goes out now. Unless `again`, only the first caller gets `true`;
+    /// `false` means it already went out, so whoever asked must not send it.
+    async fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     /// Days blocked by hand, on or after `from`, sorted.

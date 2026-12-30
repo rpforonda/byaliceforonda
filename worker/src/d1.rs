@@ -422,12 +422,17 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn set_invoice_sent(&self, id: i64, at: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET invoice_sent_at = ?1 WHERE id = ?2",
-            &[s(at), n(id)],
-        )
-        .await
+    async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
+        let claimed = self
+            .stmt(
+                "UPDATE orders SET invoice_sent_at = ?1 \
+                 WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
+                &[s(at), n(id), b(again)],
+            )?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?;
+        Ok(claimed.is_some())
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         #[derive(Deserialize)]
