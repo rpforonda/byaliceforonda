@@ -88,8 +88,11 @@ const ACCEL: f64 = 9.0;
 const SPAWN_AHEAD: f64 = 260.0;
 const GRACE: f64 = 0.9;
 const ROCKET_Y: f64 = GROUND - 128.0;
-/// After a crash, ignore restart presses this long so a held key doesn't skip the screen.
+/// After a crash, ignore every press this long so one meant for the run doesn't skip the screen.
 const OVER_LOCK_MS: f64 = 450.0;
+/// Back on the intro from a crash, a start is ignored this long, so a double tap on "choose a
+/// friend" doesn't start a run.
+const INTRO_LOCK_MS: f64 = 450.0;
 /// How long the crash burst keeps animating after game over.
 const OVER_TAIL_MS: f64 = 700.0;
 
@@ -438,7 +441,8 @@ pub struct Game {
     clock: f64,
     last_time: f64,
     next_spawn: f64,
-    over_lock_until: f64,
+    /// Presses that would leave the crash screen or start a run are ignored until then.
+    locked_until: f64,
     over_tail_until: f64,
     flash_until: f64,
     last_milestone: i64,
@@ -468,50 +472,7 @@ pub struct Game {
 impl Game {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Game {
-        let seed = (js_sys::Math::random() * (1u64 << 53) as f64) as u64;
-        let mut game = Game {
-            ctx: None,
-            w: 720.0,
-            sel: 0,
-            sprites: [None, None, None],
-            touch: false,
-            rng: Rng::new(seed),
-            mode: Mode::Ready,
-            speed: START_SPEED,
-            score: 0.0,
-            hi_score: 0.0,
-            last_score: 0.0,
-            last_is_best: false,
-            distance: 0.0,
-            clock: 0.0,
-            last_time: 0.0,
-            next_spawn: 0.0,
-            over_lock_until: 0.0,
-            over_tail_until: 0.0,
-            flash_until: 0.0,
-            last_milestone: 0,
-            bumped_into: "",
-            charge: 0,
-            active: INACTIVE,
-            grace: 0.0,
-            zone_index: 0,
-            zone_banner_t: 0.0,
-            neb_a: ZONES[0].a,
-            neb_b: ZONES[0].b,
-            player: Player::new(),
-            obstacles: Vec::new(),
-            pickups: Vec::new(),
-            particles: Vec::new(),
-            popups: Vec::new(),
-            star_layers: Vec::new(),
-            gold_stars: Vec::new(),
-            nebulae: Vec::new(),
-            planets: Vec::new(),
-            shooting: None,
-            next_shoot: 3.0,
-        };
-        game.reset();
-        game
+        Self::with_seed((js_sys::Math::random() * (1u64 << 53) as f64) as u64)
     }
 
     /// Point the engine at a (resized) canvas. `width` is the logical width the world is laid
@@ -626,9 +587,8 @@ impl Game {
 
     pub fn press_jump(&mut self, now: f64) {
         match self.mode {
-            Mode::Ready => return self.start(now),
-            Mode::Over => {
-                if now >= self.over_lock_until {
+            Mode::Ready | Mode::Over => {
+                if !self.locked(now) {
                     self.start(now);
                 }
                 return;
@@ -667,20 +627,20 @@ impl Game {
         match self.mode {
             Mode::Ready => {
                 match (0..CHARACTERS.len()).find(|&i| self.chip_rect(i).contains(x, y)) {
-                    Some(i) if i != self.sel => self.choose(i),
-                    _ => self.start(now),
+                    Some(i) if i != self.sel => self.choose(i, now),
+                    _ => self.press_jump(now),
                 }
             }
-            Mode::Over if self.friends_button().contains(x, y) => self.choose(self.sel),
+            Mode::Over if self.friends_button().contains(x, y) => self.choose(self.sel, now),
             _ => self.press_jump(now),
         }
     }
 
     /// Step through the friends (← / →) on the intro screen, or from the crash screen.
-    pub fn pick_step(&mut self, delta: i32) {
+    pub fn pick_step(&mut self, delta: i32, now: f64) {
         if matches!(self.mode, Mode::Ready | Mode::Over) {
             let n = CHARACTERS.len() as i32;
-            self.choose((self.sel as i32 + delta).rem_euclid(n) as usize);
+            self.choose((self.sel as i32 + delta).rem_euclid(n) as usize, now);
         }
     }
 
@@ -776,12 +736,70 @@ impl Default for Game {
 // ---------- game flow & simulation ----------
 
 impl Game {
+    /// A game whose scenery and obstacles follow from `seed`, so a run can be repeated outside
+    /// the browser.
+    pub fn with_seed(seed: u64) -> Game {
+        let mut game = Game {
+            ctx: None,
+            w: 720.0,
+            sel: 0,
+            sprites: [None, None, None],
+            touch: false,
+            rng: Rng::new(seed),
+            mode: Mode::Ready,
+            speed: START_SPEED,
+            score: 0.0,
+            hi_score: 0.0,
+            last_score: 0.0,
+            last_is_best: false,
+            distance: 0.0,
+            clock: 0.0,
+            last_time: 0.0,
+            next_spawn: 0.0,
+            locked_until: 0.0,
+            over_tail_until: 0.0,
+            flash_until: 0.0,
+            last_milestone: 0,
+            bumped_into: "",
+            charge: 0,
+            active: INACTIVE,
+            grace: 0.0,
+            zone_index: 0,
+            zone_banner_t: 0.0,
+            neb_a: ZONES[0].a,
+            neb_b: ZONES[0].b,
+            player: Player::new(),
+            obstacles: Vec::new(),
+            pickups: Vec::new(),
+            particles: Vec::new(),
+            popups: Vec::new(),
+            star_layers: Vec::new(),
+            gold_stars: Vec::new(),
+            nebulae: Vec::new(),
+            planets: Vec::new(),
+            shooting: None,
+            next_shoot: 3.0,
+        };
+        game.reset();
+        game
+    }
+
     fn chr(&self) -> &'static Character {
         &CHARACTERS[self.sel]
     }
 
+    fn locked(&self, now: f64) -> bool {
+        now < self.locked_until
+    }
+
     /// Switch friend and go (back) to the intro screen.
-    fn choose(&mut self, i: usize) {
+    fn choose(&mut self, i: usize, now: f64) {
+        if self.mode == Mode::Over {
+            if self.locked(now) {
+                return;
+            }
+            self.locked_until = now + INTRO_LOCK_MS;
+        }
         self.sel = i;
         self.reset();
         self.mode = Mode::Ready;
@@ -902,12 +920,13 @@ impl Game {
 
     fn game_over(&mut self, now: f64) {
         self.mode = Mode::Over;
-        self.over_lock_until = now + OVER_LOCK_MS;
+        self.locked_until = now + OVER_LOCK_MS;
         self.over_tail_until = now + OVER_TAIL_MS;
         self.last_score = self.score.floor();
-        self.last_is_best = self.score > self.hi_score;
+        // Whole points, as shown and stored: the same score again isn't a new best.
+        self.last_is_best = self.last_score > self.hi_score.floor();
         if self.last_is_best {
-            self.hi_score = self.score;
+            self.hi_score = self.last_score;
         }
         self.active = INACTIVE;
         self.burst(

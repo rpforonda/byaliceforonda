@@ -248,8 +248,8 @@ pub fn CosmicDashGame() -> impl IntoView {
                     style:touch-action=move || if ui.state.get() == "running" { "none" } else { "manipulation" }
                     on:pointerdown=move |ev| c4.pointer_down(ev)
                     on:pointermove=move |ev| c5.pointer_move(ev)
-                    on:pointerup=move |_| c6.pointer_up()
-                    on:pointercancel=move |_| c7.pointer_up()
+                    on:pointerup=move |ev| c6.pointer_up(ev)
+                    on:pointercancel=move |ev| c7.pointer_cancel(ev)
                     on:contextmenu=|ev| ev.prevent_default()
                 ></canvas>
                 <div node_ref=refs.strip class="flex min-h-12 items-center justify-between gap-3 bg-[#241d4a] px-3 py-2">
@@ -311,7 +311,8 @@ impl Ctl {
     fn focus_out(&self, _ev: leptos::ev::FocusEvent) {}
     fn pointer_down(&self, _ev: leptos::ev::PointerEvent) {}
     fn pointer_move(&self, _ev: leptos::ev::PointerEvent) {}
-    fn pointer_up(&self) {}
+    fn pointer_up(&self, _ev: leptos::ev::PointerEvent) {}
+    fn pointer_cancel(&self, _ev: leptos::ev::PointerEvent) {}
     fn special_pointer_down(&self, _ev: leptos::ev::PointerEvent) {}
     fn toggle_fullscreen(&self) {}
     fn share_score(&self) {}
@@ -426,9 +427,11 @@ mod browser {
     }
 
     fn save_hi_score(score: f64) {
+        // another tab may have stored a higher one since this page loaded
+        let best = score.floor().max(load_hi_score());
         // storage unavailable (private mode etc.) — the score just won't persist
         if let Some(s) = window().local_storage().ok().flatten() {
-            let _ = s.set_item(HI_KEY, &format!("{}", score.floor()));
+            let _ = s.set_item(HI_KEY, &format!("{best}"));
         }
     }
 
@@ -452,6 +455,22 @@ mod browser {
         }
     }
 
+    /// The finger or mouse button on the canvas. A newer one takes over from it, and events from
+    /// any other pointer are ignored.
+    #[derive(Clone, Copy)]
+    struct Press {
+        pointer: i32,
+        /// where it went down, in page pixels
+        x: f64,
+        y: f64,
+        /// It hasn't acted yet: outside a run a tap counts when it's released, so scrolling the
+        /// page with a finger on the game doesn't start one.
+        waiting: bool,
+    }
+
+    /// How far (px) a pointer may move and still be a tap.
+    const TAP_SLOP: f64 = 12.0;
+
     #[derive(Default)]
     struct State {
         /// index of the friend last read from the engine (None before the first read)
@@ -460,7 +479,7 @@ mod browser {
         w: f64,
         looping: bool,
         raf_id: i32,
-        touch_start_y: Option<f64>,
+        press: Option<Press>,
     }
 
     type Listener = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
@@ -478,6 +497,8 @@ mod browser {
         resize: RefCell<Option<Resizer>>,
         listeners: RefCell<Vec<Listener>>,
         share_timer: RefCell<Option<Timeout>>,
+        /// a share is being prepared or its sheet is open
+        sharing: Cell<bool>,
         destroyed: Cell<bool>,
     }
 
@@ -501,6 +522,7 @@ mod browser {
                 resize: RefCell::new(None),
                 listeners: RefCell::new(Vec::new()),
                 share_timer: RefCell::new(None),
+                sharing: Cell::new(false),
                 destroyed: Cell::new(false),
             })))
         }
@@ -710,6 +732,8 @@ mod browser {
                     ui.last_score.set(last);
                     ui.last_is_best.set(best);
                     ui.share_msg.set(String::new());
+                    // some share sheets never report back; a new score can always be shared
+                    inner.sharing.set(false);
                     if best {
                         save_hi_score(hi);
                     }
@@ -794,7 +818,7 @@ mod browser {
         }
 
         fn pick_step(&self, delta: i32) {
-            if self.with_game(|g| g.pick_step(delta)).is_some() {
+            if self.with_game(|g| g.pick_step(delta, now())).is_some() {
                 self.sync();
             }
         }
@@ -913,6 +937,10 @@ mod browser {
         }
 
         pub(super) fn key_down(&self, ev: KeyboardEvent) {
+            // the browser's own shortcuts (Ctrl+F, Cmd+W, Alt+←) stay the browser's
+            if ev.ctrl_key() || ev.meta_key() || ev.alt_key() {
+                return;
+            }
             self.set_touch(false);
             let code = ev.code();
             let code = code.as_str();
@@ -976,34 +1004,85 @@ mod browser {
                     &[obj(&[("preventScroll", true.into())]).into()],
                 );
             }
-            self.0.st.borrow_mut().touch_start_y = Some(ev.client_y() as f64);
             if !self.has_game() {
                 return;
             }
             self.set_touch(ev.pointer_type() == "touch");
-            // canvas pixels → world units, so the engine can tell which friend or button was tapped
+            // Keeps the release coming here when it happens off the canvas.
+            if let Some(canvas) = self.0.refs.canvas.get_untracked() {
+                let _ = canvas.set_pointer_capture(ev.pointer_id());
+            }
+            // Whatever an earlier finger was holding ends here.
+            self.release_jump();
+            self.set_duck(false);
+            let running = self.0.ui.state.get_untracked() == "running";
+            let press = Press {
+                pointer: ev.pointer_id(),
+                x: ev.client_x() as f64,
+                y: ev.client_y() as f64,
+                waiting: !running,
+            };
+            self.0.st.borrow_mut().press = Some(press);
+            if running {
+                self.tap(press);
+            }
+        }
+
+        /// Hands a tap to the engine in world units, so it can tell which friend or button it hit.
+        fn tap(&self, press: Press) {
             let Some(canvas) = self.0.refs.canvas.get_untracked() else {
                 return;
             };
             let rect = canvas.get_bounding_client_rect();
             let w = self.0.st.borrow().w;
-            let x = (ev.client_x() as f64 - rect.left()) * w / rect.width();
-            let y = (ev.client_y() as f64 - rect.top()) * H / rect.height();
+            let x = (press.x - rect.left()) * w / rect.width();
+            let y = (press.y - rect.top()) * H / rect.height();
             self.with_game(|g| g.tap(x, y, now()));
             self.after_input();
         }
 
+        /// The press `ev` belongs to, if it's the one that counts.
+        fn press_of(&self, ev: &PointerEvent) -> Option<Press> {
+            self.0
+                .st
+                .borrow()
+                .press
+                .filter(|p| p.pointer == ev.pointer_id())
+        }
+
         pub(super) fn pointer_move(&self, ev: PointerEvent) {
+            let Some(press) = self.press_of(&ev) else {
+                return;
+            };
             // swipe down to duck on touch screens
-            let start = self.0.st.borrow().touch_start_y;
-            if start.is_some_and(|y| ev.client_y() as f64 - y > 24.0) {
+            if !press.waiting && ev.client_y() as f64 - press.y > 24.0 {
                 self.release_jump();
                 self.set_duck(true);
             }
         }
 
-        pub(super) fn pointer_up(&self) {
-            self.0.st.borrow_mut().touch_start_y = None;
+        pub(super) fn pointer_up(&self, ev: PointerEvent) {
+            let Some(press) = self.press_of(&ev) else {
+                return;
+            };
+            self.end_press();
+            let moved = (ev.client_x() as f64 - press.x).hypot(ev.client_y() as f64 - press.y);
+            if press.waiting && moved <= TAP_SLOP {
+                self.tap(press);
+                // The finger is already up: nothing is held in the run this may have started.
+                self.release_jump();
+            }
+        }
+
+        /// The browser took the pointer over, to scroll the page for example.
+        pub(super) fn pointer_cancel(&self, ev: PointerEvent) {
+            if self.press_of(&ev).is_some() {
+                self.end_press();
+            }
+        }
+
+        fn end_press(&self) {
+            self.0.st.borrow_mut().press = None;
             self.release_jump();
             self.set_duck(false);
         }
@@ -1049,72 +1128,79 @@ mod browser {
         }
 
         pub(super) fn share_score(&self) {
+            if self.0.sharing.replace(true) {
+                return;
+            }
             let text = self.share_text();
             self.0.ui.share_msg.set(String::new());
             self.0.share_timer.borrow_mut().take();
             let this = self.clone();
             spawn_local(async move {
-                // so the card text uses Nunito, not a fallback
-                if let Some(ready) = fonts_ready() {
-                    let _ = JsFuture::from(ready).await;
-                }
-                // on failure, fall back to text-only sharing
-                let file = this.build_score_card().await.ok();
-                let nav = get(&window(), "navigator");
-                let saved = "Saved your score card — post it on Instagram or Facebook!".to_string();
-                let copied = "Copied — paste it anywhere!".to_string();
-
-                let files = || -> JsValue { file.iter().cloned().collect::<Array>().into() };
-                let can_share_file = file.is_some()
-                    && call(&nav, "canShare", &[obj(&[("files", files())]).into()])
-                        .and_then(Result::ok)
-                        .is_some_and(|v| v.is_truthy());
-                let result: Result<(), JsValue> = if can_share_file {
-                    let data = obj(&[("files", files()), ("text", text.clone().into())]);
-                    settle(call(&nav, "share", &[data.into()]))
-                        .await
-                        .unwrap_or(Ok(JsValue::UNDEFINED))
-                        .map(drop)
-                } else if get(&nav, "share").is_function() {
-                    let data = obj(&[("text", text.clone().into())]);
-                    settle(call(&nav, "share", &[data.into()]))
-                        .await
-                        .unwrap_or(Ok(JsValue::UNDEFINED))
-                        .map(drop)
-                } else if let Some(file) = &file {
-                    // desktop browsers without Web Share: save the card to post manually
-                    download_file(file);
-                    this.flash(saved.clone());
-                    Ok(())
-                } else if let Some(write) = settle(call(
-                    &get(&nav, "clipboard"),
-                    "writeText",
-                    &[text.clone().into()],
-                ))
-                .await
-                {
-                    write.map(|_| this.flash(copied.clone()))
-                } else {
-                    this.flash(format!("Copy: {text}"));
-                    Ok(())
-                };
-
-                let Err(err) = result else { return };
-                // AbortError = the player dismissed the share sheet; nothing to report.
-                if get(&err, "name").as_string().as_deref() == Some("AbortError") {
-                    return;
-                }
-                if let Some(file) = &file {
-                    download_file(file);
-                    this.flash(saved);
-                } else {
-                    match settle(call(&get(&nav, "clipboard"), "writeText", &[text.into()])).await {
-                        Some(Ok(_)) => this.flash(copied),
-                        _ => this
-                            .flash("Couldn't share — long-press to copy your score.".to_string()),
-                    }
-                }
+                this.share(text).await;
+                this.0.sharing.set(false);
             });
+        }
+
+        async fn share(&self, text: String) {
+            // so the card text uses Nunito, not a fallback
+            if let Some(ready) = fonts_ready() {
+                let _ = JsFuture::from(ready).await;
+            }
+            // on failure, fall back to text-only sharing
+            let file = self.build_score_card().await.ok();
+            let nav = get(&window(), "navigator");
+            let saved = "Saved your score card — post it on Instagram or Facebook!".to_string();
+            let copied = "Copied — paste it anywhere!".to_string();
+
+            let files = || -> JsValue { file.iter().cloned().collect::<Array>().into() };
+            let can_share_file = file.is_some()
+                && call(&nav, "canShare", &[obj(&[("files", files())]).into()])
+                    .and_then(Result::ok)
+                    .is_some_and(|v| v.is_truthy());
+            let result: Result<(), JsValue> = if can_share_file {
+                let data = obj(&[("files", files()), ("text", text.clone().into())]);
+                settle(call(&nav, "share", &[data.into()]))
+                    .await
+                    .unwrap_or(Ok(JsValue::UNDEFINED))
+                    .map(drop)
+            } else if get(&nav, "share").is_function() {
+                let data = obj(&[("text", text.clone().into())]);
+                settle(call(&nav, "share", &[data.into()]))
+                    .await
+                    .unwrap_or(Ok(JsValue::UNDEFINED))
+                    .map(drop)
+            } else if let Some(file) = &file {
+                // desktop browsers without Web Share: save the card to post manually
+                download_file(file);
+                self.flash(saved.clone());
+                Ok(())
+            } else if let Some(write) = settle(call(
+                &get(&nav, "clipboard"),
+                "writeText",
+                &[text.clone().into()],
+            ))
+            .await
+            {
+                write.map(|_| self.flash(copied.clone()))
+            } else {
+                self.flash(format!("Copy: {text}"));
+                Ok(())
+            };
+
+            let Err(err) = result else { return };
+            // AbortError = the player dismissed the share sheet; nothing to report.
+            if get(&err, "name").as_string().as_deref() == Some("AbortError") {
+                return;
+            }
+            if let Some(file) = &file {
+                download_file(file);
+                self.flash(saved);
+            } else {
+                match settle(call(&get(&nav, "clipboard"), "writeText", &[text.into()])).await {
+                    Some(Ok(_)) => self.flash(copied),
+                    _ => self.flash("Couldn't share — long-press to copy your score.".to_string()),
+                }
+            }
         }
 
         // Draw a 1080×1080 share card on an off-screen canvas and return it as a PNG File.
