@@ -65,6 +65,13 @@ impl D1Store {
     ) -> StoreResult<Option<T>> {
         self.stmt(sql, args)?.first::<T>(None).await.map_err(err)
     }
+    async fn insert_returning_id(&self, sql: &str, args: &[JsValue]) -> StoreResult<i64> {
+        self.stmt(sql, args)?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?
+            .ok_or_else(|| StoreError::Other("insert returned no id".into()))
+    }
     /// Runs an UPDATE that ends in `RETURNING id` and says whether it matched a row.
     async fn replace_row(&self, sql: &str, args: &[JsValue]) -> StoreResult<bool> {
         let id = self
@@ -73,13 +80,6 @@ impl D1Store {
             .await
             .map_err(err)?;
         Ok(id.is_some())
-    }
-    async fn insert_returning_id(&self, sql: &str, args: &[JsValue]) -> StoreResult<i64> {
-        self.stmt(sql, args)?
-            .first::<i64>(Some("id"))
-            .await
-            .map_err(err)?
-            .ok_or_else(|| StoreError::Other("insert returned no id".into()))
     }
 }
 
