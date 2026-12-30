@@ -35,11 +35,14 @@ pub fn approvable(content_type: &str, kind: OrderKind) -> bool {
         || kind != OrderKind::Print3d
 }
 
-/// Whether the guest has approved a 3D model proof on this order.
+/// Whether the guest has approved the order's newest 3D model. A model uploaded after an
+/// approved one is a new version, to approve again.
 pub fn model_approved(proofs: &[ProofView]) -> bool {
     proofs
         .iter()
-        .any(|p| p.content_type == orders::MODEL_PROOF_TYPE && p.state == ProofState::Approved)
+        .filter(|p| p.content_type == orders::MODEL_PROOF_TYPE)
+        .max_by_key(|p| p.id)
+        .is_some_and(|p| p.state == ProofState::Approved)
 }
 
 /// Whether signing this proof is held back. A print proof is signed only once the studio has

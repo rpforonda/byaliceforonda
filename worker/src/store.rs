@@ -80,6 +80,12 @@ pub const DATE_HOLDING: [OrderStatus; 4] = [
     OrderStatus::Ready,
 ];
 
+/// Whether two proofs, by content type, show the same thing, so that the newer one takes the
+/// other's place: two pictures, two 3D models or two prints.
+pub fn same_proof_kind(a: &str, b: &str) -> bool {
+    a == b || (a.starts_with("image/") && b.starts_with("image/"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofMeta {
     pub id: i64,
@@ -129,6 +135,22 @@ pub struct InquiryRow {
     pub inquiry: NewInquiry,
 }
 
+/// One move of an order from the status it was read with to the next. See [`Store::move_order`].
+#[derive(Debug, Clone)]
+pub struct StatusMove<'a> {
+    pub order_id: i64,
+    /// The status the order had when it was read.
+    pub from: OrderStatus,
+    pub to: OrderStatus,
+    /// Only while no other order holds this order's day and the day isn't blocked: the studio
+    /// makes at most one order a day.
+    pub needs_free_day: bool,
+    /// Proofs of this content type lose their data in the same write: the customer's 3D model
+    /// files when the move closes the order.
+    pub clear_proof_type: Option<&'a str>,
+    pub now: &'a str,
+}
+
 /// What one piece of customer feedback writes. See [`Store::apply_feedback`].
 #[derive(Debug, Clone)]
 pub struct FeedbackWrite<'a> {
@@ -137,7 +159,8 @@ pub struct FeedbackWrite<'a> {
     /// The proof and its new state; only while it's still pending and the order is still open
     /// for decisions (not ready, completed or cancelled).
     pub proof: Option<(i64, ProofState)>,
-    /// (status the order had when read, status to move it to).
+    /// (status the order had when read, status to leave it with; the same one to stay). With it,
+    /// nothing is written unless the order still has the status it was read with.
     pub status: Option<(OrderStatus, OrderStatus)>,
     /// The signed agreement (encrypted JSON) that comes with an approval.
     pub signature_enc: Option<&'a str>,
@@ -200,12 +223,10 @@ pub trait Store {
     ) -> StoreResult<Option<OrderRow>>;
     /// Newest first; all orders when `status` is `None`.
     async fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>>;
-    async fn set_order_status(
-        &self,
-        order_id: i64,
-        status: OrderStatus,
-        now: &str,
-    ) -> StoreResult<()>;
+    /// Moves an order to another status, all together or not at all. Returns `false`, having
+    /// written nothing, when the order no longer has the status it was read with, or its day
+    /// isn't free and has to be.
+    async fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool>;
     async fn set_admin_notes(
         &self,
         order_id: i64,
@@ -216,7 +237,9 @@ pub trait Store {
     /// Every order whose email has this keyed hash, newest first.
     async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     async fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
-    async fn set_invoice_sent(&self, order_id: i64, at: &str) -> StoreResult<()>;
+    /// Records that the invoice goes out now. Unless `again`, only the first caller gets `true`;
+    /// `false` means it already went out, so whoever asked must not send it.
+    async fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     /// Days blocked by hand, on or after `from`, sorted.
@@ -248,15 +271,22 @@ pub trait Store {
     /// Makes every status link of the order stop working.
     async fn revoke_tokens(&self, order_id: i64) -> StoreResult<()>;
 
-    async fn insert_proof(&self, meta: &ProofMeta, data: &[u8]) -> StoreResult<i64>;
+    /// Adds a proof, deletes the ones it replaces and moves the order as `m` says, all together or
+    /// not at all. It replaces `replaces` and any other of its kind (see [`same_proof_kind`]) that
+    /// was uploaded meanwhile, except approved ones. `None`, having written nothing, when
+    /// [`Store::move_order`] would refuse the move.
+    async fn add_proof(
+        &self,
+        meta: &ProofMeta,
+        data: &[u8],
+        replaces: &[i64],
+        m: &StatusMove<'_>,
+    ) -> StoreResult<Option<i64>>;
     async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>>;
     async fn proof_meta(&self, proof_id: i64) -> StoreResult<Option<ProofMeta>>;
     async fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
     /// Every proof, without its image (for key rotation).
     async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
-    /// Empties the data of the order's proofs of this content type (3D proofs, when the order
-    /// closes). The rows stay, so the order's history still lists them.
-    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()>;
     /// Deletes these proofs of the order, skipping any that were approved meanwhile. Messages
     /// about them stay, no longer tied to a proof.
     async fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
@@ -269,7 +299,7 @@ pub trait Store {
     ) -> StoreResult<()>;
 
     /// A customer's feedback, written all together or not at all. Returns `false`, having
-    /// written nothing, when the order was closed or the proof decided in the meantime.
+    /// written nothing, when the order moved or closed or the proof was decided in the meantime.
     async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool>;
 
     async fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;

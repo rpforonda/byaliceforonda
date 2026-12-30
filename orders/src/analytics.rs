@@ -213,7 +213,7 @@ pub fn engagement_rate(
         Platform::Tiktok => views?,
     };
     let i = interactions?;
-    (base > 0.0).then(|| i / base)
+    (base > 0.0).then_some(i / base)
 }
 
 /// How each platform's engagement rate is worked out over `days` days, shown next to it.
