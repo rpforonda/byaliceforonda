@@ -247,12 +247,21 @@ pub(super) fn StatusForm(
             message.set("Choose a status.".into());
             return;
         };
-        let Some(shown) = d
-            .detail
-            .with_untracked(|o| o.as_ref().map(|o| o.view.status))
-        else {
+        let Some((shown, signed)) = d.detail.with_untracked(|o| {
+            o.as_ref()
+                .map(|o| (o.view.status, o.view.signed_at.is_some()))
+        }) else {
             return;
         };
+        #[cfg(feature = "hydrate")]
+        if crate::rules::starts_unsigned(status, shown, signed)
+            && !confirm("The customer hasn't signed this order yet. Move it to In progress anyway?")
+        {
+            message.set("Not saved.".into());
+            return;
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = signed;
         let update =
             orders::api::AdminUpdate::status_and_notes(status, shown, notes.get_untracked());
         #[cfg(feature = "hydrate")]
@@ -398,7 +407,7 @@ pub(super) fn RemoveProof(
         <ConfirmPopover
             id=popover
             question=question
-            detail="The customer won't see it any more, and its file is deleted. Their messages about it stay. This can't be undone."
+            detail="The customer won't see it any more, and its file is deleted. Their messages about it stay. If no other proof is waiting for the customer, the order goes back to Confirmed. This can't be undone."
             confirm="remove proof"
             on_confirm=remove
         />
@@ -557,7 +566,7 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
             <h4 class="font-black lowercase">"upload a proof"</h4>
             <p class="mt-1 text-sm">
                 {move || if three_d() {
-                    "An STL of the model first: the customer turns it in the browser, and it's deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it. A new proof replaces the earlier one of the same kind (model or print) unless that one was approved."
+                    "An STL of the model first: the customer turns it in the browser, and it's deleted when the order is completed or cancelled. Once the customer approves the model, upload PrusaSlicer's .gcode or .bgcode as the final proof: only the filament weight and print time are read, the price is filled in below, and the customer signs when they approve it. A new proof replaces the earlier one of the same kind (model or print) unless that one was approved. A new model also removes a print the customer hasn't approved, because it was sliced from the old model."
                 } else {
                     "A photo of the design. A new photo replaces the earlier one unless that one was approved."
                 }}

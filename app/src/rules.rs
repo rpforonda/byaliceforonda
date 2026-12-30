@@ -1,4 +1,5 @@
-//! What the order status page lets a guest do, as plain functions.
+//! What the order status page lets a guest do, and what the admin page asks before a change, as
+//! plain functions.
 //!
 //! The Worker makes the final call on every step; these rules keep the page from offering a
 //! step it would refuse. They take plain values, not signals, so they can be tested without a
@@ -55,6 +56,12 @@ pub fn sign_blocked(content_type: &str, priced: bool, model_approved: bool) -> b
 /// model isn't approved yet.
 pub fn needs_model_first(content_type: &str, priced: bool, model_approved: bool) -> bool {
     content_type == orders::PRINT_PROOF_TYPE && priced && !model_approved
+}
+
+/// Whether to ask the admin before saving `selected` over the `shown` status: production is
+/// about to start on an order the customer hasn't signed.
+pub fn starts_unsigned(selected: OrderStatus, shown: OrderStatus, signed: bool) -> bool {
+    selected == OrderStatus::InProgress && shown != OrderStatus::InProgress && !signed
 }
 
 /// What the cancel section says about cancelling.

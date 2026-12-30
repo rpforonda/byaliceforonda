@@ -1,6 +1,6 @@
 //! Short notifications to the site owner when something needs a look: a new order, a new inquiry,
-//! customer feedback on an order, an invoice waiting for prices or seller details, or a
-//! cancellation by the customer. They carry only the reference and the kind of event, never
+//! customer feedback on an order, an invoice waiting for prices or seller details or whose email
+//! failed, or a cancellation by the customer. They carry only the reference and the kind of event, never
 //! personal data, and a link to the admin page where the details are decrypted behind Access.
 //!
 //! The platform side ([`crate::glue`]) sends them after the response has gone out, so a failed
@@ -26,6 +26,10 @@ pub enum Notice {
     /// The order is in progress but its invoice couldn't go out: no prices yet, or the seller
     /// details aren't set.
     InvoiceWaiting {
+        order_number: String,
+    },
+    /// The invoice email to the customer couldn't be sent.
+    InvoiceFailed {
         order_number: String,
     },
     /// The customer cancelled the order on the status page.
@@ -58,6 +62,9 @@ impl Notice {
             Notice::InvoiceWaiting { order_number } => {
                 format!("Invoice waiting for prices on order {order_number}")
             }
+            Notice::InvoiceFailed { order_number } => {
+                format!("Invoice email failed on order {order_number}")
+            }
             Notice::Cancelled { order_number } => {
                 format!("Order {order_number} cancelled by the customer")
             }
@@ -80,6 +87,11 @@ impl Notice {
             Notice::InvoiceWaiting { .. } => (
                 "The order is in progress, but its invoice hasn't gone out: add the prices on \
                  the admin page (or set the SELLER_ details) and it goes out when you save.",
+                format!("{origin}/admin"),
+            ),
+            Notice::InvoiceFailed { .. } => (
+                "The invoice email to the customer couldn't be sent, so the customer doesn't have \
+                 it. Open the order and choose \"send invoice now\" to try again.",
                 format!("{origin}/admin"),
             ),
             Notice::Cancelled { .. } => (

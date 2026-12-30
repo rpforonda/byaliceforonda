@@ -506,9 +506,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// An order just moved to In progress (the customer approved the final proof): the invoice
-    /// goes out once, or the admin hears that it's waiting for prices.
-    async fn started(&self, order_number: &str) -> R<()> {
+    /// The customer just signed: the invoice goes out once for each signature, or the admin hears
+    /// that it's waiting for prices.
+    async fn signed(&self, order_number: &str) -> R<()> {
         let row = self.reload(order_number).await?;
         if self.send_invoice(&row, false).await? == InvoiceMail::Waiting
             && row.invoice_sent_at.is_none()
@@ -791,6 +791,13 @@ fn is_lookup(req: &ApiRequest) -> bool {
 pub enum Job {
     /// Email additional status links for the orders a lookup matched, if any.
     StatusLinks(LinkRequest),
+    /// The invoice email couldn't be handed over: it no longer counts as sent, and the admin
+    /// hears about it.
+    InvoiceFailed {
+        order_number: String,
+        /// When it was queued. An invoice sent again after that still counts.
+        queued_at: String,
+    },
 }
 
 /// A lookup that passed the spam check and the rate limit. Holds the email's HMAC, never the
@@ -805,6 +812,18 @@ pub struct LinkRequest {
 pub async fn run_job(ctx: &Ctx<'_>, job: Job) -> R<()> {
     match job {
         Job::StatusLinks(r) => send_status_links(ctx, r).await,
+        Job::InvoiceFailed {
+            order_number,
+            queued_at,
+        } => {
+            let row = ctx.reload(&order_number).await?;
+            ctx.store
+                .release_invoice(row.id, &queued_at)
+                .await
+                .map_err(store_err)?;
+            ctx.notifier.notify(Notice::InvoiceFailed { order_number });
+            Ok(())
+        }
     }
 }
 

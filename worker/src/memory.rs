@@ -82,6 +82,26 @@ impl MemoryStore {
         };
         !(m.needs_free_day && taken())
     }
+    /// Deletes these proofs of the order, except approved ones, and unties their messages.
+    /// Returns whether any was there to delete.
+    fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> bool {
+        let mut s = self.state.borrow_mut();
+        let doomed: Vec<i64> = s
+            .proofs
+            .iter()
+            .filter(|(m, _)| {
+                m.order_id == order_id && m.state != ProofState::Approved && ids.contains(&m.id)
+            })
+            .map(|(m, _)| m.id)
+            .collect();
+        s.proofs.retain(|(m, _)| !doomed.contains(&m.id));
+        for m in &mut s.messages {
+            if m.proof_id.is_some_and(|p| doomed.contains(&p)) {
+                m.proof_id = None;
+            }
+        }
+        !doomed.is_empty()
+    }
     fn clear_proof_data(&self, order_id: i64, content_type: &str) {
         for (m, d) in self.state.borrow_mut().proofs.iter_mut() {
             if m.order_id == order_id && m.content_type == content_type {
@@ -190,11 +210,35 @@ impl Store for MemoryStore {
         v.retain(|o| o.order.pii.email_hmac == h);
         Ok(v)
     }
-    async fn set_invoice(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
-        self.with_order(id, |o| {
-            o.order.pii.invoice_enc = enc.into();
-            o.updated_at = now.into();
-        })
+    async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool> {
+        let mut saved = false;
+        self.with_order(w.order_id, |o| {
+            saved = o.order.pii.signature_enc == w.signature_was
+                && w.sign_again.is_none_or(|a| a.from == o.order.status);
+            if !saved {
+                return;
+            }
+            o.order.pii.invoice_enc = w.invoice_enc.into();
+            o.updated_at = w.now.into();
+            if let Some(again) = w.sign_again {
+                o.order.pii.signature_enc.clear();
+                o.signed_at = None;
+                o.invoice_sent_at = None;
+                o.order.status = again.to;
+            }
+        })?;
+        if saved
+            && let Some(pid) = w.sign_again.and_then(|a| a.proof_id)
+            && let Some((m, _)) = self
+                .state
+                .borrow_mut()
+                .proofs
+                .iter_mut()
+                .find(|(m, _)| m.id == pid && m.order_id == w.order_id)
+        {
+            m.state = ProofState::Pending;
+        }
+        Ok(saved)
     }
     async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
         let mut claimed = false;
@@ -205,6 +249,13 @@ impl Store for MemoryStore {
             }
         })?;
         Ok(claimed)
+    }
+    async fn release_invoice(&self, id: i64, sent_by: &str) -> StoreResult<()> {
+        self.with_order(id, |o| {
+            if o.invoice_sent_at.as_deref().is_some_and(|at| at <= sent_by) {
+                o.invoice_sent_at = None;
+            }
+        })
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         let mut v: Vec<(String, String)> = self
@@ -306,7 +357,7 @@ impl Store for MemoryStore {
         if !self.move_order(m).await? {
             return Ok(None);
         }
-        self.delete_proofs(meta.order_id, replaces).await?;
+        self.delete_proofs(meta.order_id, replaces);
         let id = self.next_id();
         let mut meta = meta.clone();
         meta.id = id;
@@ -350,23 +401,25 @@ impl Store for MemoryStore {
             .map(|(m, _)| m.clone())
             .collect())
     }
-    async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
-        let mut s = self.state.borrow_mut();
-        let doomed: Vec<i64> = s
-            .proofs
-            .iter()
-            .filter(|(m, _)| {
-                m.order_id == order_id && m.state != ProofState::Approved && ids.contains(&m.id)
-            })
-            .map(|(m, _)| m.id)
-            .collect();
-        s.proofs.retain(|(m, _)| !doomed.contains(&m.id));
-        for m in &mut s.messages {
-            if m.proof_id.is_some_and(|p| doomed.contains(&p)) {
-                m.proof_id = None;
-            }
+    async fn remove_proof(&self, order_id: i64, proof_id: i64, now: &str) -> StoreResult<bool> {
+        let pending = |s: &MemoryState| {
+            s.proofs
+                .iter()
+                .any(|(m, _)| m.order_id == order_id && m.state == ProofState::Pending)
+        };
+        let waited = pending(&self.state.borrow());
+        if !self.delete_proofs(order_id, &[proof_id]) {
+            return Ok(false);
         }
-        Ok(())
+        if waited && !pending(&self.state.borrow()) {
+            self.with_order(order_id, |o| {
+                if o.order.status == OrderStatus::AwaitingFeedback {
+                    o.order.status = OrderStatus::Confirmed;
+                    o.updated_at = now.into();
+                }
+            })?;
+        }
+        Ok(true)
     }
     async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
         if let Some((m, d)) = self
@@ -408,6 +461,7 @@ impl Store for MemoryStore {
             if let Some(sig) = w.signature_enc {
                 o.order.pii.signature_enc = sig.into();
                 o.signed_at = Some(w.now.into());
+                o.invoice_sent_at = None;
             }
             if let Some((_, to)) = w.status {
                 o.order.status = to;

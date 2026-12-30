@@ -23,7 +23,7 @@ use crate::analytics::store::AnalyticsStore;
 use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
 use crate::crypto::{Keyring, decode_key};
 use crate::d1::{D1Analytics, D1Store};
-use crate::handlers::{self, Config, Ctx};
+use crate::handlers::{self, Config, Ctx, Job};
 use crate::http::{ApiRequest, ApiResponse, https_redirect};
 use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
 use crate::time::Clock;
@@ -383,20 +383,23 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
     if let Some(job) = job {
         // After the response: how long the answer took must not depend on this work.
         let later = Rc::clone(&wctx);
-        wctx.wait_until(async move {
-            let ran = with_ctx(&env, &later, &origin, async |ctx| {
-                handlers::run_job(ctx, job).await
-            })
-            .await;
-            // The status code only, so nothing about the customer reaches the logs.
-            match ran {
-                Ok(Ok(())) => {}
-                Ok(Err(r)) => console_error!("background job failed: {}", r.status),
-                Err(e) => console_error!("background job could not start: {e}"),
-            }
-        });
+        wctx.wait_until(async move { run_job(&env, &later, &origin, job).await });
     }
     to_response(response)
+}
+
+/// Runs a job after the response has gone out, and logs if it failed.
+async fn run_job(env: &Env, wctx: &Rc<Context>, origin: &str, job: Job) {
+    let ran = with_ctx(env, wctx, origin, async |ctx| {
+        handlers::run_job(ctx, job).await
+    })
+    .await;
+    // The status code only, so nothing about the customer reaches the logs.
+    match ran {
+        Ok(Ok(())) => {}
+        Ok(Err(r)) => console_error!("background job failed: {}", r.status),
+        Err(e) => console_error!("background job could not start: {e}"),
+    }
 }
 
 /// Builds the services for one request (or one background job) and runs `f` with them.
@@ -566,6 +569,8 @@ struct Resend {
     notify_to: Option<String>,
     origin: String,
     wctx: Rc<Context>,
+    /// For the job that follows a failed email.
+    env: Env,
 }
 
 impl Resend {
@@ -582,12 +587,15 @@ impl Resend {
                 .and_then(|v| confirm::safe_recipient(&v).map(String::from)),
             origin: origin.to_string(),
             wctx: Rc::clone(wctx),
+            env: env.clone(),
         })
     }
 
-    /// Posts one email after the response has gone out. Logs the outcome, never the address.
-    fn send(&self, body: String, what: String) {
+    /// Posts one email after the response has gone out, and runs `on_failure` if Resend didn't
+    /// take it. Logs the outcome, never the address.
+    fn send(&self, body: String, what: String, on_failure: Option<Job>) {
         let key = self.api_key.clone();
+        let (env, wctx, origin) = (self.env.clone(), Rc::clone(&self.wctx), self.origin.clone());
         self.wctx.wait_until(async move {
             let result = async {
                 let headers = Headers::new();
@@ -605,9 +613,15 @@ impl Resend {
             .await;
             // Only the status code: Resend's error text can repeat the recipient's address.
             match result {
-                Ok(code) if (200..300).contains(&code) => console_log!("email sent: {what}"),
+                Ok(code) if (200..300).contains(&code) => {
+                    console_log!("email sent: {what}");
+                    return;
+                }
                 Ok(code) => console_error!("email failed: {what}: Resend answered {code}"),
                 Err(e) => console_error!("email failed: {what}: {e}"),
+            }
+            if let Some(job) = on_failure {
+                run_job(&env, &wctx, &origin, job).await;
             }
         });
     }
@@ -632,7 +646,14 @@ impl Mailer for Resend {
                 format!("{what:?} update {order_number}")
             }
         };
-        self.send(body, what);
+        let on_failure = match c {
+            Confirmation::Invoice { order_number, .. } => Some(Job::InvoiceFailed {
+                order_number,
+                queued_at: crate::time::rfc3339(JsClock.now_ms()),
+            }),
+            _ => None,
+        };
+        self.send(body, what, on_failure);
     }
 }
 
@@ -656,6 +677,7 @@ impl Notifier for ResendNotifier<'_> {
             notice.body(&self.0.origin),
             "Catch up with Alice",
         );
-        self.0.send(body, format!("notice: {}", notice.subject()));
+        self.0
+            .send(body, format!("notice: {}", notice.subject()), None);
     }
 }

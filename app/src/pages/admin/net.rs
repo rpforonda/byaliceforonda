@@ -200,6 +200,9 @@ pub(super) fn patch(
 pub(super) fn save_prices(d: DetailCtx, items: Vec<InvoiceItem>, message: RwSignal<String>) {
     let request = Request::patch(&order_url(d, "")).json(&AdminUpdate {
         invoice_items: Some(items),
+        status_was: d
+            .detail
+            .with_untracked(|o| o.as_ref().map(|o| o.view.status)),
         ..Default::default()
     });
     update(

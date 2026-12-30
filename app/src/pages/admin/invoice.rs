@@ -48,6 +48,26 @@ pub(super) fn Agreement(d: DetailCtx) -> impl IntoView {
     }
 }
 
+#[cfg(feature = "hydrate")]
+const SIGN_AGAIN: &str = "The customer signed for another price. Saving this one takes the \
+    signature back, and the customer has to sign again. Only 3D print orders show the price on \
+    the customer's page: for other orders, send a message with the new price. Save anyway?";
+
+/// Whether saving `items` means that the customer has to sign the order again.
+#[cfg(feature = "hydrate")]
+fn undoes_signature(d: DetailCtx, items: &[InvoiceItem]) -> bool {
+    d.detail.with_untracked(|o| {
+        o.as_ref().is_some_and(|o| {
+            o.signature.is_some()
+                && !matches!(
+                    o.view.status,
+                    OrderStatus::Completed | OrderStatus::Cancelled
+                )
+                && orders::api::price_needs_new_signature(&o.invoice_items, items)
+        })
+    })
+}
+
 /// One editable invoice line: description, quantity, unit price (as typed).
 #[derive(Clone, Default)]
 pub(super) struct Line {
@@ -229,7 +249,11 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
             Err(e) => message.set(e),
             Ok(items) => {
                 #[cfg(feature = "hydrate")]
-                net::save_prices(d, items, message);
+                if !undoes_signature(d, &items) || confirm(SIGN_AGAIN) {
+                    net::save_prices(d, items, message);
+                } else {
+                    message.set("Not saved.".into());
+                }
                 #[cfg(not(feature = "hydrate"))]
                 let _ = items;
             }
@@ -246,7 +270,7 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
         <form class="hoksi-card mt-4 p-4 md:p-5" on:submit=save>
             <h3 class="text-lg font-black lowercase">"invoice"</h3>
             <p class="mt-1 text-xs">
-                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically once they approve a proof and prices are saved. Prices like 35 or 12,50."
+                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically each time they sign, once prices are saved. Another total after they signed needs a new signature. Prices like 35 or 12,50."
             </p>
             {from_list.then(|| view! {
                 <p class="mt-1 text-xs font-bold">

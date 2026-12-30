@@ -107,7 +107,9 @@ through Cloudflare Access" message locally. That is expected.
    matching order number it also finds a closed order. For each match it revokes the old links,
    then emails fresh ones to the address on the order (`worker/src/handlers/public.rs`).
 4. In `/admin` the owner sees orders, changes status, writes notes and messages, and uploads
-   proofs. A new proof replaces the earlier proofs of its kind that weren't approved. Every
+   proofs. A new proof replaces the earlier proofs of its kind that weren't approved, and a new
+   model also the print sliced from the old one. Removing the last proof that waits for the
+   customer puts the order back to Confirmed. Every
    status change goes through only from the status the order was read with, so a page left open
    can't undo what the customer did meanwhile.
    - Banners, balls and custom artwork take photos. They are resized in the browser before
@@ -128,9 +130,13 @@ through Cloudflare Access" message locally. That is expected.
    customer must have approved the newest model (no signature) and the print proof's price must be
    saved before they can sign it. That order is enforced at signing.
 6. When an order moves to In progress (or its prices are saved while it is), the Worker queues
-   an email with the invoice PDF and the signed agreement, once, and records the invoice as sent
-   without waiting for Resend to deliver it. Without prices or the `SELLER_*` details it
-   waits, and the owner gets a notice. The admin page can also send it by hand.
+   an email with the invoice PDF and the signed agreement, once for each signature, and records
+   the invoice as sent. If Resend doesn't take the email, the invoice counts as not sent again and
+   the owner gets a notice. Without prices or the `SELLER_*` details it
+   waits, and the owner gets a notice. The admin page can also send it by hand. Saving another
+   total after the customer signed takes the signature back: the signed proof waits again, and the
+   customer signs for the new price. The admin page asks first, as it does before In progress on
+   an order without a signature.
 7. The customer can cancel on the status page at any time before signing, and for
    `CANCELLATION_DAYS` (14) after; not once the order is completed. The day it held is free
    again.

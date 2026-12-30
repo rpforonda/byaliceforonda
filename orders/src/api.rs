@@ -298,6 +298,18 @@ impl InvoiceItem {
     }
 }
 
+/// Whether saving `new` prices over the `saved` ones undoes a signature: the customer signed for
+/// a price, so another total has to be signed again. The first prices on an order that was signed
+/// without any don't count, and neither does rewording a line.
+pub fn price_needs_new_signature(saved: &[InvoiceItem], new: &[InvoiceItem]) -> bool {
+    let total = |items: &[InvoiceItem]| -> i64 {
+        items
+            .iter()
+            .fold(0, |sum, i| sum.saturating_add(i.total_cents()))
+    };
+    !saved.is_empty() && (new.is_empty() || total(saved) != total(new))
+}
+
 /// "20,00 €"
 pub fn fmt_euro(cents: i64) -> String {
     let sign = if cents < 0 { "-" } else { "" };
@@ -915,8 +927,8 @@ pub struct AdminUpdate {
     pub admin_notes: Option<String>,
     #[serde(default)]
     pub invoice_items: Option<Vec<InvoiceItem>>,
-    /// The status the page showed when `status` was chosen. The save is refused with 412 if the
-    /// order has moved since; `None` skips the check.
+    /// The status the page showed when `status` was chosen or `invoice_items` were saved. The save
+    /// is refused with 412 if the order has moved since; `None` skips the check.
     #[serde(default)]
     pub status_was: Option<OrderStatus>,
     /// Confirm the order even though another order already holds its date (or the day is
