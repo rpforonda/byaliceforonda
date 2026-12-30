@@ -65,6 +65,15 @@ impl D1Store {
     ) -> StoreResult<Option<T>> {
         self.stmt(sql, args)?.first::<T>(None).await.map_err(err)
     }
+    /// Runs an UPDATE that ends in `RETURNING id` and says whether it matched a row.
+    async fn replace_row(&self, sql: &str, args: &[JsValue]) -> StoreResult<bool> {
+        let id = self
+            .stmt(sql, args)?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?;
+        Ok(id.is_some())
+    }
     async fn insert_returning_id(&self, sql: &str, args: &[JsValue]) -> StoreResult<i64> {
         self.stmt(sql, args)?
             .first::<i64>(Some("id"))
@@ -331,11 +340,14 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn set_order_pii(&self, id: i64, p: &OrderPii) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET name_enc = ?1, email_enc = ?2, phone_enc = ?3, address_enc = ?4, design_enc = ?5, \
-             admin_notes_enc = ?6, email_hmac = ?7, invoice_enc = ?8, signature_enc = ?9 WHERE id = ?10",
-            &[
+    async fn replace_order_pii(
+        &self,
+        id: i64,
+        old: &OrderPii,
+        new: &OrderPii,
+    ) -> StoreResult<bool> {
+        let fields = |p: &OrderPii| {
+            [
                 s(&p.name_enc),
                 s(&p.email_enc),
                 s(&p.phone_enc),
@@ -345,8 +357,16 @@ impl Store for D1Store {
                 s(&p.email_hmac),
                 s(&p.invoice_enc),
                 s(&p.signature_enc),
-                n(id),
-            ],
+            ]
+        };
+        self.replace_row(
+            "UPDATE orders SET name_enc = ?1, email_enc = ?2, phone_enc = ?3, address_enc = ?4, \
+             design_enc = ?5, admin_notes_enc = ?6, email_hmac = ?7, invoice_enc = ?8, \
+             signature_enc = ?9 \
+             WHERE id = ?19 AND name_enc = ?10 AND email_enc = ?11 AND phone_enc = ?12 \
+             AND address_enc = ?13 AND design_enc = ?14 AND admin_notes_enc = ?15 \
+             AND email_hmac = ?16 AND invoice_enc = ?17 AND signature_enc = ?18 RETURNING id",
+            &[&fields(new)[..], &fields(old)[..], &[n(id)]].concat(),
         )
         .await
     }
@@ -611,11 +631,17 @@ impl Store for D1Store {
         self.db.batch(stmts).await.map_err(err)?;
         Ok(())
     }
-    async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
+    async fn replace_proof_crypto(
+        &self,
+        id: i64,
+        old_len: usize,
+        note_enc: &str,
+        data_enc: &[u8],
+    ) -> StoreResult<bool> {
         let bytes = js_sys::Uint8Array::from(data_enc);
-        self.run(
-            "UPDATE proofs SET note = ?1, data = ?2 WHERE id = ?3",
-            &[s(note_enc), bytes.buffer().into(), n(id)],
+        self.replace_row(
+            "UPDATE proofs SET note = ?1, data = ?2 WHERE id = ?3 AND length(data) = ?4 RETURNING id",
+            &[s(note_enc), bytes.buffer().into(), n(id), n(old_len as i64)],
         )
         .await
     }
@@ -824,11 +850,14 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn set_inquiry_pii(&self, id: i64, p: &InquiryPii) -> StoreResult<()> {
-        self.run(
-            "UPDATE inquiries SET name_enc = ?1, email_enc = ?2, company_enc = ?3, website_enc = ?4, budget_enc = ?5, \
-             timeline_enc = ?6, message_enc = ?7, admin_notes_enc = ?8 WHERE id = ?9",
-            &[
+    async fn replace_inquiry_pii(
+        &self,
+        id: i64,
+        old: &InquiryPii,
+        new: &InquiryPii,
+    ) -> StoreResult<bool> {
+        let fields = |p: &InquiryPii| {
+            [
                 s(&p.name_enc),
                 s(&p.email_enc),
                 s(&p.company_enc),
@@ -837,8 +866,16 @@ impl Store for D1Store {
                 s(&p.timeline_enc),
                 s(&p.message_enc),
                 s(&p.admin_notes_enc),
-                n(id),
-            ],
+            ]
+        };
+        self.replace_row(
+            "UPDATE inquiries SET name_enc = ?1, email_enc = ?2, company_enc = ?3, \
+             website_enc = ?4, budget_enc = ?5, timeline_enc = ?6, message_enc = ?7, \
+             admin_notes_enc = ?8 \
+             WHERE id = ?17 AND name_enc = ?9 AND email_enc = ?10 AND company_enc = ?11 \
+             AND website_enc = ?12 AND budget_enc = ?13 AND timeline_enc = ?14 \
+             AND message_enc = ?15 AND admin_notes_enc = ?16 RETURNING id",
+            &[&fields(new)[..], &fields(old)[..], &[n(id)]].concat(),
         )
         .await
     }
@@ -1299,6 +1336,24 @@ impl AnalyticsStore for D1Analytics {
             .into_iter()
             .map(|r| (r.breakdown, r.bucket, r.value))
             .collect())
+    }
+    async fn replace_analytics_setting(
+        &self,
+        key: &str,
+        old: &str,
+        new: &str,
+        now: &str,
+    ) -> StoreResult<bool> {
+        let replaced = self
+            .stmt(
+                "UPDATE analytics_settings SET value = ?1, updated_at = ?2 \
+                 WHERE key = ?3 AND value = ?4 RETURNING key",
+                &[s(new), s(now), s(key), s(old)],
+            )?
+            .first::<String>(Some("key"))
+            .await
+            .map_err(err)?;
+        Ok(replaced.is_some())
     }
     async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>> {
         #[derive(Deserialize)]

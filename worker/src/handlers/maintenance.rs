@@ -3,7 +3,8 @@
 use super::*;
 
 /// Re-encrypts rows that aren't on the current key (or whose email HMAC isn't from the current
-/// HMAC key), at most [`ROTATE_BATCH`] per call. Returns how many rows it rewrote.
+/// HMAC key), at most [`ROTATE_BATCH`] per call. Returns how many rows it rewrote. A row saved
+/// or wiped between the read and the write is left as it is now, for the next call.
 pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
     let (ring, hk) = ctx.keys()?;
     let mut budget = ROTATE_BATCH;
@@ -16,6 +17,7 @@ pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
         }
     };
     let (mut orders_n, mut messages_n, mut inquiries_n) = (0u32, 0u32, 0u32);
+    let mut skipped = false;
     for row in ctx.store.list_orders(None).await.map_err(store_err)? {
         if budget == 0 {
             break;
@@ -44,11 +46,13 @@ pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
             },
         };
         if new != *p {
-            ctx.store
-                .set_order_pii(row.id, &new)
+            let replaced = ctx
+                .store
+                .replace_order_pii(row.id, p, &new)
                 .await
                 .map_err(store_err)?;
-            orders_n += 1;
+            orders_n += u32::from(replaced);
+            skipped |= !replaced;
             budget -= 1;
         }
     }
@@ -82,6 +86,7 @@ pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
             // A 3D proof emptied when its order closed has no data to re-encrypt.
             if ring.needs_rotation(&p.note) || (!data.is_empty() && ring.bytes_need_rotation(&data))
             {
+                let old_len = data.len();
                 let data_enc = if data.is_empty() {
                     data
                 } else {
@@ -97,11 +102,13 @@ pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
                 let note_enc = ring
                     .encrypt(&note)
                     .map_err(|e| error(500, &format!("Can't re-encrypt: {e}")))?;
-                ctx.store
-                    .set_proof_crypto(p.id, &note_enc, &data_enc)
+                let replaced = ctx
+                    .store
+                    .replace_proof_crypto(p.id, old_len, &note_enc, &data_enc)
                     .await
                     .map_err(store_err)?;
-                proofs_n += 1;
+                proofs_n += u32::from(replaced);
+                skipped |= !replaced;
                 budget -= 1;
             }
         }
@@ -123,14 +130,19 @@ pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
                 admin_notes_enc: re(&p.admin_notes_enc)?,
             };
             if new != *p {
-                ctx.store
-                    .set_inquiry_pii(row.id, &new)
+                let replaced = ctx
+                    .store
+                    .replace_inquiry_pii(row.id, p, &new)
                     .await
                     .map_err(store_err)?;
-                inquiries_n += 1;
+                inquiries_n += u32::from(replaced);
+                skipped |= !replaced;
                 budget -= 1;
             }
         }
+    }
+    if budget > 0 {
+        skipped |= !crate::analytics::rotate_tokens(ctx, ring).await?;
     }
     Ok(json(
         200,
@@ -139,7 +151,7 @@ pub(super) async fn rotate(ctx: &Ctx<'_>) -> R<ApiResponse> {
             messages: messages_n,
             proofs: proofs_n,
             inquiries: inquiries_n,
-            done: budget > 0,
+            done: budget > 0 && !skipped,
         },
     ))
 }

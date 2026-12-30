@@ -387,6 +387,32 @@ async fn load_secret(
         .map_err(|e| e.to_string())
 }
 
+/// Re-encrypts the stored sign-ins that aren't on the current key (key rotation). `false` when
+/// one was renewed or removed meanwhile and so left alone.
+pub(crate) async fn rotate_tokens(ctx: &Ctx<'_>, keyring: &crypto::Keyring) -> R<bool> {
+    let Some(store) = ctx.analytics else {
+        return Ok(true);
+    };
+    let mut all = true;
+    for p in Platform::ALL {
+        let key = key(p, "token");
+        let Some(old) = store.analytics_setting(&key).await.map_err(store_err)? else {
+            continue;
+        };
+        if !keyring.needs_rotation(&old) {
+            continue;
+        }
+        let new = keyring
+            .reencrypt(&old)
+            .map_err(|e| error(500, &format!("Can't re-encrypt a sign-in: {e}")))?;
+        all &= store
+            .replace_analytics_setting(&key, &old, &new, &ctx.now())
+            .await
+            .map_err(store_err)?;
+    }
+    Ok(all)
+}
+
 fn ig_token_json(t: &instagram::Token) -> serde_json::Value {
     serde_json::json!({ "t": t.access_token, "exp": t.expires_at, "got": t.obtained_at })
 }
