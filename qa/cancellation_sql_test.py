@@ -167,14 +167,14 @@ class OrderFlowStatements(unittest.TestCase):
                 MOVE_STATUS.replace("{guard}", guard), (order, before, after, STAMP)
             ).rowcount
 
-    def add_proof(self, order, before, ids, free=True):
+    def add_proof(self, order, before, ids, free=True, content_type=MODEL):
         guard = move_guard(free)
         doomed = ADD_DOOMED.replace("{guard}", guard)
         import json
         with self.db:
             added = self.db.execute(
                 ADD_INSERT.replace("{guard}", guard),
-                (order, before, STAMP, "new note", "pending", MODEL, 2, b"\x07\x08"),
+                (order, before, STAMP, "new note", "pending", content_type, 2, b"\x07\x08"),
             ).fetchall()
             for sql in (ADD_DETACH, ADD_REMOVE):
                 self.db.execute(sql.replace("{doomed}", doomed), (order, before, json.dumps(ids)))
@@ -238,6 +238,32 @@ class OrderFlowStatements(unittest.TestCase):
         ).fetchall()
         self.assertEqual(len(pending), 1)
         self.assertEqual(self.db.execute("SELECT state FROM proofs WHERE id=2").fetchone(), ("approved",))
+
+    def test_empty_replacement_list_still_replaces_newly_added_picture_only(self):
+        self.assertEqual(self.move(1, "received", "awaiting_feedback"), 1)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO proofs VALUES (4,1,'old','photo','approved','image/png',2,X'090a')"
+            )
+        [(first,)] = self.add_proof(
+            1, "awaiting_feedback", [], free=False, content_type="image/png"
+        )
+        [(second,)] = self.add_proof(
+            1, "awaiting_feedback", [], free=False, content_type="image/jpeg"
+        )
+        self.assertNotEqual(first, second)
+        rows = self.db.execute(
+            "SELECT id,state,content_type FROM proofs WHERE order_id=1 ORDER BY id"
+        ).fetchall()
+        self.assertEqual(rows, [
+            (1,"pending",MODEL), (2,"approved",MODEL), (4,"approved","image/png"),
+            (second,"pending","image/jpeg"),
+        ])
+        before = self.snapshot()
+        self.assertEqual(self.add_proof(
+            1, "received", [], free=False, content_type="image/png"
+        ), [])
+        self.assertEqual(self.snapshot(), before)
 
     def test_failed_final_add_status_rolls_back_insert_and_replacement(self):
         before = self.snapshot()
