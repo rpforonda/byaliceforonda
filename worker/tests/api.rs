@@ -2711,7 +2711,14 @@ fn tetra_mesh() -> Vec<u8> {
 async fn model_proofs_are_wiped_when_the_order_closes() {
     let mut env = TestEnv::new();
     let a = place_custom_print(&env).await;
-    let photo_order = env.place().await;
+    let photo = env
+        .submit(&OrderRequest {
+            needed_by: "2027-01-21".into(),
+            ..banner()
+        })
+        .await;
+    assert_eq!(photo.status, 201);
+    let photo_order: OrderCreated = serde_json::from_slice(&photo.body).unwrap();
     let mesh = tetra_mesh();
     let r = env
         .admin(proof_req(
