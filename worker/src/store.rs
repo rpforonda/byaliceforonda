@@ -80,6 +80,12 @@ pub const DATE_HOLDING: [OrderStatus; 4] = [
     OrderStatus::Ready,
 ];
 
+/// Whether two proofs, by content type, show the same thing, so that the newer one takes the
+/// other's place: two pictures, two 3D models or two prints.
+pub fn same_proof_kind(a: &str, b: &str) -> bool {
+    a == b || (a.starts_with("image/") && b.starts_with("image/"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofMeta {
     pub id: i64,
@@ -263,8 +269,9 @@ pub trait Store {
     /// Makes every status link of the order stop working.
     async fn revoke_tokens(&self, order_id: i64) -> StoreResult<()>;
 
-    /// Adds a proof, deletes the ones it replaces (skipping any approved meanwhile) and moves the
-    /// order as `m` says, all together or not at all. `None`, having written nothing, when
+    /// Adds a proof, deletes the ones it replaces and moves the order as `m` says, all together or
+    /// not at all. It replaces `replaces` and any other of its kind (see [`same_proof_kind`]) that
+    /// was uploaded meanwhile, except approved ones. `None`, having written nothing, when
     /// [`Store::move_order`] would refuse the move.
     async fn add_proof(
         &self,

@@ -299,7 +299,17 @@ impl Store for MemoryStore {
         if !self.move_order(m).await? {
             return Ok(None);
         }
-        self.delete_proofs(meta.order_id, replaces).await?;
+        // Any of its kind counts, also one that another upload added meanwhile.
+        let replaces: Vec<i64> = self
+            .proofs_for_order(meta.order_id)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                replaces.contains(&p.id) || same_proof_kind(&p.content_type, &meta.content_type)
+            })
+            .map(|p| p.id)
+            .collect();
+        self.delete_proofs(meta.order_id, &replaces).await?;
         let id = self.next_id();
         let mut meta = meta.clone();
         meta.id = id;
