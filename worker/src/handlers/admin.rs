@@ -114,11 +114,20 @@ pub(super) async fn admin(
                     "Set the SELLER_NAME, SELLER_ADDRESS and SELLER_IBAN secrets in Cloudflare first.",
                 ));
             }
-            if ctx.send_invoice(&row, true).await? == InvoiceMail::Waiting {
-                return Err(error(
-                    409,
-                    "Add the prices first (and check the customer's email address).",
-                ));
+            match ctx.send_invoice(&row, true).await? {
+                InvoiceMail::Sent | InvoiceMail::AlreadySent => {}
+                InvoiceMail::Waiting => {
+                    return Err(error(
+                        409,
+                        "Add the prices first (and check the customer's email address).",
+                    ));
+                }
+                InvoiceMail::Outdated => {
+                    return Err(error(
+                        409,
+                        "The order changed while the invoice was made, so it wasn't sent. Please try again.",
+                    ));
+                }
             }
             Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
         }
@@ -389,7 +398,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
                     order_number: fresh.order.order_number.clone(),
                 });
             }
-            InvoiceMail::Waiting | InvoiceMail::AlreadySent => {}
+            InvoiceMail::Waiting | InvoiceMail::AlreadySent | InvoiceMail::Outdated => {}
         }
     }
     // Prices the customer can now see that differ from what they saw. The invoice email

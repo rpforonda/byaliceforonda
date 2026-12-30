@@ -130,8 +130,8 @@ through Cloudflare Access" message locally. That is expected.
    customer must have approved the newest model (no signature) and the print proof's price must be
    saved before they can sign it. That order is enforced at signing.
 6. When an order moves to In progress (or its prices are saved while it is), the Worker queues
-   an email with the invoice PDF and the signed agreement, once for each signature, and records
-   the invoice as sent. If Resend doesn't take the email, the invoice counts as not sent again and
+   an email with the invoice PDF and the signed agreement, once, and again when
+   the customer signs a second time. It records the invoice as sent. If Resend doesn't take the email, the invoice counts as not sent again and
    the owner gets a notice. Without prices or the `SELLER_*` details it
    waits, and the owner gets a notice. The admin page can also send it by hand. Saving another
    total after the customer signed takes the signature back: the signed proof waits again, and the

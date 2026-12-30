@@ -305,8 +305,7 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
             (None, _) => FeedbackKind::Message,
         },
     });
-    // Signed, also when the admin had already moved the order to In progress: an invoice goes out
-    // with this signature.
+    // Signed, also when the admin had already moved the order to In progress.
     if r.approve && !model_only {
         ctx.signed(&row.order.order_number).await?;
     }

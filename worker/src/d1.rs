@@ -457,6 +457,13 @@ impl Store for D1Store {
         let results = self.db.batch(stmts).await.map_err(err)?;
         Ok(last_changed(&results))
     }
+    async fn release_invoice(&self, id: i64, sent_by: &str) -> StoreResult<()> {
+        self.run(
+            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at <= ?2",
+            &[n(id), s(sent_by)],
+        )
+        .await
+    }
     async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
         let claimed = self
             .stmt(
@@ -468,13 +475,6 @@ impl Store for D1Store {
             .await
             .map_err(err)?;
         Ok(claimed.is_some())
-    }
-    async fn release_invoice(&self, id: i64, sent_by: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at <= ?2",
-            &[n(id), s(sent_by)],
-        )
-        .await
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         #[derive(Deserialize)]
@@ -653,19 +653,22 @@ impl Store for D1Store {
                 bytes.buffer().into(),
             ],
         )?];
-        if !replaces.is_empty() {
-            let ids =
-                serde_json::to_string(replaces).map_err(|e| StoreError::Other(e.to_string()))?;
-            let doomed = format!(
-                "SELECT id FROM proofs WHERE order_id = ?1 AND state != 'approved' \
-                 AND id IN (SELECT value FROM json_each(?3)) AND {guard}"
-            );
-            for sql in [
-                format!("UPDATE messages SET proof_id = NULL WHERE proof_id IN ({doomed})"),
-                format!("DELETE FROM proofs WHERE id IN ({doomed})"),
-            ] {
-                stmts.push(self.stmt(&sql, &[n(meta.order_id), from.clone(), s(&ids)])?);
-            }
+        let ids = serde_json::to_string(replaces).map_err(|e| StoreError::Other(e.to_string()))?;
+        // Also the earlier ones of the new proof's kind (see `same_proof_kind`) that aren't in
+        // `replaces`: another upload added them meanwhile. The new proof is the order's newest.
+        let doomed = format!(
+            "SELECT id FROM proofs WHERE order_id = ?1 AND state != 'approved' \
+             AND (id IN (SELECT value FROM json_each(?3)) OR EXISTS (\
+             SELECT 1 FROM proofs added WHERE added.id = (SELECT MAX(id) FROM proofs WHERE order_id = ?1) \
+             AND added.id > proofs.id AND (added.content_type = proofs.content_type \
+             OR (added.content_type LIKE 'image/%' AND proofs.content_type LIKE 'image/%')))) \
+             AND {guard}"
+        );
+        for sql in [
+            format!("UPDATE messages SET proof_id = NULL WHERE proof_id IN ({doomed})"),
+            format!("DELETE FROM proofs WHERE id IN ({doomed})"),
+        ] {
+            stmts.push(self.stmt(&sql, &[n(meta.order_id), from.clone(), s(&ids)])?);
         }
         stmts.extend(self.move_statements(m)?);
         let results = self.db.batch(stmts).await.map_err(err)?;
@@ -788,7 +791,8 @@ impl Store for D1Store {
         if let Some(sig) = w.signature_enc {
             stmts.push(self.stmt(
                 &format!(
-                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4, invoice_sent_at = NULL \
+                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4, \
+                     invoice_sent_at = CASE signature_enc WHEN '' THEN invoice_sent_at END \
                      WHERE id = ?1 AND {guard}{unmoved}"
                 ),
                 &[
@@ -837,7 +841,9 @@ impl Store for D1Store {
             )?);
         }
         if let Some((from, to)) = w.status {
-            // With a proof, this comes after the proof's own update: check that it went through.
+            // With a proof, this comes right after the proof's own update: `changes()` says whether
+            // that one went through. The proof's state alone doesn't, because another request may
+            // have set the same one before.
             let guard = match w.proof {
                 Some((_, state)) => guard.replace(
                     "state = 'pending'",
@@ -847,7 +853,8 @@ impl Store for D1Store {
             };
             stmts.push(self.stmt(
                 &format!(
-                    "UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?5 AND {guard}"
+                    "UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?5 \
+                     AND (?2 IS NULL OR changes() > 0) AND {guard}"
                 ),
                 &[
                     n(w.order_id),

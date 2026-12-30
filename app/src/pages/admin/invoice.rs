@@ -270,7 +270,7 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
         <form class="hoksi-card mt-4 p-4 md:p-5" on:submit=save>
             <h3 class="text-lg font-black lowercase">"invoice"</h3>
             <p class="mt-1 text-xs">
-                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically each time they sign, once prices are saved. Another total after they signed needs a new signature. Prices like 35 or 12,50."
+                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically once they sign and prices are saved, and again when they sign a second time. Another total after they signed needs a new signature. Prices like 35 or 12,50."
             </p>
             {from_list.then(|| view! {
                 <p class="mt-1 text-xs font-bold">

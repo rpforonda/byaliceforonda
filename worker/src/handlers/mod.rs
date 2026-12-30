@@ -113,6 +113,9 @@ pub struct Ctx<'a> {
     pub origin: &'a str,
 }
 
+/// How often an invoice is made again when the order changes meanwhile.
+const INVOICE_TRIES: usize = 3;
+
 /// What became of an order's invoice email.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InvoiceMail {
@@ -121,6 +124,8 @@ enum InvoiceMail {
     AlreadySent,
     /// It can't go yet: no prices, no seller details, or no usable address.
     Waiting,
+    /// The order changed while the invoice was made, so it isn't due any more.
+    Outdated,
 }
 
 pub(crate) type R<T> = Result<T, ApiResponse>;
@@ -425,24 +430,23 @@ impl Ctx<'_> {
             }))
     }
 
-    /// Builds the invoice PDF and emails it to the address on the order. By itself it goes out
-    /// once; `again` is the admin's button, which sends it every time.
-    async fn send_invoice(&self, row: &OrderRow, again: bool) -> R<InvoiceMail> {
+    /// The address on the order and the invoice PDF for it, or `None` while the prices, the
+    /// seller details or a usable address are missing.
+    fn invoice(&self, row: &OrderRow) -> R<Option<(String, Vec<u8>)>> {
         let Some(seller) = &self.config.seller else {
-            return Ok(InvoiceMail::Waiting);
+            return Ok(None);
         };
         let p = &row.order.pii;
         let items = self.invoice_items(p)?;
         if items.is_empty() {
-            return Ok(InvoiceMail::Waiting);
+            return Ok(None);
         }
         let email = self.dec(&p.email_enc)?;
         let Some(to) = crate::confirm::safe_recipient(&email) else {
-            return Ok(InvoiceMail::Waiting);
+            return Ok(None);
         };
         let o = &row.order;
         let signature = self.signature(p)?;
-        let now = self.now();
         let pdf = crate::invoice::render(&crate::invoice::InvoiceInput {
             seller,
             order_number: &o.order_number,
@@ -457,27 +461,53 @@ impl Ctx<'_> {
             customer_phone: &self.dec(&p.phone_enc)?,
             customer_address: &self.dec(&p.address_enc)?,
             items: &items,
-            invoice_date: &now,
+            invoice_date: &self.now(),
             photo_permission: o.photo_permission,
             signature: signature.as_ref(),
         });
-        // Claimed before it's queued: two requests can both find it unsent.
-        let claimed = self
-            .store
-            .claim_invoice(row.id, &now, again)
-            .await
-            .map_err(store_err)?;
-        if !claimed {
-            return Ok(InvoiceMail::AlreadySent);
+        Ok(Some((to.to_string(), pdf)))
+    }
+
+    /// Emails the invoice PDF to the address on the order. By itself it goes out once; `again` is
+    /// the admin's button, which sends it every time.
+    async fn send_invoice(&self, row: &OrderRow, again: bool) -> R<InvoiceMail> {
+        let mut row = row.clone();
+        for _ in 0..INVOICE_TRIES {
+            let Some((to, pdf)) = self.invoice(&row)? else {
+                return Ok(InvoiceMail::Waiting);
+            };
+            // Claimed before it's queued: two requests can both find it unsent.
+            let now = self.now();
+            let claimed = self
+                .store
+                .claim_invoice(row.id, &now, again)
+                .await
+                .map_err(store_err)?;
+            if !claimed {
+                return Ok(InvoiceMail::AlreadySent);
+            }
+            // The PDF holds what was read before the claim. If the prices or the signature
+            // changed since, it's outdated: make it again.
+            let fresh = self.reload(&row.order.order_number).await?;
+            let (made, current) = (&row.order.pii, &fresh.order.pii);
+            if made.invoice_enc == current.invoice_enc
+                && made.signature_enc == current.signature_enc
+            {
+                let order_number = row.order.order_number;
+                self.mailer
+                    .confirm(&to, Confirmation::Invoice { order_number, pdf });
+                return Ok(InvoiceMail::Sent);
+            }
+            self.store
+                .release_invoice(row.id, &now)
+                .await
+                .map_err(store_err)?;
+            if !again && fresh.order.status != OrderStatus::InProgress {
+                return Ok(InvoiceMail::Outdated);
+            }
+            row = fresh;
         }
-        self.mailer.confirm(
-            to,
-            Confirmation::Invoice {
-                order_number: o.order_number.clone(),
-                pdf,
-            },
-        );
-        Ok(InvoiceMail::Sent)
+        Ok(InvoiceMail::Outdated)
     }
 
     /// Tells the customer by email that something is new on their order's status page. Never
@@ -506,8 +536,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// The customer just signed: the invoice goes out once for each signature, or the admin hears
-    /// that it's waiting for prices.
+    /// The customer just signed: the invoice goes out, unless it did before the first signature, or
+    /// the admin hears that it's waiting for prices.
     async fn signed(&self, order_number: &str) -> R<()> {
         let row = self.reload(order_number).await?;
         if self.send_invoice(&row, false).await? == InvoiceMail::Waiting
