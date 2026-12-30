@@ -1136,12 +1136,17 @@ impl AnalyticsStore for D1Analytics {
     async fn set_analytics_sync(
         &self,
         platform: Platform,
-        at: &str,
+        collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()> {
         self.run(
-            "UPDATE analytics_accounts SET last_sync_at = ?2, last_error = ?3 WHERE platform = ?1",
-            &[s(platform.key()), s(at), s(error)],
+            "UPDATE analytics_accounts SET last_sync_at = COALESCE(?2, last_sync_at), \
+             last_error = ?3 WHERE platform = ?1",
+            &[
+                s(platform.key()),
+                collected_at.map_or(JsValue::NULL, s),
+                s(error),
+            ],
         )
         .await
     }
@@ -1220,12 +1225,16 @@ impl AnalyticsStore for D1Analytics {
                     })
                     .collect();
                 self.stmt(
-                    "INSERT OR REPLACE INTO analytics_posts \
+                    "INSERT INTO analytics_posts \
                      (platform, post_id, kind, posted_at, permalink, caption, metrics_json, fetched_at) \
                      SELECT ?1, json_extract(j.value, '$.id'), json_extract(j.value, '$.kind'), \
                      json_extract(j.value, '$.posted_at'), json_extract(j.value, '$.permalink'), \
                      json_extract(j.value, '$.caption'), json(json_extract(j.value, '$.metrics')), ?2 \
-                     FROM json_each(?3) AS j",
+                     FROM json_each(?3) AS j WHERE true \
+                     ON CONFLICT (platform, post_id) DO UPDATE SET kind = excluded.kind, \
+                     posted_at = excluded.posted_at, permalink = excluded.permalink, \
+                     caption = excluded.caption, fetched_at = excluded.fetched_at, \
+                     metrics_json = json_patch(metrics_json, excluded.metrics_json)",
                     &[
                         s(platform.key()),
                         s(now),
@@ -1304,10 +1313,18 @@ impl AnalyticsStore for D1Analytics {
         day: &str,
         rows: &[(String, String, f64)],
     ) -> StoreResult<()> {
-        let mut stmts = vec![self.stmt(
-            "DELETE FROM analytics_audience WHERE platform = ?1",
-            &[s(platform.key())],
-        )?];
+        let breakdowns: std::collections::BTreeSet<&str> =
+            rows.iter().map(|(b, ..)| b.as_str()).collect();
+        if breakdowns.is_empty() {
+            return Ok(());
+        }
+        let mut stmts = Vec::new();
+        for b in breakdowns {
+            stmts.push(self.stmt(
+                "DELETE FROM analytics_audience WHERE platform = ?1 AND breakdown = ?2",
+                &[s(platform.key()), s(b)],
+            )?);
+        }
         for (b, k, v) in rows {
             stmts.push(self.stmt(
                 "INSERT OR REPLACE INTO analytics_audience (platform, breakdown, bucket, value, day) \
