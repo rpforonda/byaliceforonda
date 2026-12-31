@@ -1,7 +1,10 @@
 //! In-memory [`Store`] for tests and native runs. Mirrors the D1 schema's behaviour (unique
 //! order numbers, newest-first lists).
 
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow, superseded};
+use crate::analytics::store::{
+    AccountRow, AnalyticsStore, Change, Collected, Connection, ConnectionChange, DailyValue,
+    FIRST_FIGURES, Figures, PostRow, by_day, setting_key, superseded,
+};
 use crate::store::*;
 use async_trait::async_trait;
 use orders::analytics::Platform;
@@ -622,38 +625,125 @@ impl Store for MemoryStore {
     }
 }
 
+impl AnalyticsMemory {
+    fn setting(&self, p: Platform, what: &str) -> Option<String> {
+        self.settings.get(&setting_key(p, what)).cloned()
+    }
+
+    fn has_figures(&self, p: Platform) -> bool {
+        self.daily.keys().any(|(platform, ..)| *platform == p.key())
+            || self.posts.iter().any(|(platform, _)| *platform == p)
+            || self.audience.iter().any(|(platform, ..)| *platform == p)
+    }
+
+    /// Makes a [`ConnectionChange`]. `false`, having changed nothing, when it's outdated.
+    fn change(&mut self, c: &ConnectionChange<'_>) -> bool {
+        let p = c.platform;
+        let superseded = |attempt| self.setting(p, "oauth_state").as_deref() != Some(attempt);
+        if self.setting(p, "revision").unwrap_or_default() != c.was
+            || c.attempt.is_some_and(superseded)
+        {
+            return false;
+        }
+        if c.delete_figures {
+            self.daily.retain(|(platform, ..), _| *platform != p.key());
+            self.posts.retain(|(platform, _)| *platform != p);
+            self.audience.retain(|(platform, ..)| *platform != p);
+        }
+        if c.account != Change::Keep {
+            self.accounts.retain(|a| a.platform != p);
+        }
+        if let Change::Set(account) = c.account {
+            self.accounts.push(account.clone());
+        }
+        for (what, change) in c.settings() {
+            match change {
+                Change::Keep => {}
+                Change::Set(v) => {
+                    self.settings.insert(setting_key(p, what), v.into());
+                }
+                Change::Remove => {
+                    self.settings.remove(&setting_key(p, what));
+                }
+            }
+        }
+        true
+    }
+
+    /// The account row of `by`, while it's still the connection.
+    fn collected(&mut self, by: Collected<'_>) -> Option<&mut AccountRow> {
+        if self.setting(by.platform, "sign_in_id").unwrap_or_default() != by.sign_in_id {
+            return None;
+        }
+        self.accounts.iter_mut().find(|a| {
+            a.platform == by.platform && a.account_id == by.account_id && a.source == "api"
+        })
+    }
+
+    fn put_day(&mut self, p: Platform, day: &str, values: &[(String, f64)]) -> Vec<String> {
+        let stored: Vec<(&str, f64)> = self
+            .daily
+            .iter()
+            .filter(|((platform, d, _), _)| *platform == p.key() && d == day)
+            .map(|((_, _, m), v)| (m.as_str(), *v))
+            .collect();
+        let removed = superseded(&stored, values);
+        for m in &removed {
+            self.daily.remove(&(p.key(), day.into(), m.clone()));
+        }
+        for (m, v) in values {
+            self.daily.insert((p.key(), day.into(), m.clone()), *v);
+        }
+        removed
+    }
+
+    fn put_posts(&mut self, platform: Platform, posts: &[PostRow]) {
+        for p in posts {
+            let mut p = p.clone();
+            self.posts.retain(|(pl, old)| {
+                let same = *pl == platform && old.post_id == p.post_id;
+                if same {
+                    for (k, v) in &old.metrics {
+                        if !p.metrics.iter().any(|(new, _)| new == k) {
+                            p.metrics.push((k.clone(), *v));
+                        }
+                    }
+                }
+                !same
+            });
+            self.posts.push((platform, p));
+        }
+    }
+}
+
 #[async_trait(?Send)]
 impl AnalyticsStore for MemoryStore {
     async fn analytics_accounts(&self) -> StoreResult<Vec<AccountRow>> {
         Ok(self.state.borrow().analytics.accounts.clone())
     }
-    async fn put_analytics_account(&self, row: &AccountRow) -> StoreResult<()> {
-        let mut s = self.state.borrow_mut();
-        s.analytics.accounts.retain(|a| a.platform != row.platform);
-        s.analytics.accounts.push(row.clone());
-        Ok(())
+    async fn connection(&self, p: Platform) -> StoreResult<Connection> {
+        let s = self.state.borrow();
+        let a = &s.analytics;
+        Ok(Connection {
+            revision: a.setting(p, "revision").unwrap_or_default(),
+            account: a.accounts.iter().find(|a| a.platform == p).cloned(),
+            sign_in_id: a.setting(p, "sign_in_id").unwrap_or_default(),
+            token: a.setting(p, "token"),
+            pending: a.setting(p, "pending"),
+            figures_of: a.setting(p, "figures_of"),
+            has_figures: a.has_figures(p),
+        })
     }
-    async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()> {
-        self.state
-            .borrow_mut()
-            .analytics
-            .accounts
-            .retain(|a| a.platform != platform);
-        Ok(())
+    async fn change_connection(&self, c: &ConnectionChange<'_>) -> StoreResult<bool> {
+        Ok(self.state.borrow_mut().analytics.change(c))
     }
     async fn set_analytics_sync(
         &self,
-        platform: Platform,
+        by: Collected<'_>,
         collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()> {
-        let mut s = self.state.borrow_mut();
-        if let Some(a) = s
-            .analytics
-            .accounts
-            .iter_mut()
-            .find(|a| a.platform == platform)
-        {
+        if let Some(a) = self.state.borrow_mut().analytics.collected(by) {
             if let Some(at) = collected_at {
                 a.last_sync_at = Some(at.into());
             }
@@ -661,29 +751,67 @@ impl AnalyticsStore for MemoryStore {
         }
         Ok(())
     }
+    async fn store_figures(
+        &self,
+        by: Collected<'_>,
+        figures: &Figures,
+        _day: &str,
+        _now: &str,
+    ) -> StoreResult<bool> {
+        let p = by.platform;
+        let mut s = self.state.borrow_mut();
+        let a = &mut s.analytics;
+        let Some(row) = a.collected(by) else {
+            return Ok(false);
+        };
+        if !figures.username.is_empty() {
+            row.username = figures.username.clone();
+        }
+        if !figures.is_empty() && !a.has_figures(p) {
+            let revision = a.settings.entry(setting_key(p, "revision")).or_default();
+            revision.push_str(FIRST_FIGURES);
+        }
+        a.audience.retain(|(platform, b, ..)| {
+            *platform != p || !figures.audience.iter().any(|(new, ..)| new == b)
+        });
+        for (b, k, v) in &figures.audience {
+            a.audience.push((p, b.clone(), k.clone(), *v));
+        }
+        for (day, values) in &figures.daily {
+            a.put_day(p, day, values);
+        }
+        a.put_posts(p, &figures.posts);
+        Ok(true)
+    }
     async fn put_daily(
         &self,
-        platform: Platform,
         day: &str,
         values: &[(String, f64)],
         _source: &str,
-        _now: &str,
-    ) -> StoreResult<Vec<String>> {
+        c: &ConnectionChange<'_>,
+    ) -> StoreResult<Option<Vec<String>>> {
         let mut s = self.state.borrow_mut();
-        let daily = &mut s.analytics.daily;
-        let stored: Vec<(&str, f64)> = daily
+        let a = &mut s.analytics;
+        Ok(a.change(c).then(|| a.put_day(c.platform, day, values)))
+    }
+    async fn put_daily_rows(
+        &self,
+        rows: &[(String, String, f64)],
+        _source: &str,
+        c: &ConnectionChange<'_>,
+    ) -> StoreResult<Option<Vec<String>>> {
+        let mut s = self.state.borrow_mut();
+        let a = &mut s.analytics;
+        if !a.change(c) {
+            return Ok(None);
+        }
+        let mut removed: Vec<String> = by_day(rows)
             .iter()
-            .filter(|((p, d, _), _)| *p == platform.key() && d == day)
-            .map(|((_, _, m), v)| (m.as_str(), *v))
+            .flat_map(|(day, values)| a.put_day(c.platform, day, values))
             .collect();
-        let removed = superseded(&stored, values);
-        for m in &removed {
-            daily.remove(&(platform.key(), day.into(), m.clone()));
-        }
-        for (m, v) in values {
-            daily.insert((platform.key(), day.into(), m.clone()), *v);
-        }
-        Ok(removed)
+        removed.sort_unstable();
+        removed.dedup();
+        Ok(Some(removed))
     }
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>> {
         Ok(self
@@ -700,29 +828,13 @@ impl AnalyticsStore for MemoryStore {
             })
             .collect())
     }
-    async fn put_posts(
-        &self,
-        platform: Platform,
-        posts: &[PostRow],
-        _now: &str,
-    ) -> StoreResult<()> {
+    async fn put_posts(&self, posts: &[PostRow], c: &ConnectionChange<'_>) -> StoreResult<bool> {
         let mut s = self.state.borrow_mut();
-        for p in posts {
-            let mut p = p.clone();
-            s.analytics.posts.retain(|(pl, old)| {
-                let same = *pl == platform && old.post_id == p.post_id;
-                if same {
-                    for (k, v) in &old.metrics {
-                        if !p.metrics.iter().any(|(new, _)| new == k) {
-                            p.metrics.push((k.clone(), *v));
-                        }
-                    }
-                }
-                !same
-            });
-            s.analytics.posts.push((platform, p));
+        let changed = s.analytics.change(c);
+        if changed {
+            s.analytics.put_posts(c.platform, posts);
         }
-        Ok(())
+        Ok(changed)
     }
     async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>> {
         let mut v: Vec<PostRow> = self
@@ -736,23 +848,6 @@ impl AnalyticsStore for MemoryStore {
             .collect();
         v.sort_by(|a, b| b.posted_at.cmp(&a.posted_at));
         Ok(v)
-    }
-    async fn put_audience(
-        &self,
-        platform: Platform,
-        _day: &str,
-        rows: &[(String, String, f64)],
-    ) -> StoreResult<()> {
-        let mut s = self.state.borrow_mut();
-        s.analytics
-            .audience
-            .retain(|(p, b, ..)| *p != platform || !rows.iter().any(|(new, ..)| new == b));
-        for (b, k, v) in rows {
-            s.analytics
-                .audience
-                .push((platform, b.clone(), k.clone(), *v));
-        }
-        Ok(())
     }
     async fn audience(&self, platform: Platform) -> StoreResult<Vec<(String, String, f64)>> {
         Ok(self
@@ -790,15 +885,6 @@ impl AnalyticsStore for MemoryStore {
                 Ok(true)
             }
             _ => Ok(false),
-        }
-    }
-    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool> {
-        let mut s = self.state.borrow_mut();
-        if s.analytics.settings.get(key).is_some_and(|v| v == value) {
-            s.analytics.settings.remove(key);
-            Ok(true)
-        } else {
-            Ok(false)
         }
     }
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {

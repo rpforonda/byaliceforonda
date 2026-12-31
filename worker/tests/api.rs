@@ -5868,10 +5868,10 @@ async fn public_as_of_includes_the_day_of_the_displayed_engagement_rate() {
 }
 
 #[tokio::test]
-async fn public_window_includes_14_day_boundary_but_not_older_figures() {
+async fn public_window_includes_45_day_boundary_but_not_older_figures() {
     let env = TestEnv::new();
     assert_eq!(
-        env.manual("instagram", r#"{"day":"2026-11-17","followers":111}"#)
+        env.manual("instagram", r#"{"day":"2026-10-17","followers":111}"#)
             .await
             .status,
         200
@@ -5880,14 +5880,14 @@ async fn public_window_includes_14_day_boundary_but_not_older_figures() {
     assert_eq!(r.status, 200);
     assert_eq!(r.json_value()["platforms"], json!([]));
     assert_eq!(
-        env.manual("instagram", r#"{"day":"2026-11-18","followers":222}"#)
+        env.manual("instagram", r#"{"day":"2026-10-18","followers":222}"#)
             .await
             .status,
         200
     );
     let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
     let stats: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(stats.as_of.as_deref(), Some("2026-11-18"));
+    assert_eq!(stats.as_of.as_deref(), Some("2026-10-18"));
     assert_eq!(stats.platforms[0].stats[0].value, 222.0);
 }
 
@@ -5980,4 +5980,147 @@ async fn profile_failure_during_connect_never_persists_token() {
     let view = env.analytics().await;
     assert!(!view.platforms[0].connected);
     assert!(!view.platforms[0].last_error.is_empty());
+}
+
+#[tokio::test]
+async fn disconnect_invalidates_an_unconsumed_oauth_callback() {
+    use orders::analytics::Platform;
+    use worker_api::analytics::store::AnalyticsStore;
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    fake_instagram(&env.http);
+    let state = env.connect().await;
+    assert_eq!(
+        env.admin(ApiRequest::new("DELETE", "/api/admin/analytics/instagram"))
+            .await
+            .status,
+        200
+    );
+    let disconnected = env.store.connection(Platform::Instagram).await.unwrap();
+    let seen = env.http.seen.borrow().len();
+    let _ = env.callback(&format!("code=abc&state={state}")).await;
+    let after = env.store.connection(Platform::Instagram).await.unwrap();
+    assert_eq!(after, disconnected);
+    assert!(after.account.is_none());
+    assert!(after.token.is_none());
+    assert!(after.pending.is_none());
+    assert_eq!(env.http.seen.borrow().len(), seen);
+}
+
+struct CallbackRace<'a> {
+    env: &'a TestEnv,
+    reconnect: bool,
+    after: std::cell::RefCell<Option<worker_api::analytics::store::Connection>>,
+}
+
+#[async_trait(?Send)]
+impl worker_api::analytics::HttpClient for CallbackRace<'_> {
+    async fn request(
+        &self,
+        r: worker_api::analytics::HttpRequest<'_>,
+    ) -> Result<(u16, String), String> {
+        use orders::analytics::Platform;
+        use worker_api::analytics::store::AnalyticsStore;
+        // Run the competing real admin handler before the old callback's profile returns.
+        if r.url.contains("/v26.0/me?") && self.after.borrow().is_none() {
+            if self.reconnect {
+                let newer = self.env.connect().await;
+                let result = self.env.callback(&format!("code=abc&state={newer}")).await;
+                assert_eq!(
+                    result.get_header("location"),
+                    Some("/admin/?view=analytics&connected=instagram")
+                );
+            } else {
+                assert_eq!(
+                    self.env
+                        .admin(ApiRequest::new("DELETE", "/api/admin/analytics/instagram"))
+                        .await
+                        .status,
+                    200
+                );
+            }
+            let snapshot = self
+                .env
+                .store
+                .connection(Platform::Instagram)
+                .await
+                .unwrap();
+            *self.after.borrow_mut() = Some(snapshot);
+        }
+        worker_api::analytics::HttpClient::request(&self.env.http, r).await
+    }
+}
+
+#[tokio::test]
+async fn old_callback_cannot_undo_newer_disconnect_or_reconnect() {
+    use orders::analytics::Platform;
+    use worker_api::analytics::store::AnalyticsStore;
+    for reconnect in [false, true] {
+        let mut env = TestEnv::new();
+        env.config.instagram = instagram_app();
+        fake_instagram(&env.http);
+        let state = env.connect().await;
+        let race = CallbackRace {
+            env: &env,
+            reconnect,
+            after: Default::default(),
+        };
+        let ctx = Ctx {
+            store: &env.store,
+            turnstile: &env.turnstile,
+            jwks: &env.jwks,
+            jwks_cache: &env.cache,
+            clock: &env.clock,
+            config: &env.config,
+            notifier: &env.notices,
+            mailer: &env.mails,
+            analytics: Some(&env.store),
+            http: &race,
+            origin: "https://site.test",
+        };
+        let request = ApiRequest::new(
+            "GET",
+            &format!("/api/admin/analytics/instagram/callback?code=abc&state={state}"),
+        )
+        .header("cf-access-jwt-assertion", &good_jwt())
+        .header("sec-fetch-site", "same-origin")
+        .header("cf-connecting-ip", "203.0.113.7");
+        let result = handlers::handle(&ctx, &request).await;
+        assert_eq!(result.status, 303);
+        let expected = race.after.into_inner().expect("profile race not exercised");
+        let current = env.store.connection(Platform::Instagram).await.unwrap();
+        assert_eq!(
+            current, expected,
+            "older callback overwrote completed newer intent"
+        );
+        assert_eq!(current.account.is_some(), reconnect);
+        assert_eq!(current.token.is_some(), reconnect);
+    }
+}
+
+#[tokio::test]
+async fn disconnect_after_completed_callback_removes_sign_in_but_keeps_figures() {
+    use orders::analytics::Platform;
+    use worker_api::analytics::store::AnalyticsStore;
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    fake_instagram(&env.http);
+    let state = env.connect().await;
+    let result = env.callback(&format!("code=abc&state={state}")).await;
+    assert_eq!(
+        result.get_header("location"),
+        Some("/admin/?view=analytics&connected=instagram")
+    );
+    let connected = env.store.connection(Platform::Instagram).await.unwrap();
+    assert!(connected.token.is_some() && connected.has_figures);
+    assert_eq!(
+        env.admin(ApiRequest::new("DELETE", "/api/admin/analytics/instagram"))
+            .await
+            .status,
+        200
+    );
+    let disconnected = env.store.connection(Platform::Instagram).await.unwrap();
+    assert!(disconnected.account.is_none() && disconnected.token.is_none());
+    assert!(disconnected.has_figures);
+    assert!(disconnected.pending.is_none());
 }
