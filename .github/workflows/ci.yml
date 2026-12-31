@@ -29,6 +29,11 @@ jobs:
         run: cargo fmt --all --check
       - name: Tests (orders, worker)
         run: cargo test --workspace --exclude app
+      # The database statements themselves, replayed on SQLite.
+      - name: Tests (SQL)
+        run: |
+          python3 qa/cancellation_sql_test.py
+          python3 qa/analytics_period_sql_test.py
       # The site's plain-function tests (rules, mesh, calendar) run natively under `ssr`.
       - name: Tests (site)
         run: cargo test -p app --lib --features ssr

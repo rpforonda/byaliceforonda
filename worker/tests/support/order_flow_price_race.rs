@@ -1,0 +1,179 @@
+//! Exercise the real feedback handler with a quote change at its store boundary.
+use super::*;
+use std::cell::{Cell, RefCell};
+use worker_api::store::*;
+
+struct QuoteRace<'a> {
+    inner: &'a MemoryStore,
+    order_id: i64,
+    replacement: &'a str,
+    calls: Cell<u32>,
+    checked: RefCell<Option<String>>,
+}
+
+// All operations except apply_feedback are transparent delegation to MemoryStore.
+// No timing, global test hook or production changes.
+macro_rules! race_store {
+    ($(fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) -> $ret:ty;)*) => {
+        #[async_trait::async_trait(?Send)]
+        impl<'a> Store for QuoteRace<'a> {
+            $(async fn $name(&self, $($arg: $ty),*) -> $ret {
+                self.inner.$name($($arg),*).await
+            })*
+
+            async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
+                assert_eq!(w.order_id, self.order_id);
+                assert_eq!(self.calls.get(), 0);
+                self.calls.set(1);
+                *self.checked.borrow_mut() = w.invoice_enc.map(str::to_owned);
+                self.inner.set_invoice(w.order_id, self.replacement, w.now).await?;
+                self.inner.apply_feedback(w).await
+            }
+        }
+    };
+}
+
+race_store! {
+    fn insert_order(&self, order: &NewOrder) -> StoreResult<i64>;
+    fn order_by_number(&self, order_number: &str) -> StoreResult<Option<OrderRow>>;
+    fn order_by_token_hash(&self, token_hash: &str, now: &str) -> StoreResult<Option<OrderRow>>;
+    fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>>;
+    fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool>;
+    fn set_admin_notes(&self, order_id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
+    fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
+    fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
+    fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
+    fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
+    fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
+    fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>>;
+    fn block_day(&self, day: &str, now: &str) -> StoreResult<()>;
+    fn unblock_day(&self, day: &str) -> StoreResult<()>;
+    fn setting(&self, key: &str) -> StoreResult<Option<String>>;
+    fn insert_gallery_image(&self, created_at: &str, content_type: &str, data: &[u8]) -> StoreResult<i64>;
+    fn gallery_image(&self, id: i64) -> StoreResult<Option<(String, Vec<u8>)>>;
+    fn gallery_image_ids(&self) -> StoreResult<Vec<i64>>;
+    fn delete_gallery_image(&self, id: i64) -> StoreResult<()>;
+    fn set_setting(&self, key: &str, value: &str, now: &str) -> StoreResult<()>;
+    fn insert_token(&self, order_id: i64, token_hash: &str, now: &str, expires_at: &str) -> StoreResult<()>;
+    fn revoke_tokens(&self, order_id: i64) -> StoreResult<()>;
+    fn add_proof(&self, meta: &ProofMeta, data: &[u8], replaces: &[i64], m: &StatusMove<'_>) -> StoreResult<Option<i64>>;
+    fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>>;
+    fn proof_meta(&self, proof_id: i64) -> StoreResult<Option<ProofMeta>>;
+    fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
+    fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
+    fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
+    fn set_proof_crypto(&self, proof_id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()>;
+    fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;
+    fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>>;
+    fn all_messages(&self) -> StoreResult<Vec<MessageRow>>;
+    fn set_message_body(&self, message_id: i64, body_enc: &str) -> StoreResult<()>;
+    fn insert_inquiry(&self, inquiry: &NewInquiry) -> StoreResult<i64>;
+    fn inquiry_by_reference(&self, reference: &str) -> StoreResult<Option<InquiryRow>>;
+    fn list_inquiries(&self, status: Option<InquiryStatus>) -> StoreResult<Vec<InquiryRow>>;
+    fn set_inquiry_status(&self, id: i64, status: InquiryStatus, now: &str) -> StoreResult<()>;
+    fn set_inquiry_admin_notes(&self, id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
+    fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()>;
+    fn delete_order(&self, order_id: i64) -> StoreResult<()>;
+    fn delete_inquiry(&self, id: i64) -> StoreResult<()>;
+    fn purge(&self, before: &PurgeBefore) -> StoreResult<PurgeReport>;
+    fn rate_limit_hit(&self, key: &str, window_start: i64) -> StoreResult<u32>;
+    fn rate_limit_prune(&self, before: i64) -> StoreResult<()>;
+}
+
+#[tokio::test]
+async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_change() {
+    let mut env = TestEnv::new();
+    env.config.seller = Some(order_flow_seller());
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
+    assert_eq!(
+        env.call(approve_print_step(&order.status_token, model, None))
+            .await
+            .status,
+        200
+    );
+    let print = put_sequence_print(&env, &order).await;
+    quote_sequence_print(&env, &order).await;
+    let initial = order_flow_row(&env, &order).await;
+    assert_eq!(
+        env.admin(update_mail_quote(&order, "Revised price", None))
+            .await
+            .status,
+        200
+    );
+    let revised = order_flow_row(&env, &order).await;
+    assert_ne!(initial.order.pii.invoice_enc, revised.order.pii.invoice_enc);
+    // Restore the first quote so the handler really checks it. The fake store
+    // changes it to the valid revised ciphertext immediately before the write.
+    env.store
+        .set_invoice(
+            initial.id,
+            &initial.order.pii.invoice_enc,
+            &initial.updated_at,
+        )
+        .await
+        .unwrap();
+    let before = order_flow_row(&env, &order).await;
+    let proofs = env.store.state.borrow().proofs.clone();
+    let messages = env.store.state.borrow().messages.clone();
+    env.mails.0.borrow_mut().clear();
+    let notice_count = env.notices.0.borrow().len();
+    let race = QuoteRace {
+        inner: &env.store,
+        order_id: initial.id,
+        replacement: &revised.order.pii.invoice_enc,
+        calls: Cell::new(0),
+        checked: RefCell::new(None),
+    };
+    let req = || {
+        ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
+            token: order.status_token.clone(),
+            proof_id: Some(print),
+            approve: true,
+            message: "Synthetic approval".into(),
+            signature: sig_for(true),
+            turnstile_token: PASS.into(),
+        })
+    };
+    let ctx = Ctx {
+        store: &race,
+        turnstile: &env.turnstile,
+        jwks: &env.jwks,
+        jwks_cache: &env.cache,
+        clock: &env.clock,
+        config: &env.config,
+        notifier: &env.notices,
+        mailer: &env.mails,
+        analytics: Some(&env.store),
+        http: &env.http,
+        origin: "https://site.test",
+    };
+    let r = handlers::handle(&ctx, &req().header("cf-connecting-ip", "203.0.113.7")).await;
+    assert_eq!(race.calls.get(), 1);
+    assert_eq!(
+        race.checked.borrow().as_deref(),
+        Some(before.order.pii.invoice_enc.as_str())
+    );
+    assert_eq!(r.status, 409);
+    let after = order_flow_row(&env, &order).await;
+    assert_eq!(after.order.status, before.order.status);
+    assert_eq!(after.order.pii.invoice_enc, revised.order.pii.invoice_enc);
+    assert_eq!(
+        after.order.pii.signature_enc,
+        before.order.pii.signature_enc
+    );
+    assert_eq!(after.signed_at, before.signed_at);
+    assert_eq!(after.invoice_sent_at, before.invoice_sent_at);
+    assert_eq!(env.store.state.borrow().proofs, proofs);
+    assert_eq!(env.store.state.borrow().messages, messages);
+    assert_eq!(env.notices.0.borrow().len(), notice_count);
+    assert!(env.mails.0.borrow().is_empty());
+
+    // A new request checking the now-current quote succeeds once.
+    assert_eq!(env.call(req()).await.status, 200);
+    let after = order_flow_row(&env, &order).await;
+    assert_eq!(after.order.status, OrderStatus::InProgress);
+    assert!(after.signed_at.is_some());
+    assert!(after.invoice_sent_at.is_some());
+    assert_eq!(sequence_invoice_events(&env), (0, 1));
+}
