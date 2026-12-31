@@ -1683,10 +1683,16 @@ async fn approval_needs_a_signature_and_sends_the_invoice() {
     };
     assert_eq!(invoices(&env), 0);
 
+    let r = env.admin(ApiRequest::new(
+        "GET", &format!("/api/admin/orders/{}", a.order_number)
+    )).await;
+    assert_eq!(r.status, 200);
+    let signed: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
     let bad_price = env
         .admin(patch(
             &a.order_number,
             &AdminUpdate {
+                agreement_was: Some(signed.agreement.clone()),
                 invoice_items: Some(vec![InvoiceItem {
                     description: "".into(),
                     quantity: 1,
@@ -1702,6 +1708,7 @@ async fn approval_needs_a_signature_and_sends_the_invoice() {
         .admin(patch(
             &a.order_number,
             &AdminUpdate {
+                agreement_was: Some(signed.agreement.clone()),
                 invoice_items: Some(vec![InvoiceItem {
                     description: "Medium banner".into(),
                     quantity: 1,
@@ -3559,7 +3566,7 @@ async fn proof_removal_checks_admin_order_and_approval_before_changing_anything(
 }
 
 #[tokio::test]
-async fn removing_unsigned_proofs_keeps_workflow_status_and_feedback_text() {
+async fn removing_last_waiting_proof_returns_to_confirmed_and_keeps_feedback_text() {
     for changes in [false, true] {
         let env = TestEnv::new();
         let order = env.place().await;
@@ -3599,7 +3606,7 @@ async fn removing_unsigned_proofs_keeps_workflow_status_and_feedback_text() {
         let r = env.admin(remove()).await;
         assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
         let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
-        assert_eq!(d.view.status, before.status);
+        assert_eq!(d.view.status, OrderStatus::Confirmed);
         assert!(d.view.proofs.is_empty());
         assert_eq!(env.admin(remove()).await.status, 404);
         for (path, admin) in [
@@ -3617,7 +3624,7 @@ async fn removing_unsigned_proofs_keeps_workflow_status_and_feedback_text() {
         }
         let after: OrderStatusView =
             serde_json::from_slice(&env.status(&order.status_token).await.body).unwrap();
-        assert_eq!(after.status, before.status);
+        assert_eq!(after.status, OrderStatus::Confirmed);
         assert!(after.proofs.is_empty());
         assert_eq!(after.messages.len(), usize::from(changes));
         if changes {
@@ -3680,7 +3687,8 @@ async fn removing_the_priced_print_requires_a_new_quote_for_its_replacement() {
     let r = env.admin(remove).await;
     assert_eq!(r.status, 200);
     let d: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(d.view.status, v.status);
+    assert_eq!(v.status, OrderStatus::AwaitingFeedback);
+    assert_eq!(d.view.status, OrderStatus::Confirmed);
     assert!(d.view.print_price_proof.is_none() && d.view.print_price.is_empty());
     let r = env
         .call(approve_print_step(&o.status_token, old, sig_for(true)))
@@ -5276,7 +5284,7 @@ async fn two_prechecked_same_date_confirmations_have_only_one_winner() {
 }
 
 #[tokio::test]
-async fn newest_model_must_be_approved_and_print_pending_keeps_awaiting_feedback() {
+async fn new_model_retires_old_slice_and_pending_new_slice_keeps_awaiting_feedback() {
     let env = TestEnv::new();
     let order = place_custom_print(&env).await;
     let old_model = put_sequence_model(&env, &order).await;
@@ -5307,12 +5315,7 @@ async fn newest_model_must_be_approved_and_print_pending_keeps_awaiting_feedback
         .unwrap()
         .id;
     assert_ne!(model, old_model);
-    assert!(
-        d.view
-            .proofs
-            .iter()
-            .any(|p| p.id == print && p.state == ProofState::Pending)
-    );
+    assert!(!d.view.proofs.iter().any(|p| p.id == print));
     let before = order_flow_row(&env, &order).await;
     let proofs = env.store.state.borrow().proofs.clone();
     let messages = env.store.state.borrow().messages.clone();
@@ -5324,7 +5327,7 @@ async fn newest_model_must_be_approved_and_print_pending_keeps_awaiting_feedback
         ))
         .await
         .status,
-        409
+        404
     );
     assert_eq!(order_flow_row(&env, &order).await, before);
     assert_eq!(env.store.state.borrow().proofs, proofs);
@@ -5405,8 +5408,8 @@ async fn invoice_claim_is_once_unless_explicitly_requested_again() {
     let one = "2026-12-02T09:00:00Z";
     let two = "2026-12-02T09:01:00Z";
     let three = "2026-12-02T09:02:00Z";
-    assert!(env.store.claim_invoice(id, one, false).await.unwrap());
-    assert!(!env.store.claim_invoice(id, two, false).await.unwrap());
+    assert!(env.store.claim_invoice(id, "attempt-one", one, false).await.unwrap());
+    assert!(!env.store.claim_invoice(id, "attempt-two", two, false).await.unwrap());
     assert_eq!(
         order_flow_row(&env, &order)
             .await
@@ -5414,9 +5417,9 @@ async fn invoice_claim_is_once_unless_explicitly_requested_again() {
             .as_deref(),
         Some(one)
     );
-    assert!(env.store.claim_invoice(id, two, true).await.unwrap());
-    assert!(env.store.claim_invoice(id, three, true).await.unwrap());
-    assert!(!env.store.claim_invoice(id, one, false).await.unwrap());
+    assert!(env.store.claim_invoice(id, "attempt-two", two, true).await.unwrap());
+    assert!(env.store.claim_invoice(id, "attempt-three", three, true).await.unwrap());
+    assert!(!env.store.claim_invoice(id, "attempt-one", one, false).await.unwrap());
     assert_eq!(
         order_flow_row(&env, &order)
             .await
