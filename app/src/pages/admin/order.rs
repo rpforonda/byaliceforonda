@@ -804,16 +804,22 @@ mod reviewer_file_choice {
         let new = choice.begin(Pick::Preparing("new"));
         choice.finish(old, Pick::Rejected("old failed".into()));
         assert!(matches!(choice.pick, Pick::Preparing("new")));
-        choice.finish(new, Pick::Ready {
-            bytes: vec![2],
-            content_type: "image/png",
-            summary: "new".into(),
-        });
-        choice.finish(old, Pick::Ready {
-            bytes: vec![1],
-            content_type: "image/png",
-            summary: "old".into(),
-        });
+        choice.finish(
+            new,
+            Pick::Ready {
+                bytes: vec![2],
+                content_type: "image/png",
+                summary: "new".into(),
+            },
+        );
+        choice.finish(
+            old,
+            Pick::Ready {
+                bytes: vec![1],
+                content_type: "image/png",
+                summary: "old".into(),
+            },
+        );
         match &choice.pick {
             Pick::Ready { bytes, summary, .. } => {
                 assert_eq!(bytes, &[2]);
@@ -828,11 +834,14 @@ mod reviewer_file_choice {
         let mut choice = Choice::none();
         let old = choice.begin(Pick::Preparing("old"));
         choice.begin(Pick::Empty);
-        choice.finish(old, Pick::Ready {
-            bytes: vec![1],
-            content_type: "image/png",
-            summary: "old".into(),
-        });
+        choice.finish(
+            old,
+            Pick::Ready {
+                bytes: vec![1],
+                content_type: "image/png",
+                summary: "old".into(),
+            },
+        );
         assert!(matches!(choice.pick, Pick::Empty));
     }
 }
