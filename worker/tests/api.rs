@@ -5849,3 +5849,73 @@ async fn overlapping_same_status_proofs_leave_only_one_pending_version() {
 
 #[path = "support/order_flow_price_race.rs"]
 mod order_flow_price_race;
+
+#[tokio::test]
+async fn stale_signed_price_draft_cannot_replace_a_new_signed_agreement() {
+    let mut env = TestEnv::new();
+    env.config.seller = Some(order_flow_seller());
+    let order = env.place().await;
+    let proof = upload(&env, &order.order_number).await;
+    let price = |amount, based_on| {
+        patch(&order.order_number, &AdminUpdate {
+            invoice_items: Some(vec![InvoiceItem {
+                description: "Synthetic banner".into(),
+                quantity: 1,
+                unit_price_cents: amount,
+            }]),
+            agreement_was: based_on,
+            ..Default::default()
+        })
+    };
+    assert_eq!(env.admin(price(4000, None)).await.status, 200);
+    assert_eq!(env.call(approve_print_step(&order.status_token, proof, sig_for(true))).await.status, 200);
+    let detail = || ApiRequest::new("GET", &format!("/api/admin/orders/{}", order.order_number));
+    let r = env.admin(detail()).await;
+    assert_eq!(r.status, 200);
+    let a: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert!(a.signature.is_some());
+    assert_eq!(a.view.status, OrderStatus::InProgress);
+
+    let r = env.admin(price(4500, Some(a.agreement.clone()))).await;
+    assert_eq!(r.status, 200);
+    let new: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert!(new.signature.is_none());
+    assert_eq!(new.view.status, OrderStatus::AwaitingFeedback);
+    assert_eq!(env.call(approve_print_step(&order.status_token, proof, sig_for(true))).await.status, 200);
+    let r = env.admin(detail()).await;
+    assert_eq!(r.status, 200);
+    let b: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert!(b.signature.is_some());
+    assert_eq!(b.view.status, a.view.status);
+    assert_ne!(a.agreement, b.agreement);
+    let row = order_flow_row(&env, &order).await;
+    let proofs = env.store.state.borrow().proofs.clone();
+    let messages = env.store.state.borrow().messages.clone();
+    let mails = env.mails.0.borrow().len();
+    let notices = env.notices.0.borrow().len();
+    let request = patch(&order.order_number, &AdminUpdate {
+        status: Some(OrderStatus::InProgress),
+        status_was: Some(OrderStatus::InProgress),
+        admin_notes: Some("stale draft notes".into()),
+        invoice_items: Some(vec![InvoiceItem {
+            description: "Synthetic stale price".into(),
+            quantity: 1,
+            unit_price_cents: 5000,
+        }]),
+        agreement_was: Some(a.agreement),
+        ..Default::default()
+    });
+    assert_eq!(env.admin(request).await.status, 412);
+    assert_eq!(order_flow_row(&env, &order).await, row);
+    assert_eq!(env.store.state.borrow().proofs, proofs);
+    assert_eq!(env.store.state.borrow().messages, messages);
+    assert_eq!(env.mails.0.borrow().len(), mails);
+    assert_eq!(env.notices.0.borrow().len(), notices);
+
+    // Contrast the exact same total from a fresh draft.
+    let r = env.admin(price(5000, Some(b.agreement))).await;
+    assert_eq!(r.status, 200);
+    let current: AdminOrderDetail = serde_json::from_slice(&r.body).unwrap();
+    assert!(current.signature.is_none());
+    assert_eq!(current.view.status, OrderStatus::AwaitingFeedback);
+}
