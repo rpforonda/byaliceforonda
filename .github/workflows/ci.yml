@@ -69,3 +69,7 @@ jobs:
         run: |
           ls -l dist/pkg
           cat dist/_headers
+      - name: Tests (cache rules match the built files)
+        run: |
+          python3 -I qa/built_headers_test.py --self-test
+          python3 -I qa/built_headers_test.py dist
