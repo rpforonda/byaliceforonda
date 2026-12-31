@@ -682,12 +682,22 @@ async fn failed_or_stopped_manual_resend_preserves_earlier_delivery_coverage() {
         assert_eq!(sequence_invoice_events(&env).1, 1);
         let b = "reviewer-resend-b";
         if failed_job {
-            assert_eq!(env.admin(ApiRequest::new(
-                "POST",
-                &format!("/api/admin/orders/{}/invoice", order.order_number)
-            )).await.status, 200);
+            assert_eq!(
+                env.admin(ApiRequest::new(
+                    "POST",
+                    &format!("/api/admin/orders/{}/invoice", order.order_number)
+                ))
+                .await
+                .status,
+                200
+            );
         } else {
-            assert!(env.store.claim_invoice(a.id, b, "2026-12-02T09:00:00Z", true).await.unwrap());
+            assert!(
+                env.store
+                    .claim_invoice(a.id, b, "2026-12-02T09:00:00Z", true)
+                    .await
+                    .unwrap()
+            );
         }
         let current = order_flow_row(&env, &order).await;
         let attempt_b = current.invoice_attempt.as_deref().unwrap();
@@ -706,10 +716,15 @@ async fn failed_or_stopped_manual_resend_preserves_earlier_delivery_coverage() {
             origin: "https://site.test",
         };
         if failed_job {
-            handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
-                order_number: order.order_number.clone(),
-                attempt: attempt_b.into(),
-            }).await.unwrap();
+            handlers::run_job(
+                &ctx,
+                handlers::Job::InvoiceFailed {
+                    order_number: order.order_number.clone(),
+                    attempt: attempt_b.into(),
+                },
+            )
+            .await
+            .unwrap();
         } else {
             assert!(env.store.release_invoice(a.id, attempt_b).await.unwrap());
         }
@@ -719,12 +734,25 @@ async fn failed_or_stopped_manual_resend_preserves_earlier_delivery_coverage() {
         let mailed = sequence_invoice_events(&env).1;
         assert_eq!(env.admin(save()).await.status, 200);
         assert_eq!(sequence_invoice_events(&env).1, mailed);
-        handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
-            order_number: order.order_number.clone(),
-            attempt: attempt_b.into(),
-        }).await.unwrap();
-        assert_eq!(order_flow_row(&env, &order).await.invoice_attempt, a.invoice_attempt);
-        assert!(!env.store.claim_invoice(a.id, "auto-c", "2026-12-02T09:00:00Z", false).await.unwrap());
+        handlers::run_job(
+            &ctx,
+            handlers::Job::InvoiceFailed {
+                order_number: order.order_number.clone(),
+                attempt: attempt_b.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            order_flow_row(&env, &order).await.invoice_attempt,
+            a.invoice_attempt
+        );
+        assert!(
+            !env.store
+                .claim_invoice(a.id, "auto-c", "2026-12-02T09:00:00Z", false)
+                .await
+                .unwrap()
+        );
     }
 }
 
@@ -750,10 +778,15 @@ async fn late_failure_of_earlier_attempt_cannot_be_restored_after_resend_fails()
         origin: "https://site.test",
     };
     for attempt in ["a", "b"] {
-        handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
-            order_number: order.order_number.clone(),
-            attempt: attempt.into(),
-        }).await.unwrap();
+        handlers::run_job(
+            &ctx,
+            handlers::Job::InvoiceFailed {
+                order_number: order.order_number.clone(),
+                attempt: attempt.into(),
+            },
+        )
+        .await
+        .unwrap();
         let row = order_flow_row(&env, &order).await;
         if attempt == "a" {
             assert_eq!(row.invoice_attempt.as_deref(), Some("b"));
@@ -764,7 +797,13 @@ async fn late_failure_of_earlier_attempt_cannot_be_restored_after_resend_fails()
     assert!(env.store.claim_invoice(id, "c", at, false).await.unwrap());
     assert!(!env.store.release_invoice(id, "a").await.unwrap());
     assert!(!env.store.release_invoice(id, "b").await.unwrap());
-    assert_eq!(order_flow_row(&env, &order).await.invoice_attempt.as_deref(), Some("c"));
+    assert_eq!(
+        order_flow_row(&env, &order)
+            .await
+            .invoice_attempt
+            .as_deref(),
+        Some("c")
+    );
 }
 
 #[tokio::test]
@@ -773,32 +812,48 @@ async fn resigning_agreement_does_not_resurrect_earlier_invoice_attempts() {
     env.config.seller = Some(order_flow_seller());
     let order = env.place().await;
     let proof = upload(&env, &order.order_number).await;
-    let price = |amount, based_on| patch(&order.order_number, &AdminUpdate {
-        invoice_items: Some(vec![InvoiceItem {
-            description: "Synthetic banner".into(),
-            quantity: 1,
-            unit_price_cents: amount,
-        }]),
-        agreement_was: based_on,
-        ..Default::default()
-    });
+    let price = |amount, based_on| {
+        patch(
+            &order.order_number,
+            &AdminUpdate {
+                invoice_items: Some(vec![InvoiceItem {
+                    description: "Synthetic banner".into(),
+                    quantity: 1,
+                    unit_price_cents: amount,
+                }]),
+                agreement_was: based_on,
+                ..Default::default()
+            },
+        )
+    };
     let approve = || approve_print_step(&order.status_token, proof, sig_for(true));
     assert_eq!(env.admin(price(4000, None)).await.status, 200);
     assert_eq!(env.call(approve()).await.status, 200);
     let a = order_flow_row(&env, &order).await;
     assert!(a.invoice_attempt.is_some());
-    assert_eq!(env.admin(ApiRequest::new(
-        "POST",
-        &format!("/api/admin/orders/{}/invoice", order.order_number)
-    )).await.status, 200);
+    assert_eq!(
+        env.admin(ApiRequest::new(
+            "POST",
+            &format!("/api/admin/orders/{}/invoice", order.order_number)
+        ))
+        .await
+        .status,
+        200
+    );
     let b = order_flow_row(&env, &order).await;
     assert_ne!(a.invoice_attempt, b.invoice_attempt);
-    let detail = env.admin(ApiRequest::new(
-        "GET", &format!("/api/admin/orders/{}", order.order_number)
-    )).await;
+    let detail = env
+        .admin(ApiRequest::new(
+            "GET",
+            &format!("/api/admin/orders/{}", order.order_number),
+        ))
+        .await;
     assert_eq!(detail.status, 200);
     let detail: AdminOrderDetail = serde_json::from_slice(&detail.body).unwrap();
-    assert_eq!(env.admin(price(4500, Some(detail.agreement))).await.status, 200);
+    assert_eq!(
+        env.admin(price(4500, Some(detail.agreement))).await.status,
+        200
+    );
     assert!(order_flow_row(&env, &order).await.invoice_sent_at.is_none());
     assert_eq!(env.call(approve()).await.status, 200);
     let c = order_flow_row(&env, &order).await;
@@ -819,10 +874,15 @@ async fn resigning_agreement_does_not_resurrect_earlier_invoice_attempts() {
         origin: "https://site.test",
     };
     for attempt in [&a, &b, &c] {
-        handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
-            order_number: order.order_number.clone(),
-            attempt: attempt.invoice_attempt.clone().unwrap(),
-        }).await.unwrap();
+        handlers::run_job(
+            &ctx,
+            handlers::Job::InvoiceFailed {
+                order_number: order.order_number.clone(),
+                attempt: attempt.invoice_attempt.clone().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
         let row = order_flow_row(&env, &order).await;
         if attempt.invoice_attempt == c.invoice_attempt {
             assert!(row.invoice_sent_at.is_none());
@@ -831,5 +891,10 @@ async fn resigning_agreement_does_not_resurrect_earlier_invoice_attempts() {
             assert_eq!(row.invoice_sent_at, c.invoice_sent_at);
         }
     }
-    assert!(env.store.claim_invoice(c.id, "new-agreement-retry", "2026-12-02T09:00:00Z", false).await.unwrap());
+    assert!(
+        env.store
+            .claim_invoice(c.id, "new-agreement-retry", "2026-12-02T09:00:00Z", false)
+            .await
+            .unwrap()
+    );
 }
