@@ -103,8 +103,9 @@ impl Notice {
             ),
             Notice::InvoiceUnconfirmed { .. } => (
                 "The email service didn't confirm the invoice email, so the customer may or may \
-                 not have it. The order still shows it as emailed. If your own copy of the \
-                 invoice hasn't arrived either, open the order and choose \"send invoice now\".",
+                 not have it. The order still shows it as emailed. A hidden copy in your own \
+                 inbox means that it went out. Without one, ask the customer before you choose \
+                 \"send invoice now\": it sends another email.",
                 format!("{origin}/admin"),
             ),
             Notice::Cancelled { .. } => (

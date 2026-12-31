@@ -70,6 +70,15 @@ pub struct OrderRow {
     pub order: NewOrder,
     pub signed_at: Option<String>,
     pub invoice_sent_at: Option<String>,
+    /// The [`Store::claim_invoice`] behind `invoice_sent_at`. Means nothing without it.
+    pub invoice_attempt: Option<String>,
+}
+
+impl OrderRow {
+    /// Whether the order's invoice counts as sent, and by this attempt.
+    pub fn invoice_sent_by(&self, attempt: &str) -> bool {
+        self.invoice_sent_at.is_some() && self.invoice_attempt.as_deref() == Some(attempt)
+    }
 }
 
 /// Statuses whose order holds its date: the studio makes at most one order a day.
@@ -151,10 +160,13 @@ pub struct StatusMove<'a> {
     pub now: &'a str,
 }
 
-/// New prices for an order. See [`Store::save_prices`].
+/// New prices for an order, and what the admin changed with them. See [`Store::save_prices`].
 #[derive(Debug, Clone)]
 pub struct PriceWrite<'a> {
-    pub order_id: i64,
+    /// The order, the status it was read with and the one it gets, often the same.
+    pub order: StatusMove<'a>,
+    /// New admin notes (encrypted), or `None` to leave them.
+    pub admin_notes_enc: Option<&'a str>,
     /// The new prices (encrypted), empty for none.
     pub invoice_enc: &'a str,
     /// The prices and the signed agreement (both encrypted) as read, empty if there were none: the
@@ -163,16 +175,12 @@ pub struct PriceWrite<'a> {
     pub signature_was: &'a str,
     /// The customer signed for another price and has to sign again.
     pub sign_again: Option<SignAgain>,
-    pub now: &'a str,
 }
 
 /// Takes an order's signature back, so that the customer signs again. The invoice that went out
 /// with it no longer counts as sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignAgain {
-    /// The status the order had when it was read; nothing is written once it has left it.
-    pub from: OrderStatus,
-    pub to: OrderStatus,
     /// The approved proof that waits for the customer again.
     pub proof_id: Option<i64>,
 }
@@ -270,17 +278,23 @@ pub trait Store {
     ) -> StoreResult<bool>;
     /// Every order whose email has this keyed hash, newest first.
     async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
-    /// Saves an order's prices, and with [`PriceWrite::sign_again`] takes its signature back, all
-    /// together or not at all. `false`, having written nothing, when the prices changed, the
-    /// customer signed, or the order moved, in the meantime.
+    /// Saves an order's prices with the rest of a [`PriceWrite`], all together or not at all.
+    /// `false`, having written nothing, when the prices changed, the customer signed, or the order
+    /// moved (or its day was taken), in the meantime.
     async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool>;
-    /// Records that the invoice goes out now. Unless `again`, only the first caller gets `true`;
-    /// `false` means it already went out, so whoever asked must not send it. `at` names the claim,
-    /// so a second one at the same `at` is refused as well.
-    async fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
-    /// Forgets the claim made at `claimed_at`, because its email failed. `false`, having changed
-    /// nothing, when it isn't the order's claim any more.
-    async fn release_invoice(&self, order_id: i64, claimed_at: &str) -> StoreResult<bool>;
+    /// Records that the invoice goes out now, as `attempt`, a new name each time. Unless `again`,
+    /// only the first caller gets `true`; `false` means it already went out, so whoever asked must
+    /// not send it.
+    async fn claim_invoice(
+        &self,
+        order_id: i64,
+        attempt: &str,
+        at: &str,
+        again: bool,
+    ) -> StoreResult<bool>;
+    /// Forgets that the invoice went out, because the email of `attempt` failed. `false`, having
+    /// changed nothing, when it isn't what the order's invoice was sent by (any more).
+    async fn release_invoice(&self, order_id: i64, attempt: &str) -> StoreResult<bool>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     /// Days blocked by hand, on or after `from`, sorted.

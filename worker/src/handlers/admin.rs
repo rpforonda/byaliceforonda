@@ -258,8 +258,8 @@ fn order_moved(now: OrderStatus) -> ApiResponse {
 fn prices_changed() -> ApiResponse {
     error(
         412,
-        "The prices changed, the customer signed, or the order moved since you opened it, so the \
-         prices weren't saved. Open the order again and check it first.",
+        "The prices changed, the customer signed, or the order moved since you opened it, so \
+         nothing was saved. Open the order again and check it first.",
     )
 }
 
@@ -315,33 +315,19 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
     {
         return Err(error(409, &format!("{taken} Confirm anyway?")));
     }
-    // First, because it's the only part that can be refused: then nothing else is saved.
-    if let Some(to) = u.status.filter(|to| *to != row.order.status) {
-        let moved = ctx
-            .store
-            .move_order(&StatusMove {
-                order_id: row.id,
-                from: row.order.status,
-                to,
-                needs_free_day: takes_day && !u.allow_double_booking,
-                // 3D proofs are the customer's design files: they go as soon as the order closes.
-                clear_proof_type: FeedbackWrite::CLOSED
-                    .contains(&to)
-                    .then_some(orders::MODEL_PROOF_TYPE),
-                now: &now,
-            })
-            .await
-            .map_err(store_err)?;
-        if !moved {
-            return Err(order_moved(ctx.reload(n).await?.order.status));
-        }
-    }
-    if let Some(notes) = &u.admin_notes {
-        ctx.store
-            .set_admin_notes(row.id, &ctx.enc(notes)?, &now)
-            .await
-            .map_err(store_err)?;
-    }
+    let mut change = StatusMove {
+        order_id: row.id,
+        from: row.order.status,
+        to: u.status.unwrap_or(row.order.status),
+        needs_free_day: takes_day && !u.allow_double_booking,
+        // 3D proofs are the customer's design files: they go as soon as the order closes.
+        clear_proof_type: u
+            .status
+            .is_some_and(|to| to != row.order.status && FeedbackWrite::CLOSED.contains(&to))
+            .then_some(orders::MODEL_PROOF_TYPE),
+        now: &now,
+    };
+    let notes_enc = u.admin_notes.as_deref().map(|n| ctx.enc(n)).transpose()?;
     // The prices the customer saw before this save, to tell them only when those change.
     // Read only when prices are saved: they bind to the latest print proof.
     let proofs = match u.invoice_items {
@@ -353,8 +339,6 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
         None => Vec::new(),
     };
     let shown_before = ctx.visible_quote(&row.order.pii, &proofs)?.items;
-    // The status the order has by now; taking a signature back changes it once more.
-    let mut status = u.status.unwrap_or(row.order.status);
     let mut sign_again = None;
     if let Some(items) = &u.invoice_items {
         let items: Vec<InvoiceItem> = items
@@ -379,26 +363,39 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             });
             ctx.enc(&serde_json::to_string(&stored).map_err(|e| internal("json", e))?)?
         };
-        sign_again = ctx.sign_again(&row, status, &proofs, &items)?;
+        if let Some((to, again)) = ctx.sign_again(&row, change.to, &proofs, &items)? {
+            change.to = to;
+            sign_again = Some(again);
+        }
+        // With the status and the notes in one write, so that a refusal saves none of them.
         let saved = ctx
             .store
             .save_prices(&PriceWrite {
-                order_id: row.id,
+                order: change.clone(),
+                admin_notes_enc: notes_enc.as_deref(),
                 invoice_enc: &enc,
                 invoice_was: &row.order.pii.invoice_enc,
                 signature_was: &row.order.pii.signature_enc,
                 sign_again,
-                now: &now,
             })
             .await
             .map_err(store_err)?;
         if !saved {
             return Err(prices_changed());
         }
-        if let Some(again) = sign_again {
-            status = again.to;
+    } else {
+        // The move first: it's the only part that can be refused, and then nothing is saved.
+        if change.to != change.from && !ctx.store.move_order(&change).await.map_err(store_err)? {
+            return Err(order_moved(ctx.reload(n).await?.order.status));
+        }
+        if let Some(notes) = &notes_enc {
+            ctx.store
+                .set_admin_notes(row.id, notes, &now)
+                .await
+                .map_err(store_err)?;
         }
     }
+    let status = change.to;
     let became_started = status == OrderStatus::InProgress
         && (row.order.status != OrderStatus::InProgress || u.invoice_items.is_some());
     let mut invoice_sent = false;

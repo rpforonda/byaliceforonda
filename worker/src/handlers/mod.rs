@@ -477,10 +477,12 @@ impl Ctx<'_> {
                 return Ok(InvoiceMail::Waiting);
             };
             // Claimed before it's queued: two requests can both find it unsent.
-            let now = self.now();
+            let attempt = crypto::hex(
+                &crypto::random_bytes::<16>().map_err(|e| internal("invoice attempt", e))?,
+            );
             let claimed = self
                 .store
-                .claim_invoice(row.id, &now, again)
+                .claim_invoice(row.id, &attempt, &self.now(), again)
                 .await
                 .map_err(store_err)?;
             if !claimed {
@@ -494,11 +496,11 @@ impl Ctx<'_> {
                 && made.signature_enc == current.signature_enc
             {
                 let order_number = row.order.order_number;
-                self.mailer.invoice(&to, order_number, pdf, &now);
+                self.mailer.invoice(&to, order_number, pdf, &attempt);
                 return Ok(InvoiceMail::Sent);
             }
             self.store
-                .release_invoice(row.id, &now)
+                .release_invoice(row.id, &attempt)
                 .await
                 .map_err(store_err)?;
             if !again && fresh.order.status != OrderStatus::InProgress {
@@ -829,17 +831,17 @@ pub enum Job {
     /// Email additional status links for the orders a lookup matched, if any.
     StatusLinks(LinkRequest),
     /// The invoice email was refused: it no longer counts as sent, and the admin hears about it.
-    /// `claimed_at` is the claim it was sent under, here and below: once the invoice was sent
-    /// again, what became of an earlier email is no news.
+    /// `attempt` is the claim it was sent under, here and below: once the invoice was sent again,
+    /// what became of an earlier email is no news.
     InvoiceFailed {
         order_number: String,
-        claimed_at: String,
+        attempt: String,
     },
     /// Nobody knows whether the invoice email was taken: it still counts as sent, so that it
     /// can't go out twice by itself, and the admin hears about it.
     InvoiceUnconfirmed {
         order_number: String,
-        claimed_at: String,
+        attempt: String,
     },
 }
 
@@ -857,12 +859,12 @@ pub async fn run_job(ctx: &Ctx<'_>, job: Job) -> R<()> {
         Job::StatusLinks(r) => send_status_links(ctx, r).await,
         Job::InvoiceFailed {
             order_number,
-            claimed_at,
+            attempt,
         } => {
             let row = ctx.reload(&order_number).await?;
             let released = ctx
                 .store
-                .release_invoice(row.id, &claimed_at)
+                .release_invoice(row.id, &attempt)
                 .await
                 .map_err(store_err)?;
             if released {
@@ -872,10 +874,10 @@ pub async fn run_job(ctx: &Ctx<'_>, job: Job) -> R<()> {
         }
         Job::InvoiceUnconfirmed {
             order_number,
-            claimed_at,
+            attempt,
         } => {
             let row = ctx.reload(&order_number).await?;
-            if row.invoice_sent_at == Some(claimed_at) {
+            if row.invoice_sent_by(&attempt) {
                 ctx.notifier
                     .notify(Notice::InvoiceUnconfirmed { order_number });
             }

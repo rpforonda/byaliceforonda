@@ -690,27 +690,27 @@ impl Mailer for Resend {
         self.send(body, what);
     }
 
-    fn invoice(&self, to: &str, order_number: String, pdf: Vec<u8>, claimed_at: &str) {
+    fn invoice(&self, to: &str, order_number: String, pdf: Vec<u8>, attempt: &str) {
         let c = Confirmation::Invoice { order_number, pdf };
         let body = self.body(to, &c);
         let Confirmation::Invoice { order_number, .. } = c else {
             return;
         };
-        let claimed_at = claimed_at.to_string();
+        let attempt = attempt.to_string();
         let api_key = self.api_key.clone();
         let (env, wctx, origin) = (self.env.clone(), Rc::clone(&self.wctx), self.origin.clone());
         self.wctx.wait_until(async move {
-            let key = format!("invoice/{order_number}/{claimed_at}");
+            let key = format!("invoice/{attempt}");
             let what = format!("invoice {order_number}");
             let job = match post_invoice(&api_key, &body, &key, &what).await {
                 Handover::Accepted => return,
                 Handover::Refused => Job::InvoiceFailed {
                     order_number,
-                    claimed_at,
+                    attempt,
                 },
                 Handover::Unknown => Job::InvoiceUnconfirmed {
                     order_number,
-                    claimed_at,
+                    attempt,
                 },
             };
             run_job(&env, &wctx, &origin, job).await;

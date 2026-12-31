@@ -108,7 +108,7 @@ impl D1Store {
 const ORDER_COLS: &str = "o.id, o.order_number, o.kind, o.status, o.created_at, o.updated_at, o.needed_by, o.occasion, \
     o.banner_size, o.ball_type, o.buy_ball, o.print_material, o.print_colors, o.print_size, o.rush, o.delivery, o.payment, \
     o.name_enc, o.email_enc, o.phone_enc, o.address_enc, o.design_enc, o.admin_notes_enc, o.email_hmac, \
-    o.photo_permission, o.invoice_enc, o.invoice_sent_at, o.signature_enc, o.signed_at";
+    o.photo_permission, o.invoice_enc, o.invoice_sent_at, o.invoice_attempt, o.signature_enc, o.signed_at";
 
 #[derive(Deserialize)]
 struct RawOrder {
@@ -139,6 +139,7 @@ struct RawOrder {
     photo_permission: Option<i64>,
     invoice_enc: String,
     invoice_sent_at: Option<String>,
+    invoice_attempt: Option<String>,
     signature_enc: String,
     signed_at: Option<String>,
 }
@@ -150,6 +151,7 @@ impl RawOrder {
             updated_at: self.updated_at,
             signed_at: self.signed_at,
             invoice_sent_at: self.invoice_sent_at,
+            invoice_attempt: self.invoice_attempt,
             order: NewOrder {
                 order_number: self.order_number,
                 kind: parse_enum(&self.kind)?,
@@ -438,80 +440,81 @@ impl Store for D1Store {
         rows.into_iter().map(RawOrder::into_row).collect()
     }
     async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool> {
+        let m = &w.order;
+        // Every statement repeats the guard, and the one that changes what it checks comes last.
+        let guard = format!(
+            "{} AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND invoice_enc = ?3 \
+             AND signature_enc = ?4)",
+            move_guard(m)
+        );
+        let read = [
+            n(m.order_id),
+            s(m.from.as_str()),
+            s(w.invoice_was),
+            s(w.signature_was),
+        ];
+        let with = |args: &[JsValue]| [&read[..], args].concat();
         let mut stmts = Vec::new();
-        match w.sign_again {
-            None => stmts.push(self.stmt(
-                "UPDATE orders SET invoice_enc = ?3, updated_at = ?4 \
-                 WHERE id = ?1 AND signature_enc = ?2 AND invoice_enc = ?5",
-                &[
-                    n(w.order_id),
-                    s(w.signature_was),
-                    s(w.invoice_enc),
-                    s(w.now),
-                    s(w.invoice_was),
-                ],
-            )?),
-            Some(again) => {
-                let from = s(again.from.as_str());
-                if let Some(pid) = again.proof_id {
-                    stmts.push(self.stmt(
-                        "UPDATE proofs SET state = 'pending' \
-                         WHERE id = ?4 AND order_id = ?1 AND state = 'approved' \
-                         AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND signature_enc = ?2 \
-                             AND status = ?3 AND invoice_enc = ?5)",
-                        &[
-                            n(w.order_id),
-                            s(w.signature_was),
-                            from.clone(),
-                            n(pid),
-                            s(w.invoice_was),
-                        ],
-                    )?);
-                }
-                // Last: it changes what the proof's update checks.
-                stmts.push(self.stmt(
-                    "UPDATE orders SET invoice_enc = ?4, signature_enc = '', signed_at = NULL, \
-                     invoice_sent_at = NULL, status = ?5, updated_at = ?6 \
-                     WHERE id = ?1 AND signature_enc = ?2 AND status = ?3 AND invoice_enc = ?7",
-                    &[
-                        n(w.order_id),
-                        s(w.signature_was),
-                        from,
-                        s(w.invoice_enc),
-                        s(again.to.as_str()),
-                        s(w.now),
-                        s(w.invoice_was),
-                    ],
-                )?);
-            }
+        if let Some(kind) = m.clear_proof_type {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET data = X'', size = 0 \
+                     WHERE order_id = ?1 AND content_type = ?5 AND {guard}"
+                ),
+                &with(&[s(kind)]),
+            )?);
         }
+        if let Some(pid) = w.sign_again.and_then(|a| a.proof_id) {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET state = 'pending' \
+                     WHERE id = ?5 AND order_id = ?1 AND state = 'approved' AND {guard}"
+                ),
+                &with(&[n(pid)]),
+            )?);
+        }
+        let signature = if w.sign_again.is_some() {
+            ", signature_enc = '', signed_at = NULL, invoice_sent_at = NULL"
+        } else {
+            ""
+        };
+        stmts.push(self.stmt(
+            &format!(
+                "UPDATE orders SET invoice_enc = ?5, status = ?6, updated_at = ?7, \
+                 admin_notes_enc = COALESCE(?8, admin_notes_enc){signature} \
+                 WHERE id = ?1 AND {guard}"
+            ),
+            &with(&[
+                s(w.invoice_enc),
+                s(m.to.as_str()),
+                s(m.now),
+                w.admin_notes_enc.map_or(JsValue::NULL, s),
+            ]),
+        )?);
         let results = self.db.batch(stmts).await.map_err(err)?;
         Ok(last_changed(&results))
     }
-    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<bool> {
-        let released = self
-            .stmt(
-                "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at = ?2 \
-                 RETURNING id",
-                &[n(id), s(claimed_at)],
-            )?
-            .first::<i64>(Some("id"))
-            .await
-            .map_err(err)?;
-        Ok(released.is_some())
+    async fn release_invoice(&self, id: i64, attempt: &str) -> StoreResult<bool> {
+        self.replace_row(
+            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_attempt = ?2 \
+             AND invoice_sent_at IS NOT NULL RETURNING id",
+            &[n(id), s(attempt)],
+        )
+        .await
     }
-    async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
-        let claimed = self
-            .stmt(
-                "UPDATE orders SET invoice_sent_at = ?1 \
-                 WHERE id = ?2 AND (invoice_sent_at IS NULL OR (?3 AND invoice_sent_at <> ?1)) \
-                 RETURNING id",
-                &[s(at), n(id), b(again)],
-            )?
-            .first::<i64>(Some("id"))
-            .await
-            .map_err(err)?;
-        Ok(claimed.is_some())
+    async fn claim_invoice(
+        &self,
+        id: i64,
+        attempt: &str,
+        at: &str,
+        again: bool,
+    ) -> StoreResult<bool> {
+        self.replace_row(
+            "UPDATE orders SET invoice_sent_at = ?1, invoice_attempt = ?4 \
+             WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
+            &[s(at), n(id), b(again), s(attempt)],
+        )
+        .await
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         #[derive(Deserialize)]

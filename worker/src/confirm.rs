@@ -58,10 +58,10 @@ pub enum UpdateKind {
 pub trait Mailer {
     /// Queue a confirmation to `to`. Must not block the response or report failure.
     fn confirm(&self, to: &str, confirmation: Confirmation);
-    /// Queue the invoice email. `claimed_at` names this sending of it (see
+    /// Queue the invoice email. `attempt` names this sending of it (see
     /// [`crate::store::Store::claim_invoice`]): a mailer that can retry or report back uses it to
     /// send that one no more than once, and to follow up on it alone.
-    fn invoice(&self, to: &str, order_number: String, pdf: Vec<u8>, _claimed_at: &str) {
+    fn invoice(&self, to: &str, order_number: String, pdf: Vec<u8>, _attempt: &str) {
         self.confirm(to, Confirmation::Invoice { order_number, pdf });
     }
 }

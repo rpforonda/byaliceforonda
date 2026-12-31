@@ -76,14 +76,15 @@ fn signed_proof(signature: &SignatureRecord, proofs: &[ProofMeta]) -> Option<i64
 
 impl Ctx<'_> {
     /// What saving `items` does to the customer's signature: with another price than the one they
-    /// signed for, it's taken back and they sign again. `status` is the one the order has now.
+    /// signed for, it's taken back and they sign again. `status` is the one the order gets
+    /// otherwise; the one returned replaces it.
     pub(super) fn sign_again(
         &self,
         row: &OrderRow,
         status: OrderStatus,
         proofs: &[ProofMeta],
         items: &[InvoiceItem],
-    ) -> R<Option<SignAgain>> {
+    ) -> R<Option<(OrderStatus, SignAgain)>> {
         let pii = &row.order.pii;
         if FeedbackWrite::CLOSED.contains(&status)
             || !price_needs_new_signature(&self.invoice_items(pii)?, items)
@@ -101,11 +102,7 @@ impl Ctx<'_> {
             _ if waiting => OrderStatus::AwaitingFeedback,
             _ => OrderStatus::Confirmed,
         };
-        Ok(Some(SignAgain {
-            from: status,
-            to,
-            proof_id,
-        }))
+        Ok(Some((to, SignAgain { proof_id })))
     }
 }
 

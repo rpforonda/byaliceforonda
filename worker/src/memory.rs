@@ -148,6 +148,7 @@ impl Store for MemoryStore {
             order: order.clone(),
             signed_at: None,
             invoice_sent_at: None,
+            invoice_attempt: None,
         });
         Ok(id)
     }
@@ -224,53 +225,59 @@ impl Store for MemoryStore {
         Ok(v)
     }
     async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool> {
-        let mut saved = false;
-        self.with_order(w.order_id, |o| {
-            saved = o.order.pii.invoice_enc == w.invoice_was
+        let id = w.order.order_id;
+        let current = self.state.borrow().orders.iter().any(|o| {
+            o.id == id
+                && o.order.pii.invoice_enc == w.invoice_was
                 && o.order.pii.signature_enc == w.signature_was
-                && w.sign_again.is_none_or(|a| a.from == o.order.status);
-            if !saved {
-                return;
-            }
+        });
+        if !current || !self.move_order(&w.order).await? {
+            return Ok(false);
+        }
+        self.with_order(id, |o| {
             o.order.pii.invoice_enc = w.invoice_enc.into();
-            o.updated_at = w.now.into();
-            if let Some(again) = w.sign_again {
+            if let Some(notes) = w.admin_notes_enc {
+                o.order.pii.admin_notes_enc = notes.into();
+            }
+            if w.sign_again.is_some() {
                 o.order.pii.signature_enc.clear();
                 o.signed_at = None;
                 o.invoice_sent_at = None;
-                o.order.status = again.to;
             }
         })?;
-        if saved
-            && let Some(pid) = w.sign_again.and_then(|a| a.proof_id)
+        if let Some(pid) = w.sign_again.and_then(|a| a.proof_id)
             && let Some((m, _)) = self
                 .state
                 .borrow_mut()
                 .proofs
                 .iter_mut()
-                .find(|(m, _)| m.id == pid && m.order_id == w.order_id)
+                .find(|(m, _)| m.id == pid && m.order_id == id)
         {
             m.state = ProofState::Pending;
         }
-        Ok(saved)
+        Ok(true)
     }
-    async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
+    async fn claim_invoice(
+        &self,
+        id: i64,
+        attempt: &str,
+        at: &str,
+        again: bool,
+    ) -> StoreResult<bool> {
         let mut claimed = false;
         self.with_order(id, |o| {
-            claimed = match &o.invoice_sent_at {
-                Some(last) => again && last != at,
-                None => true,
-            };
+            claimed = again || o.invoice_sent_at.is_none();
             if claimed {
                 o.invoice_sent_at = Some(at.into());
+                o.invoice_attempt = Some(attempt.into());
             }
         })?;
         Ok(claimed)
     }
-    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<bool> {
+    async fn release_invoice(&self, id: i64, attempt: &str) -> StoreResult<bool> {
         let mut released = false;
         self.with_order(id, |o| {
-            released = o.invoice_sent_at.as_deref() == Some(claimed_at);
+            released = o.invoice_sent_by(attempt);
             if released {
                 o.invoice_sent_at = None;
             }
