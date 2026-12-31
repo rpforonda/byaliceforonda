@@ -67,3 +67,68 @@ impl PageRequests {
         self.waiting == Waiting::Action
     }
 }
+
+#[cfg(test)]
+mod reviewer_requests {
+    use super::*;
+
+    #[test]
+    fn same_token_reloads_accept_only_the_latest_answer_once() {
+        let mut page = PageRequests::default();
+        let first = page.begin_load();
+        let second = page.begin_load();
+        assert_ne!(first, second);
+        assert!(page.begin_action().is_none());
+        assert!(page.settle(second));
+        assert!(!page.settle(first));
+        assert!(!page.settle(second));
+        assert!(page.begin_action().is_some());
+    }
+
+    #[test]
+    fn return_to_first_order_does_not_revive_its_first_load() {
+        let mut page = PageRequests::default();
+        let a1 = page.begin_load();
+        let b = page.begin_load();
+        let a2 = page.begin_load();
+        assert!(!page.settle(a1));
+        assert!(!page.settle(b));
+        assert!(page.begin_action().is_none());
+        assert!(page.settle(a2));
+        assert!(page.begin_action().is_some());
+    }
+
+    #[test]
+    fn obsolete_action_cannot_settle_new_load_or_new_action() {
+        let mut page = PageRequests::default();
+        let loaded = page.begin_load();
+        assert!(page.settle(loaded));
+        let a = page.begin_action().unwrap();
+        assert!(page.is_acting());
+        assert!(page.begin_action().is_none());
+        let load = page.begin_load();
+        assert!(!page.is_acting());
+        assert!(!page.settle(a));
+        assert!(page.begin_action().is_none());
+        assert!(page.settle(load));
+        let b = page.begin_action().unwrap();
+        assert!(!page.settle(a));
+        assert!(!page.settle(loaded));
+        assert!(page.is_acting());
+        assert!(page.settle(b));
+        assert!(!page.is_acting());
+        assert!(!page.settle(b));
+        assert!(page.begin_action().is_some());
+    }
+
+    #[test]
+    fn newest_list_request_keeps_aba_filter_answers_separate() {
+        let mut newest = Newest::default();
+        let a1 = newest.begin();
+        let b = newest.begin();
+        let a2 = newest.begin();
+        assert!(!newest.is(a1));
+        assert!(!newest.is(b));
+        assert!(newest.is(a2));
+    }
+}
