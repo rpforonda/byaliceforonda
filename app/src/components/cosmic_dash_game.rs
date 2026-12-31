@@ -1443,10 +1443,7 @@ mod reviewer_pointer_tests {
         assert_eq!(waiting.moved_to(112.0, 200.0), waiting);
         assert_eq!(waiting.moved_to(100.0, 188.0), waiting);
         assert_eq!(waiting.moved_to(111.999, 200.0), waiting);
-        assert_eq!(
-            waiting.moved_to(112.001, 200.0).kind,
-            PressKind::Dragged
-        );
+        assert_eq!(waiting.moved_to(112.001, 200.0).kind, PressKind::Dragged);
         assert_eq!(waiting.moved_to(109.0, 209.0).kind, PressKind::Dragged);
     }
 
