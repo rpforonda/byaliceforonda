@@ -1423,3 +1423,61 @@ mod browser {
         .forget();
     }
 }
+
+#[cfg(test)]
+mod reviewer_pointer_tests {
+    use super::{Press, PressKind};
+
+    fn press(kind: PressKind) -> Press {
+        Press {
+            pointer: 17,
+            x: 100.0,
+            y: 200.0,
+            kind,
+        }
+    }
+
+    #[test]
+    fn tap_slop_is_radial_and_includes_the_boundary() {
+        let waiting = press(PressKind::MayTap);
+        assert_eq!(waiting.moved_to(112.0, 200.0), waiting);
+        assert_eq!(waiting.moved_to(100.0, 188.0), waiting);
+        assert_eq!(waiting.moved_to(111.999, 200.0), waiting);
+        assert_eq!(
+            waiting.moved_to(112.001, 200.0).kind,
+            PressKind::Dragged
+        );
+        assert_eq!(waiting.moved_to(109.0, 209.0).kind, PressKind::Dragged);
+    }
+
+    #[test]
+    fn an_excursion_disqualifies_tap_even_after_returning_to_origin() {
+        let waiting = press(PressKind::MayTap);
+        let dragged = waiting.moved_to(120.0, 200.0);
+        assert_eq!(dragged.kind, PressKind::Dragged);
+        assert_eq!(dragged.pointer, waiting.pointer);
+        assert_eq!((dragged.x, dragged.y), (waiting.x, waiting.y));
+        assert_eq!(dragged.moved_to(100.0, 200.0), dragged);
+    }
+
+    #[test]
+    fn running_press_never_becomes_a_waiting_or_dragged_tap() {
+        let running = press(PressKind::InRun);
+        assert_eq!(running.moved_to(400.0, 600.0), running);
+        assert_eq!(running.moved_to(0.0, 0.0), running);
+        assert_eq!(running.moved_to(100.0, 200.0), running);
+    }
+
+    #[test]
+    fn downward_swipe_requires_running_and_strictly_more_than_24_pixels() {
+        let running = press(PressKind::InRun);
+        for y in [0.0, 200.0, 223.999, 224.0] {
+            assert!(!running.ducks_at(y));
+        }
+        assert!(running.ducks_at(224.001));
+        assert!(running.ducks_at(260.0));
+        for kind in [PressKind::MayTap, PressKind::Dragged] {
+            assert!(!press(kind).ducks_at(260.0));
+        }
+    }
+}
