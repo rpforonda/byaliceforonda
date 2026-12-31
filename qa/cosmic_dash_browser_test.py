@@ -128,7 +128,7 @@ class Browser:
           c.scrollIntoView({block: 'center', inline: 'nearest'});
           window.__dashPointerEvents = [];
           for (const kind of ['pointerdown', 'pointermove', 'pointerup',
-                              'pointercancel', 'lostpointercapture']) {
+                              'pointercancel', 'gotpointercapture', 'lostpointercapture']) {
             c.addEventListener(kind, e => window.__dashPointerEvents.push({
               kind, x:e.clientX, y:e.clientY, pointer:e.pointerType,
               trusted:e.isTrusted, id:e.pointerId
@@ -206,13 +206,16 @@ def click_share(browser):
     browser.cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
 
 
-def run_smoke(browser, url):
+def positive_touch(browser, url):
     browser.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
     browser.nav(url)
     browser.tap()
     prove_gesture(browser, "touch", ["pointerdown", "pointerup"])
     print("PASS positive real touch starts hydrated game", flush=True)
 
+
+def scroll_drag(browser, url):
+    browser.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
     browser.nav(url)
     x, y = browser.position()
     browser.touch("touchStart", x, y)
@@ -227,6 +230,8 @@ def run_smoke(browser, url):
     browser.tap()
     print("PASS drag/scroll does not start; fresh tap works", flush=True)
 
+
+def returned_drag(browser, url):
     # Also require a complete trusted away-and-back move/up sequence. A browser
     # may cancel a scroll gesture rather than delivering both touch moves.
     browser.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
@@ -244,6 +249,9 @@ def run_smoke(browser, url):
     browser.tap()
     print("PASS complete away/back pointer drag does not start", flush=True)
 
+
+def cancelled_touch(browser, url):
+    browser.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
     browser.nav(url)
     x, y = browser.position()
     browser.touch("touchStart", x, y)
@@ -253,25 +261,56 @@ def run_smoke(browser, url):
     browser.tap()
     print("PASS trusted cancellation does not start; fresh tap works", flush=True)
 
-    # Deliberately lose pointer capture, then release. Do not synthesize the event:
-    # release the actual capture and require the browser to deliver it.
+
+def capture_loss(browser, url):
+    # Use a real mouse pointer instead of touch implicit capture, which Chrome
+    # did not report in the earlier CI run. Require the capture to have taken
+    # effect before release, not just a pending setPointerCapture request.
+    browser.cdp("Emulation.setTouchEmulationEnabled", enabled=False)
     browser.nav(url)
     x, y = browser.position()
-    browser.touch("touchStart", x, y)
-    browser.touch("touchMove", x+1, y)
-    browser.js("""
-      const c=document.querySelector(arguments[0]);
-      const event=window.__dashPointerEvents.find(e=>e.kind==='pointerdown');
-      if(!event || !c.hasPointerCapture(event.id)) throw Error('no actual pointer capture');
-      c.releasePointerCapture(event.id);
-    """, CANVAS)
-    browser.touch("touchMove", x+2, y)
-    browser.touch("touchEnd")
-    prove_gesture(browser, "touch", ["pointerdown", "lostpointercapture", "pointerup"])
+    browser.cdp("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y,
+                button="left", clickCount=1, buttons=1)
+    try:
+        browser.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x+2, y=y,
+                    button="left", buttons=1)
+        wait_for("browser gotpointercapture", lambda: browser.js("""
+          return window.__dashPointerEvents.some(e=>
+            e.kind==='gotpointercapture' && e.pointer==='mouse' && e.trusted);
+        """), 3)
+        browser.js("""
+          const c=document.querySelector(arguments[0]);
+          const event=window.__dashPointerEvents.find(e=>
+            e.kind==='gotpointercapture' && e.pointer==='mouse' && e.trusted);
+          if(!event || !c.hasPointerCapture(event.id)) throw Error('no active mouse capture');
+          c.releasePointerCapture(event.id);
+          if(c.hasPointerCapture(event.id)) throw Error('mouse capture did not release');
+        """, CANVAS)
+        browser.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x+4, y=y,
+                    button="left", buttons=1)
+        wait_for("browser lostpointercapture before release", lambda: browser.js("""
+          return window.__dashPointerEvents.some(e=>
+            e.kind==='lostpointercapture' && e.pointer==='mouse' && e.trusted);
+        """), 3)
+    finally:
+        browser.cdp("Input.dispatchMouseEvent", type="mouseReleased", x=x+4, y=y,
+                    button="left", clickCount=1, buttons=0)
+    events = prove_gesture(browser, "mouse", [
+        "pointerdown", "gotpointercapture", "lostpointercapture", "pointerup"
+    ])
+    kinds = [e["kind"] for e in events if e["trusted"] and e["pointer"]=="mouse"]
+    require(kinds.index("gotpointercapture") < kinds.index("lostpointercapture") <
+            kinds.index("pointerup"), f"wrong capture sequence: {events}")
     stayed_ready(browser, "lost capture unexpectedly started")
+    browser.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
     browser.tap()
-    print("PASS actual loss of pointer capture", flush=True)
+    print("PASS actual mouse pointer capture loss; fresh touch works", flush=True)
 
+
+def share_overlap(browser, url):
+    browser.cdp("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    browser.nav(url)
+    browser.tap()
     # Real gameplay: leave the running character alone until an actual collision.
     # All asynchronous share outcomes are controlled locally; no share target,
     # clipboard data, file save or native share sheet leaves the fixture.
@@ -323,6 +362,16 @@ def run_smoke(browser, url):
              (__dashDownloads.length+__dashCopies.length)===1;
     """), 10)
     print("PASS stale controlled share rejection and current positive control", flush=True)
+
+def run_smoke(browser, url):
+    failures = []
+    for check in (positive_touch, scroll_drag, returned_drag, cancelled_touch, capture_loss, share_overlap):
+        try:
+            check(browser, url)
+        except Exception as exc:
+            failures.append(f"{check.__name__}: {exc}")
+            print(f"FAIL {failures[-1]}", flush=True)
+    require(not failures, "\n".join(failures))
 
 
 def main():
