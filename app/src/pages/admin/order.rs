@@ -792,3 +792,47 @@ pub(super) fn Messages(d: DetailCtx) -> impl IntoView {
         </section>
     }
 }
+
+#[cfg(test)]
+mod reviewer_file_choice {
+    use super::{Choice, Pick};
+
+    #[test]
+    fn stale_success_and_failure_cannot_replace_newer_file() {
+        let mut choice = Choice::none();
+        let old = choice.begin(Pick::Preparing("old"));
+        let new = choice.begin(Pick::Preparing("new"));
+        choice.finish(old, Pick::Rejected("old failed".into()));
+        assert!(matches!(choice.pick, Pick::Preparing("new")));
+        choice.finish(new, Pick::Ready {
+            bytes: vec![2],
+            content_type: "image/png",
+            summary: "new".into(),
+        });
+        choice.finish(old, Pick::Ready {
+            bytes: vec![1],
+            content_type: "image/png",
+            summary: "old".into(),
+        });
+        match &choice.pick {
+            Pick::Ready { bytes, summary, .. } => {
+                assert_eq!(bytes, &[2]);
+                assert_eq!(summary, "new");
+            }
+            _ => panic!("new file did not survive old completion"),
+        }
+    }
+
+    #[test]
+    fn clearing_file_invalidates_pending_preparation() {
+        let mut choice = Choice::none();
+        let old = choice.begin(Pick::Preparing("old"));
+        choice.begin(Pick::Empty);
+        choice.finish(old, Pick::Ready {
+            bytes: vec![1],
+            content_type: "image/png",
+            summary: "old".into(),
+        });
+        assert!(matches!(choice.pick, Pick::Empty));
+    }
+}
