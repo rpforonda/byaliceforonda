@@ -71,7 +71,16 @@ macro_rules! race_store {
                 assert_eq!(self.calls.get(), 0);
                 self.calls.set(1);
                 *self.checked.borrow_mut() = w.invoice_enc.map(str::to_owned);
-                self.inner.set_invoice(w.order_id, self.replacement, w.now).await?;
+                let prior_quote = w.invoice_enc.expect("feedback must pass the checked quote");
+                let price = PriceWrite {
+                    order_id: w.order_id,
+                    invoice_enc: self.replacement,
+                    invoice_was: prior_quote,
+                    signature_was: "",
+                    sign_again: None,
+                    now: w.now,
+                };
+                assert!(self.inner.save_prices(&price).await?);
                 self.inner.apply_feedback(w).await
             }
         }
@@ -86,7 +95,8 @@ race_store! {
     fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool>;
     fn set_admin_notes(&self, order_id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
     fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
-    fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
+    fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool>;
+    fn release_invoice(&self, order_id: i64, claimed_at: &str) -> StoreResult<bool>;
     fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
     fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>>;
@@ -105,7 +115,7 @@ race_store! {
     fn proof_meta(&self, proof_id: i64) -> StoreResult<Option<ProofMeta>>;
     fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
     fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
-    fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
+    fn remove_proof(&self, order_id: i64, proof_id: i64, now: &str) -> StoreResult<bool>;
     fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;
     fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>>;
     fn all_messages(&self) -> StoreResult<Vec<MessageRow>>;
@@ -148,14 +158,15 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
     assert_ne!(initial.order.pii.invoice_enc, revised.order.pii.invoice_enc);
     // Restore the first quote so the handler really checks it. The fake store
     // changes it to the valid revised ciphertext immediately before the write.
-    env.store
-        .set_invoice(
-            initial.id,
-            &initial.order.pii.invoice_enc,
-            &initial.updated_at,
-        )
-        .await
-        .unwrap();
+    let first_quote = PriceWrite {
+        order_id: initial.id,
+        invoice_enc: &initial.order.pii.invoice_enc,
+        invoice_was: &revised.order.pii.invoice_enc,
+        signature_was: "",
+        sign_again: None,
+        now: &initial.updated_at,
+    };
+    assert!(env.store.save_prices(&first_quote).await.unwrap());
     let before = order_flow_row(&env, &order).await;
     let proofs = env.store.state.borrow().proofs.clone();
     let messages = env.store.state.borrow().messages.clone();
@@ -401,4 +412,86 @@ async fn rotation_does_not_restore_model_wiped_during_its_write() {
         order_flow_row(&env, &order).await.order.status,
         OrderStatus::Cancelled
     );
+}
+
+#[test]
+fn invoice_handover_distinguishes_acceptance_refusal_and_uncertainty() {
+    use worker_api::confirm::Handover;
+    for (status, expected) in [
+        (Some(200), Handover::Accepted),
+        (Some(400), Handover::Refused),
+        (Some(408), Handover::Unknown),
+        (Some(409), Handover::Unknown),
+        (Some(422), Handover::Refused),
+        (Some(429), Handover::Refused),
+        (Some(500), Handover::Unknown),
+        (None, Handover::Unknown),
+    ] {
+        assert_eq!(Handover::from_answer(status), expected, "{status:?}");
+    }
+}
+
+#[tokio::test]
+async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let initial = order_flow_row(&env, &order).await;
+    let a = "2026-12-02T09:00:00.001Z";
+    let b = "2026-12-02T09:00:00.002Z";
+    assert!(env.store.claim_invoice(initial.id, a, false).await.unwrap());
+    assert!(!env.store.claim_invoice(initial.id, a, true).await.unwrap());
+    assert!(env.store.claim_invoice(initial.id, b, true).await.unwrap());
+    let notices_before = env.notices.0.borrow().len();
+    let ctx = Ctx {
+        store: &env.store,
+        turnstile: &env.turnstile,
+        jwks: &env.jwks,
+        jwks_cache: &env.cache,
+        clock: &env.clock,
+        config: &env.config,
+        notifier: &env.notices,
+        mailer: &env.mails,
+        analytics: Some(&env.store),
+        http: &env.http,
+        origin: "https://site.test",
+    };
+    let failed = |claimed_at: &str| handlers::Job::InvoiceFailed {
+        order_number: order.order_number.clone(),
+        claimed_at: claimed_at.into(),
+    };
+    let unknown = |claimed_at: &str| handlers::Job::InvoiceUnconfirmed {
+        order_number: order.order_number.clone(),
+        claimed_at: claimed_at.into(),
+    };
+
+    for job in [failed(a), unknown(a)] {
+        handlers::run_job(&ctx, job).await.unwrap();
+        assert_eq!(
+            order_flow_row(&env, &order).await.invoice_sent_at.as_deref(),
+            Some(b)
+        );
+        assert_eq!(env.notices.0.borrow().len(), notices_before);
+    }
+
+    handlers::run_job(&ctx, unknown(b)).await.unwrap();
+    assert_eq!(
+        order_flow_row(&env, &order).await.invoice_sent_at.as_deref(),
+        Some(b)
+    );
+    assert_eq!(env.notices.0.borrow().len(), notices_before + 1);
+    assert!(matches!(
+        env.notices.0.borrow().last(),
+        Some(Notice::InvoiceUnconfirmed { order_number }) if order_number == &order.order_number
+    ));
+
+    handlers::run_job(&ctx, failed(b)).await.unwrap();
+    assert!(order_flow_row(&env, &order).await.invoice_sent_at.is_none());
+    assert_eq!(env.notices.0.borrow().len(), notices_before + 2);
+    assert!(matches!(
+        env.notices.0.borrow().last(),
+        Some(Notice::InvoiceFailed { order_number }) if order_number == &order.order_number
+    ));
+    handlers::run_job(&ctx, failed(b)).await.unwrap();
+    handlers::run_job(&ctx, unknown(b)).await.unwrap();
+    assert_eq!(env.notices.0.borrow().len(), notices_before + 2);
 }
