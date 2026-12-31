@@ -73,3 +73,7 @@ jobs:
         run: |
           python3 -I qa/built_headers_test.py --self-test
           python3 -I qa/built_headers_test.py dist
+      # The runner's own Chrome and chromedriver, against dist/ on this machine only.
+      - name: Tests (Cosmic Dash in a browser)
+        timeout-minutes: 5
+        run: python3 -I qa/cosmic_dash_browser_test.py dist
