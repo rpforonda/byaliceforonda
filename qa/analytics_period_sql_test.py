@@ -240,6 +240,9 @@ SETTING_SET = sql_in(BATCH, "INSERT OR REPLACE INTO analytics_settings")
 SETTING_REMOVE = sql_in(BATCH, "DELETE FROM analytics_settings WHERE key = ?1")
 ACCOUNT_REMOVE = sql_in(BATCH, "DELETE FROM analytics_accounts WHERE platform = ?1")
 COLLECTED = re.sub(r"\\\n\s*", " ", re.search(r'const COLLECTED: &str = "([^"]+)"', SOURCE)[1])
+HAS_FIGURES = re.sub(r"\\\n\s*", " ", re.search(r'const HAS_FIGURES: &str = "([^"]+)"', SOURCE)[1])
+FIRST_FIGURES = (sql_in(GUARDED_COLLECTION, "INSERT OR REPLACE INTO analytics_settings")
+                 .replace("{COLLECTED}", COLLECTED).replace("{HAS_FIGURES}", HAS_FIGURES))
 DAYS = sql_in(GUARDED_COLLECTION, "INSERT OR REPLACE INTO analytics_daily").replace("{COLLECTED}", COLLECTED)
 POSTS = sql_in(GUARDED_COLLECTION, "INSERT INTO analytics_posts").replace("{COLLECTED}", COLLECTED)
 AUDIENCE_DELETE = sql_in(GUARDED_COLLECTION, "DELETE FROM analytics_audience").replace("{COLLECTED}", COLLECTED)
@@ -278,6 +281,7 @@ class AnalyticsConnectionSqlTest(unittest.TestCase):
     def collect(self, p, account, signin, daily=True, posts=True, audience=True):
         args = (p, account, p + "_sign_in_id", signin)
         with self.db:
+            self.db.execute(FIRST_FIGURES, (*args, p + "_revision", "+", STAMP))
             if daily:
                 self.db.execute(DAYS, (*args, DAY, STAMP, json.dumps([["followers", 31]])))
             if posts:

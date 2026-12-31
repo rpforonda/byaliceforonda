@@ -5868,10 +5868,10 @@ async fn public_as_of_includes_the_day_of_the_displayed_engagement_rate() {
 }
 
 #[tokio::test]
-async fn public_window_includes_14_day_boundary_but_not_older_figures() {
+async fn public_window_includes_45_day_boundary_but_not_older_figures() {
     let env = TestEnv::new();
     assert_eq!(
-        env.manual("instagram", r#"{"day":"2026-11-17","followers":111}"#)
+        env.manual("instagram", r#"{"day":"2026-10-17","followers":111}"#)
             .await
             .status,
         200
@@ -5880,14 +5880,14 @@ async fn public_window_includes_14_day_boundary_but_not_older_figures() {
     assert_eq!(r.status, 200);
     assert_eq!(r.json_value()["platforms"], json!([]));
     assert_eq!(
-        env.manual("instagram", r#"{"day":"2026-11-18","followers":222}"#)
+        env.manual("instagram", r#"{"day":"2026-10-18","followers":222}"#)
             .await
             .status,
         200
     );
     let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
     let stats: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
-    assert_eq!(stats.as_of.as_deref(), Some("2026-11-18"));
+    assert_eq!(stats.as_of.as_deref(), Some("2026-10-18"));
     assert_eq!(stats.platforms[0].stats[0].value, 222.0);
 }
 
