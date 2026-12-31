@@ -10,7 +10,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
 TAILWIND="$(bash scripts/tailwind.sh)"
 
-# Hashed names let browsers keep these files for a year (public/_headers, /pkg/*):
+# Hashed names let browsers keep these files for a year (the cache rules at the end):
 # a new build gets new names, so nobody runs a stale copy.
 short_hash() { sha256sum "$1" | cut -c1-12; }
 
@@ -55,5 +55,14 @@ mv "$OUT/pkg/app.css" "$OUT/$CSS"
 
 echo "==> prerender pages"
 SITE_BUILD_YEAR="$(date +%Y)" cargo run --profile prerender -p app --features ssr --bin prerender -- "$OUT" "$CSS" "$JS" "$WASM" "$FULL_JS" "$FULL_WASM"
+
+echo "==> cache rules"
+# One rule per built file, never /pkg/*: public/_headers says why.
+{
+  printf '\n# Added by scripts/build.sh: the built files of this version.\n'
+  for file in "$OUT"/pkg/*; do
+    printf '/%s\n  Cache-Control: public, max-age=31536000, immutable\n' "${file#"$OUT"/}"
+  done
+} >> "$OUT/_headers"
 
 echo "Built $OUT/ ($(du -sh "$OUT" | cut -f1)); wasm: $(du -h "$OUT/$WASM" | cut -f1), full: $(du -h "$OUT/$FULL_WASM" | cut -f1)"

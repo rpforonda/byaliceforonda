@@ -20,11 +20,11 @@ use crate::pages::admin_inquiries::{InquiriesPanel, KeyRotation};
 use crate::pages::order_status::{
     MessageList, fmt_date, fmt_date_time, order_rows, proof_state_class,
 };
+use crate::requests::Newest;
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::api::{
-    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, PrintProof, ProofState,
-    fmt_euro, parse_euro,
+    AdminOrderDetail, AdminOrderSummary, InvoiceItem, OrderStatus, ProofState, fmt_euro, parse_euro,
 };
 use orders::form::OrderKind;
 
@@ -114,6 +114,49 @@ enum ListState {
     Failed(String),
 }
 
+/// Where a settings form (prices, filaments, gallery) stands. It can be saved only once what's
+/// stored is on it: saving an empty form would replace the stored list with nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum FormLoad {
+    /// Not opened yet.
+    Closed,
+    Loading,
+    Ready,
+    Failed,
+}
+
+impl FormLoad {
+    /// The form was opened, or "try again" pressed. `true` when that starts loading it: the first
+    /// time, and after a failure.
+    fn begin(&mut self) -> bool {
+        let starts = matches!(self, FormLoad::Closed | FormLoad::Failed);
+        if starts {
+            *self = FormLoad::Loading;
+        }
+        starts
+    }
+
+    /// Whether the form shows what's stored, so that it can be changed and saved.
+    fn is_ready(self) -> bool {
+        self == FormLoad::Ready
+    }
+}
+
+/// "try again", while a settings form couldn't be loaded.
+#[component]
+fn RetryLoad(state: RwSignal<FormLoad>, load: impl Fn() + Copy + Send + 'static) -> impl IntoView {
+    move || {
+        (state.get() == FormLoad::Failed).then(|| {
+            view! {
+                <button type="button" class="order-button-outline compact" on:click=move |_| load()>
+                    "try again"
+                </button>
+            }
+        })
+    }
+}
+
 /// Shared by the page's parts. All signals, so it is `Copy`.
 #[derive(Clone, Copy)]
 pub struct Ctx {
@@ -122,6 +165,9 @@ pub struct Ctx {
     pub(crate) tab: RwSignal<Tab>,
     filter: RwSignal<String>,
     list: RwSignal<ListState>,
+    /// The newest list request: an answer to an older one (another filter) is ignored.
+    #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+    list_request: StoredValue<Newest>,
     /// The open order's number.
     selected: RwSignal<Option<String>>,
     /// Polite announcements for screen readers.
@@ -165,6 +211,7 @@ pub fn Page() -> impl IntoView {
         tab: RwSignal::new(Tab::Orders),
         filter: RwSignal::new(String::new()),
         list: RwSignal::new(ListState::Loading),
+        list_request: StoredValue::new(Newest::default()),
         selected: RwSignal::new(None),
         notice: RwSignal::new(String::new()),
         reload: RwSignal::new(0),
@@ -358,4 +405,28 @@ fn OrderTable(ctx: Ctx, orders: Vec<AdminOrderSummary>) -> impl IntoView {
 #[cfg(feature = "hydrate")]
 pub(crate) fn confirm(text: &str) -> bool {
     window().confirm_with_message(text).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod reviewer_form_load {
+    use super::FormLoad;
+
+    #[test]
+    fn save_is_never_enabled_before_success_and_failed_load_can_retry() {
+        let mut state = FormLoad::Closed;
+        assert!(!state.is_ready());
+        assert!(state.begin());
+        assert_eq!(state, FormLoad::Loading);
+        assert!(!state.is_ready());
+        assert!(!state.begin());
+        state = FormLoad::Failed;
+        assert!(!state.is_ready());
+        assert!(state.begin());
+        assert_eq!(state, FormLoad::Loading);
+        assert!(!state.is_ready());
+        state = FormLoad::Ready;
+        assert!(state.is_ready());
+        assert!(!state.begin());
+        assert!(state.is_ready());
+    }
 }
