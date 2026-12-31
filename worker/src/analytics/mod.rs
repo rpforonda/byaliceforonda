@@ -146,11 +146,11 @@ pub async fn admin(ctx: &Ctx<'_>, req: &ApiRequest, m: &str, segs: &[&str]) -> R
             Ok(callback(ctx, req, platform(p)?).await)
         }
         ("POST", [p, "switch"]) => {
-            switch::confirm(ctx, db(ctx)?, platform(p)?).await?;
+            switch::confirm(ctx, db(ctx)?, req, platform(p)?).await?;
             Ok(json(200, &admin_view(ctx).await?))
         }
         ("DELETE", [p, "switch"]) => {
-            switch::cancel(db(ctx)?, platform(p)?).await?;
+            switch::cancel(ctx, db(ctx)?, req, platform(p)?).await?;
             Ok(json(200, &admin_view(ctx).await?))
         }
         ("DELETE", [p]) => {
@@ -356,16 +356,17 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         return Ok(Connected::Held);
     }
     save_secret(ctx, store, p, &token).await?;
+    let account = AccountRow {
+        platform: p,
+        account_id: account.id,
+        username: account.username,
+        source: "api".into(),
+        connected_at: rfc3339(now),
+        last_sync_at: None,
+        last_error: String::new(),
+    };
     store
-        .put_analytics_account(&AccountRow {
-            platform: p,
-            account_id: account.id,
-            username: account.username,
-            source: "api".into(),
-            connected_at: rfc3339(now),
-            last_sync_at: None,
-            last_error: String::new(),
-        })
+        .put_analytics_account(&account)
         .await
         .map_err(|e| e.to_string())?;
     // The account row says whose the figures are now, and an earlier question is settled.
@@ -375,7 +376,7 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
             .await
             .map_err(|e| e.to_string())?;
     }
-    sync_platform(ctx, store, p).await;
+    sync_account(ctx, store, &account).await;
     Ok(Connected::Yes)
 }
 
@@ -519,20 +520,38 @@ pub async fn sync_all(ctx: &Ctx<'_>) -> R<()> {
     let store = db(ctx)?;
     for acct in store.analytics_accounts().await.map_err(store_err)? {
         if acct.source == "api" {
-            sync_platform(ctx, store, acct.platform).await;
+            sync_account(ctx, store, &acct).await;
         }
     }
     Ok(())
 }
 
-async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
+/// Collects a connected account's snapshot. `account` is its row as read before the sign-in is:
+/// if another account takes over meanwhile, what was collected is dropped.
+async fn sync_account(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, account: &AccountRow) {
+    let p = account.platform;
     let now = ctx.clock.now_ms();
-    let result = match p {
-        Platform::Instagram => sync_instagram(ctx, store, now).await,
-        Platform::Tiktok => sync_tiktok(ctx, store, now).await,
+    let collected = match p {
+        Platform::Instagram => collect_instagram(ctx, store, now).await,
+        Platform::Tiktok => collect_tiktok(ctx, store, now).await,
     };
-    let (collected, problem) = match result {
-        Ok(warnings) => (Some(rfc3339(now)), warnings.join(" ")),
+    let stored = match collected {
+        Ok((figures, warnings)) => store
+            .store_figures(account, &figures, &utc_date(now), &rfc3339(now))
+            .await
+            .map(|stored| (stored, warnings))
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    let (collected, problem) = match stored {
+        Ok((true, warnings)) => (Some(rfc3339(now)), warnings.join(" ")),
+        Ok((false, _)) => {
+            log(&format!(
+                "analytics {}: the connection changed during the collection, nothing stored",
+                p.key()
+            ));
+            return;
+        }
         Err(e) => (None, e),
     };
     if !problem.is_empty() {
@@ -540,7 +559,7 @@ async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
     }
     let problem: String = problem.chars().take(500).collect();
     if let Err(e) = store
-        .set_analytics_sync(p, collected.as_deref(), &problem)
+        .set_analytics_sync(account, collected.as_deref(), &problem)
         .await
     {
         log(&format!("analytics {}: {e}", p.key()));
@@ -548,12 +567,12 @@ async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
 }
 
 /// Fails on what makes the snapshot useless (no token, no profile); anything else becomes a
-/// warning and the rest is still stored.
-async fn sync_instagram(
+/// warning and the rest is still collected.
+async fn collect_instagram(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
     now: i64,
-) -> Result<Vec<String>, String> {
+) -> Result<(Figures, Vec<String>), String> {
     let mut warnings = Vec::new();
     let (stored, value) = load_secret(ctx, store, &key(Platform::Instagram, "token"))
         .await?
@@ -575,8 +594,6 @@ async fn sync_instagram(
     let http = ctx.http;
     let profile = instagram::profile(http, t).await?;
     let user = profile.user_id.clone();
-    let today = utc_date(now);
-    let stamp = rfc3339(now);
 
     let mut vals: Vec<(String, f64)> = [
         (metric::FOLLOWERS, profile.followers),
@@ -612,10 +629,11 @@ async fn sync_instagram(
         }
         Err(e) => warnings.push(format!("28-day figures: {e}")),
     }
-    store
-        .put_daily(Platform::Instagram, &today, &vals, "api", &stamp)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut figures = Figures {
+        username: profile.username,
+        daily: vec![(utc_date(now), vals)],
+        ..Default::default()
+    };
 
     // Yesterday's own reach and views, for the charts (today's are still counting).
     let day_start = until.div_euclid(86_400) * 86_400;
@@ -635,17 +653,13 @@ async fn sync_instagram(
                     Some((m.to_string(), v))
                 })
                 .collect();
-            store
-                .put_daily(Platform::Instagram, &yesterday, &day, "api", &stamp)
-                .await
-                .map_err(|e| e.to_string())?;
+            figures.daily.push((yesterday, day));
         }
         Err(e) => warnings.push(format!("Daily reach: {e}")),
     }
 
     match instagram::recent_media(http, t, 25).await {
         Ok(media) => {
-            let mut posts = Vec::with_capacity(media.len());
             let mut insight_error = None;
             for (i, m) in media.into_iter().enumerate() {
                 let mut metrics: Vec<(String, f64)> = Vec::new();
@@ -659,7 +673,7 @@ async fn sync_instagram(
                     metrics.extend(m.like_count.map(|v| ("likes".to_string(), v)));
                     metrics.extend(m.comments_count.map(|v| ("comments".to_string(), v)));
                 }
-                posts.push(PostRow {
+                figures.posts.push(PostRow {
                     post_id: m.id,
                     kind: m.media_type,
                     posted_at: m.timestamp,
@@ -671,18 +685,15 @@ async fn sync_instagram(
             if let Some(e) = insight_error {
                 warnings.push(format!("Post insights: {e}"));
             }
-            store
-                .put_posts(Platform::Instagram, &posts, &stamp)
-                .await
-                .map_err(|e| e.to_string())?;
         }
         Err(e) => warnings.push(format!("Recent posts: {e}")),
     }
 
-    let mut audience = Vec::new();
     for b in BREAKDOWNS {
         match instagram::demographics(http, t, &user, b).await {
-            Ok(rows) => audience.extend(rows.into_iter().map(|(k, v)| (b.to_string(), k, v))),
+            Ok(rows) => figures
+                .audience
+                .extend(rows.into_iter().map(|(k, v)| (b.to_string(), k, v))),
             // Instagram has no demographics for accounts under 100 followers; not a fault.
             Err(_) if profile.followers.is_some_and(|f| f < 100.0) => break,
             Err(e) => {
@@ -691,39 +702,17 @@ async fn sync_instagram(
             }
         }
     }
-    if !audience.is_empty() {
-        store
-            .put_audience(Platform::Instagram, &today, &audience)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    if !profile.username.is_empty()
-        && let Some(mut acct) = store
-            .analytics_accounts()
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|a| a.platform == Platform::Instagram)
-        && acct.username != profile.username
-    {
-        acct.username = profile.username;
-        store
-            .put_analytics_account(&acct)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
     warnings.dedup();
-    Ok(warnings)
+    Ok((figures, warnings))
 }
 
 /// TikTok gives account totals and per-video lifetime counts; the 28-day figures are the sums over
 /// videos posted in the last 28 days.
-async fn sync_tiktok(
+async fn collect_tiktok(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
     now: i64,
-) -> Result<Vec<String>, String> {
+) -> Result<(Figures, Vec<String>), String> {
     let mut warnings = Vec::new();
     let app = ctx
         .config
@@ -752,8 +741,6 @@ async fn sync_tiktok(
     let t = token.access_token.as_str();
     let http = ctx.http;
     let profile = tiktok::profile(http, t).await?;
-    let today = utc_date(now);
-    let stamp = rfc3339(now);
 
     let mut vals: Vec<(String, f64)> = [
         (metric::FOLLOWERS, profile.followers),
@@ -768,6 +755,7 @@ async fn sync_tiktok(
     let secs = now / 1000;
     let history_since = secs - HISTORY_DAYS * 86_400;
     let period_since = secs - i64::from(PERIOD_DAYS) * 86_400;
+    let mut posts = Vec::new();
     match tiktok::videos_since(http, t, history_since).await {
         Ok(videos) => {
             let recent = videos.iter().filter(|v| v.create_time >= period_since);
@@ -780,7 +768,7 @@ async fn sync_tiktok(
             vals.push((metric::VIEWS_28D.into(), views));
             vals.push((metric::INTERACTIONS_28D.into(), inter));
             vals.push((metric::PERIOD.into(), f64::from(PERIOD_DAYS)));
-            let posts: Vec<PostRow> = videos
+            posts = videos
                 .into_iter()
                 .map(|v| PostRow {
                     post_id: v.id,
@@ -799,34 +787,16 @@ async fn sync_tiktok(
                     .collect(),
                 })
                 .collect();
-            store
-                .put_posts(Platform::Tiktok, &posts, &stamp)
-                .await
-                .map_err(|e| e.to_string())?;
         }
         Err(e) => warnings.push(format!("Videos: {e}")),
     }
-    store
-        .put_daily(Platform::Tiktok, &today, &vals, "api", &stamp)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    if !profile.username.is_empty()
-        && let Some(mut acct) = store
-            .analytics_accounts()
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|a| a.platform == Platform::Tiktok)
-        && acct.username != profile.username
-    {
-        acct.username = profile.username;
-        store
-            .put_analytics_account(&acct)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(warnings)
+    let figures = Figures {
+        username: profile.username,
+        daily: vec![(utc_date(now), vals)],
+        posts,
+        audience: Vec::new(),
+    };
+    Ok((figures, warnings))
 }
 
 // ---- views -------------------------------------------------------------------------------------

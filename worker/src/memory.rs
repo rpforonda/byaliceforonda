@@ -2,7 +2,7 @@
 //! order numbers, newest-first lists).
 
 use crate::analytics::store::{
-    AccountRow, AnalyticsStore, DailyValue, PostRow, SwitchWrite, superseded,
+    AccountRow, AnalyticsStore, DailyValue, Figures, PostRow, SwitchWrite, superseded,
 };
 use crate::store::*;
 use async_trait::async_trait;
@@ -680,6 +680,14 @@ impl Store for MemoryStore {
     }
 }
 
+/// Whether a platform's row is still the connection that `account` was read from.
+fn still_connected(row: &AccountRow, account: &AccountRow) -> bool {
+    row.platform == account.platform
+        && row.account_id == account.account_id
+        && row.connected_at == account.connected_at
+        && row.source == "api"
+}
+
 #[async_trait(?Send)]
 impl AnalyticsStore for MemoryStore {
     async fn analytics_accounts(&self) -> StoreResult<Vec<AccountRow>> {
@@ -716,7 +724,7 @@ impl AnalyticsStore for MemoryStore {
     }
     async fn set_analytics_sync(
         &self,
-        platform: Platform,
+        account: &AccountRow,
         collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()> {
@@ -725,7 +733,7 @@ impl AnalyticsStore for MemoryStore {
             .analytics
             .accounts
             .iter_mut()
-            .find(|a| a.platform == platform)
+            .find(|a| still_connected(a, account))
         {
             if let Some(at) = collected_at {
                 a.last_sync_at = Some(at.into());
@@ -733,6 +741,36 @@ impl AnalyticsStore for MemoryStore {
             a.last_error = error.into();
         }
         Ok(())
+    }
+    async fn store_figures(
+        &self,
+        account: &AccountRow,
+        figures: &Figures,
+        _day: &str,
+        now: &str,
+    ) -> StoreResult<bool> {
+        let p = account.platform;
+        {
+            let mut s = self.state.borrow_mut();
+            let a = &mut s.analytics;
+            let Some(row) = a.accounts.iter_mut().find(|a| still_connected(a, account)) else {
+                return Ok(false);
+            };
+            if !figures.username.is_empty() {
+                row.username = figures.username.clone();
+            }
+            a.audience.retain(|(platform, b, ..)| {
+                *platform != p || !figures.audience.iter().any(|(new, ..)| new == b)
+            });
+            for (b, k, v) in &figures.audience {
+                a.audience.push((p, b.clone(), k.clone(), *v));
+            }
+        }
+        for (day, values) in &figures.daily {
+            self.put_daily(p, day, values, "api", now).await?;
+        }
+        self.put_posts(p, &figures.posts, now).await?;
+        Ok(true)
     }
     async fn put_daily(
         &self,
@@ -809,23 +847,6 @@ impl AnalyticsStore for MemoryStore {
             .collect();
         v.sort_by(|a, b| b.posted_at.cmp(&a.posted_at));
         Ok(v)
-    }
-    async fn put_audience(
-        &self,
-        platform: Platform,
-        _day: &str,
-        rows: &[(String, String, f64)],
-    ) -> StoreResult<()> {
-        let mut s = self.state.borrow_mut();
-        s.analytics
-            .audience
-            .retain(|(p, b, ..)| *p != platform || !rows.iter().any(|(new, ..)| new == b));
-        for (b, k, v) in rows {
-            s.analytics
-                .audience
-                .push((platform, b.clone(), k.clone(), *v));
-        }
-        Ok(())
     }
     async fn audience(&self, platform: Platform) -> StoreResult<Vec<(String, String, f64)>> {
         Ok(self

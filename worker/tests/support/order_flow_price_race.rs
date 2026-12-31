@@ -40,7 +40,7 @@ race_store! {
     fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>>;
     fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool>;
     fn set_admin_notes(&self, order_id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
-    fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
+    fn replace_order_pii(&self, order_id: i64, old: &OrderPii, new: &OrderPii) -> StoreResult<bool>;
     fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
     fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
@@ -62,7 +62,7 @@ race_store! {
     fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
     fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
     fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
-    fn set_proof_crypto(&self, proof_id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()>;
+    fn replace_proof_crypto(&self, proof_id: i64, old_len: usize, note_enc: &str, data_enc: &[u8]) -> StoreResult<bool>;
     fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;
     fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>>;
     fn all_messages(&self) -> StoreResult<Vec<MessageRow>>;
@@ -72,7 +72,7 @@ race_store! {
     fn list_inquiries(&self, status: Option<InquiryStatus>) -> StoreResult<Vec<InquiryRow>>;
     fn set_inquiry_status(&self, id: i64, status: InquiryStatus, now: &str) -> StoreResult<()>;
     fn set_inquiry_admin_notes(&self, id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
-    fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()>;
+    fn replace_inquiry_pii(&self, id: i64, old: &InquiryPii, new: &InquiryPii) -> StoreResult<bool>;
     fn delete_order(&self, order_id: i64) -> StoreResult<()>;
     fn delete_inquiry(&self, id: i64) -> StoreResult<()>;
     fn purge(&self, before: &PurgeBefore) -> StoreResult<PurgeReport>;

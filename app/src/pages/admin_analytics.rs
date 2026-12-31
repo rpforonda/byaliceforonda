@@ -261,6 +261,8 @@ fn SwitchAccount(a: ACtx, platform: Platform, switch: AccountSwitch) -> impl Int
         "You signed in to {label} as {to}, but the figures here are from {from}. Two accounts \
          can't share one card: switching deletes the stored figures and starts with {to}'s."
     );
+    #[cfg(feature = "hydrate")]
+    let proposal = StoredValue::new(switch.proposal);
     let warning = format!("Delete every stored {label} figure from {from}? This can't be undone.");
     view! {
         <div class="order-error mt-3" role="alert">
@@ -272,7 +274,7 @@ fn SwitchAccount(a: ACtx, platform: Platform, switch: AccountSwitch) -> impl Int
                     disabled=move || a.busy.get()
                     on:click=move |_| {
                         #[cfg(feature = "hydrate")]
-                        net::keep_account(a, platform);
+                        net::keep_account(a, platform, proposal.get_value());
                     }
                 >
                     {format!("keep {from}")}
@@ -284,7 +286,7 @@ fn SwitchAccount(a: ACtx, platform: Platform, switch: AccountSwitch) -> impl Int
                     on:click=move |_| {
                         #[cfg(feature = "hydrate")]
                         if super::admin::confirm(&warning) {
-                            net::switch_account(a, platform);
+                            net::switch_account(a, platform, proposal.get_value());
                         }
                         #[cfg(not(feature = "hydrate"))]
                         let _ = &warning;
@@ -665,7 +667,9 @@ mod net {
     use gloo_net::http::Request;
     use leptos::prelude::*;
     use leptos::task::spawn_local;
-    use orders::analytics::{AdminAnalytics, ConnectUrl, ImportResult, ManualFigures, Platform};
+    use orders::analytics::{
+        AdminAnalytics, ConnectUrl, ImportResult, ManualFigures, Platform, SwitchAnswer,
+    };
 
     const URL: &str = "/api/admin/analytics";
 
@@ -716,21 +720,23 @@ mod net {
     }
 
     /// Keeps the stored figures and forgets the other account's sign-in.
-    pub(super) fn keep_account(a: ACtx, p: Platform) {
+    pub(super) fn keep_account(a: ACtx, p: Platform, proposal: String) {
         a.busy.set(true);
         spawn_local(async move {
             let url = format!("{URL}/{}/switch", p.key());
-            let r = run::<AdminAnalytics>(Request::delete(&url).build()).await;
+            let answer = SwitchAnswer { proposal };
+            let r = run::<AdminAnalytics>(Request::delete(&url).json(&answer)).await;
             after(a, r, "Nothing changed. The figures stay.");
         });
     }
 
     /// Deletes the stored figures and connects the other account.
-    pub(super) fn switch_account(a: ACtx, p: Platform) {
+    pub(super) fn switch_account(a: ACtx, p: Platform, proposal: String) {
         a.busy.set(true);
         spawn_local(async move {
             let url = format!("{URL}/{}/switch", p.key());
-            let r = run::<AdminAnalytics>(Request::post(&url).build()).await;
+            let answer = SwitchAnswer { proposal };
+            let r = run::<AdminAnalytics>(Request::post(&url).json(&answer)).await;
             after(a, r, "Switched. The figures are from the new account now.");
         });
     }
