@@ -667,3 +667,102 @@ async fn invoice_does_not_queue_after_claim_is_cancelled_or_overtaken() {
         }
     }
 }
+
+#[tokio::test]
+async fn failed_or_stopped_manual_resend_preserves_earlier_delivery_coverage() {
+    for failed_job in [true, false] {
+        let mut env = TestEnv::new();
+        env.config.seller = Some(order_flow_seller());
+        let order = env.place().await;
+        let save = || update_mail_quote(&order, "Synthetic banner", Some(OrderStatus::InProgress));
+        assert_eq!(env.admin(save()).await.status, 200);
+        let a = order_flow_row(&env, &order).await;
+        let attempt_a = a.invoice_attempt.as_deref().unwrap();
+        assert!(a.invoice_sent_at.is_some());
+        assert_eq!(sequence_invoice_events(&env).1, 1);
+        let b = "reviewer-resend-b";
+        if failed_job {
+            assert_eq!(env.admin(ApiRequest::new(
+                "POST",
+                &format!("/api/admin/orders/{}/invoice", order.order_number)
+            )).await.status, 200);
+        } else {
+            assert!(env.store.claim_invoice(a.id, b, "2026-12-02T09:00:00Z", true).await.unwrap());
+        }
+        let current = order_flow_row(&env, &order).await;
+        let attempt_b = current.invoice_attempt.as_deref().unwrap();
+        assert_ne!(attempt_a, attempt_b);
+        let ctx = Ctx {
+            store: &env.store,
+            turnstile: &env.turnstile,
+            jwks: &env.jwks,
+            jwks_cache: &env.cache,
+            clock: &env.clock,
+            config: &env.config,
+            notifier: &env.notices,
+            mailer: &env.mails,
+            analytics: Some(&env.store),
+            http: &env.http,
+            origin: "https://site.test",
+        };
+        if failed_job {
+            handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
+                order_number: order.order_number.clone(),
+                attempt: attempt_b.into(),
+            }).await.unwrap();
+        } else {
+            assert!(env.store.release_invoice(a.id, attempt_b).await.unwrap());
+        }
+        let restored = order_flow_row(&env, &order).await;
+        assert_eq!(restored.invoice_attempt, a.invoice_attempt);
+        assert_eq!(restored.invoice_sent_at, a.invoice_sent_at);
+        let mailed = sequence_invoice_events(&env).1;
+        assert_eq!(env.admin(save()).await.status, 200);
+        assert_eq!(sequence_invoice_events(&env).1, mailed);
+        handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
+            order_number: order.order_number.clone(),
+            attempt: attempt_b.into(),
+        }).await.unwrap();
+        assert_eq!(order_flow_row(&env, &order).await.invoice_attempt, a.invoice_attempt);
+        assert!(!env.store.claim_invoice(a.id, "auto-c", "2026-12-02T09:00:00Z", false).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn late_failure_of_earlier_attempt_cannot_be_restored_after_resend_fails() {
+    let env = TestEnv::new();
+    let order = env.place().await;
+    let id = order_flow_row(&env, &order).await.id;
+    let at = "2026-12-02T09:00:00Z";
+    assert!(env.store.claim_invoice(id, "a", at, false).await.unwrap());
+    assert!(env.store.claim_invoice(id, "b", at, true).await.unwrap());
+    let ctx = Ctx {
+        store: &env.store,
+        turnstile: &env.turnstile,
+        jwks: &env.jwks,
+        jwks_cache: &env.cache,
+        clock: &env.clock,
+        config: &env.config,
+        notifier: &env.notices,
+        mailer: &env.mails,
+        analytics: Some(&env.store),
+        http: &env.http,
+        origin: "https://site.test",
+    };
+    for attempt in ["a", "b"] {
+        handlers::run_job(&ctx, handlers::Job::InvoiceFailed {
+            order_number: order.order_number.clone(),
+            attempt: attempt.into(),
+        }).await.unwrap();
+        let row = order_flow_row(&env, &order).await;
+        if attempt == "a" {
+            assert_eq!(row.invoice_attempt.as_deref(), Some("b"));
+        } else {
+            assert!(row.invoice_sent_at.is_none());
+        }
+    }
+    assert!(env.store.claim_invoice(id, "c", at, false).await.unwrap());
+    assert!(!env.store.release_invoice(id, "a").await.unwrap());
+    assert!(!env.store.release_invoice(id, "b").await.unwrap());
+    assert_eq!(order_flow_row(&env, &order).await.invoice_attempt.as_deref(), Some("c"));
+}
