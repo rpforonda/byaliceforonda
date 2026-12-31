@@ -34,6 +34,18 @@ pub struct DailyValue {
     pub value: f64,
 }
 
+/// What one collection found. See [`AnalyticsStore::store_figures`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Figures {
+    /// The account's username by now, empty when the platform didn't give it.
+    pub username: String,
+    /// (day, values)
+    pub daily: Vec<(String, Vec<(String, f64)>)>,
+    pub posts: Vec<PostRow>,
+    /// (breakdown, bucket, value). The breakdowns it has replace the stored ones.
+    pub audience: Vec<(String, String, f64)>,
+}
+
 /// Another account takes over a platform. See [`AnalyticsStore::switch_analytics_account`].
 #[derive(Debug, Clone)]
 pub struct SwitchWrite<'a> {
@@ -57,14 +69,26 @@ pub trait AnalyticsStore {
     /// place, all together or not at all. `false`, having changed nothing, when the held sign-in
     /// is gone or another one took its place.
     async fn switch_analytics_account(&self, w: &SwitchWrite<'_>) -> StoreResult<bool>;
-    /// Records a collection: when, if it stored anything (a failed one keeps the last time), and
-    /// its problem ("" when it worked).
+    /// Records a collection of `account`: when, if it stored anything (a failed one keeps the last
+    /// time), and its problem ("" when it worked). Changes nothing when the platform was
+    /// disconnected or connected again since `account` was read.
     async fn set_analytics_sync(
         &self,
-        platform: Platform,
+        account: &AccountRow,
         collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()>;
+    /// Stores what a collection of `account` found on `day`, all together or not at all. `false`,
+    /// having written nothing, when the platform was disconnected or connected again since
+    /// `account` was read: the figures may be another account's by now. A stored figure is
+    /// replaced or kept as in [`put_daily`](Self::put_daily) and [`put_posts`](Self::put_posts).
+    async fn store_figures(
+        &self,
+        account: &AccountRow,
+        figures: &Figures,
+        day: &str,
+        now: &str,
+    ) -> StoreResult<bool>;
     /// Stores one day's values; a value already stored for that day and metric is replaced.
     /// When the values set a period other than the day's stored one, the day's other period
     /// figures are removed in the same write (see [`superseded`]), and their names returned.
@@ -104,14 +128,7 @@ pub trait AnalyticsStore {
     async fn put_posts(&self, platform: Platform, posts: &[PostRow], now: &str) -> StoreResult<()>;
     /// Posts published on or after `from`, newest first.
     async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>>;
-    /// Replaces the breakdowns `rows` has, and keeps the platform's others: (breakdown, bucket,
-    /// value).
-    async fn put_audience(
-        &self,
-        platform: Platform,
-        day: &str,
-        rows: &[(String, String, f64)],
-    ) -> StoreResult<()>;
+    /// The stored audience: (breakdown, bucket, value).
     async fn audience(&self, platform: Platform) -> StoreResult<Vec<(String, String, f64)>>;
     /// Connection state (encrypted tokens, sign-in states).
     async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>>;

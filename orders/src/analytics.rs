@@ -15,9 +15,9 @@
 //!   body → [`ImportResult`]
 //! - `POST /api/admin/analytics/{platform}/manual` [`ManualFigures`] → [`ImportResult`]
 //!   (figures typed in, with the period they cover)
-//! - `POST /api/admin/analytics/{platform}/switch` → [`AdminAnalytics`] (deletes the stored
+//! - `POST /api/admin/analytics/{platform}/switch` [`SwitchAnswer`] → [`AdminAnalytics`] (deletes the stored
 //!   figures and connects the account in [`AdminPlatform::switch`])
-//! - `DELETE /api/admin/analytics/{platform}/switch` → [`AdminAnalytics`] (keeps the stored
+//! - `DELETE /api/admin/analytics/{platform}/switch` [`SwitchAnswer`] → [`AdminAnalytics`] (keeps the stored
 //!   figures and forgets that account's sign-in)
 //! - `DELETE /api/admin/analytics/{platform}` → [`AdminAnalytics`] (forgets the connection and
 //!   its token; collected numbers stay)
@@ -361,6 +361,15 @@ pub struct AccountSwitch {
     pub from: String,
     /// The account that signed in.
     pub to: String,
+    /// Names this very sign-in. The admin's answer carries it, so that an answer to an older
+    /// question can't decide about another account that signed in since.
+    pub proposal: String,
+}
+
+/// The admin's answer to an [`AccountSwitch`]: the body of both `/switch` calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchAnswer {
+    pub proposal: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -35,6 +35,8 @@ impl Identity {
 /// A sign-in that waits for the admin's decision, as stored (encrypted) under "pending".
 #[derive(Serialize, Deserialize)]
 struct Held {
+    /// Random, new for each sign-in. See [`AccountSwitch::proposal`].
+    proposal: String,
     account: Identity,
     token: serde_json::Value,
 }
@@ -84,7 +86,13 @@ pub(super) async fn hold(
     account: Identity,
     token: serde_json::Value,
 ) -> Result<(), String> {
-    let held = serde_json::to_value(Held { account, token }).map_err(|e| e.to_string())?;
+    let proposal = crypto::hex(&crypto::random_bytes::<16>().map_err(|e| e.to_string())?);
+    let held = serde_json::to_value(Held {
+        proposal,
+        account,
+        token,
+    })
+    .map_err(|e| e.to_string())?;
     store
         .set_analytics_setting(&key(p, "pending"), &encrypt_secret(ctx, &held)?, &ctx.now())
         .await
@@ -120,7 +128,33 @@ pub(super) async fn question(
     Ok(Some(AccountSwitch {
         from: from.map(|o| o.username).unwrap_or_default(),
         to: held.account.username,
+        proposal: held.proposal,
     }))
+}
+
+/// The waiting sign-in that the admin's answer is about. 409 when it's gone, or another one took
+/// its place since the page asked.
+async fn answered(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    req: &ApiRequest,
+    p: Platform,
+) -> R<(String, Held)> {
+    let answer: SwitchAnswer = serde_json::from_slice(&req.body)
+        .map_err(|_| error(400, "We couldn't read the answer. Reload the page."))?;
+    held(ctx, store, p)
+        .await
+        .map_err(|e| internal("waiting sign-in", e))?
+        .filter(|(_, held)| held.proposal == answer.proposal)
+        .ok_or_else(settled)
+}
+
+fn settled() -> ApiResponse {
+    error(
+        409,
+        "This question was settled or changed in the meantime. Nothing was done. Reload the page \
+         and check it first.",
+    )
 }
 
 /// Forgets the platform's sign-ins. The figures stay, and so does whose they are.
@@ -143,38 +177,42 @@ pub(super) async fn disconnect(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Pla
 }
 
 /// The admin keeps the stored figures: the waiting sign-in is forgotten.
-pub(super) async fn cancel(store: &dyn AnalyticsStore, p: Platform) -> R<()> {
-    store
-        .delete_analytics_setting(&key(p, "pending"))
+pub(super) async fn cancel(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    req: &ApiRequest,
+    p: Platform,
+) -> R<()> {
+    let (stored, _) = answered(ctx, store, req, p).await?;
+    let forgotten = store
+        .consume_analytics_setting(&key(p, "pending"), &stored)
         .await
-        .map_err(store_err)
+        .map_err(store_err)?;
+    if forgotten { Ok(()) } else { Err(settled()) }
 }
 
 /// The admin switches: the stored figures go, the waiting account is connected, and its first
 /// figures are collected.
-pub(super) async fn confirm(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) -> R<()> {
-    let gone = || {
-        error(
-            409,
-            "No other account is waiting to be connected. Reload the page and check it first.",
-        )
-    };
-    let (stored, held) = held(ctx, store, p)
-        .await
-        .map_err(|e| internal("waiting sign-in", e))?
-        .ok_or_else(gone)?;
+pub(super) async fn confirm(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    req: &ApiRequest,
+    p: Platform,
+) -> R<()> {
+    let (stored, held) = answered(ctx, store, req, p).await?;
     let token = encrypt_secret(ctx, &held.token).map_err(|e| internal("sign-in", e))?;
+    let account = AccountRow {
+        platform: p,
+        account_id: held.account.id,
+        username: held.account.username,
+        source: "api".into(),
+        connected_at: ctx.now(),
+        last_sync_at: None,
+        last_error: String::new(),
+    };
     let switched = store
         .switch_analytics_account(&SwitchWrite {
-            account: &AccountRow {
-                platform: p,
-                account_id: held.account.id,
-                username: held.account.username,
-                source: "api".into(),
-                connected_at: ctx.now(),
-                last_sync_at: None,
-                last_error: String::new(),
-            },
+            account: &account,
             held: (&key(p, "pending"), &stored),
             token: (&key(p, "token"), &token),
             owner_key: &key(p, "figures_of"),
@@ -183,8 +221,8 @@ pub(super) async fn confirm(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platfo
         .await
         .map_err(store_err)?;
     if !switched {
-        return Err(gone());
+        return Err(settled());
     }
-    sync_platform(ctx, store, p).await;
+    sync_account(ctx, store, &account).await;
     Ok(())
 }
