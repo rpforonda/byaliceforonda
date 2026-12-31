@@ -302,7 +302,8 @@ async fn rotation_reencrypts_both_platform_signins() {
     let mut env = TestEnv::new();
     let old_key = ring("1", 1);
     let ig = r#"{"t":"synthetic-ig","exp":123,"got":1}"#;
-    let tt = r#"{"t":"synthetic-tt","exp":123,"r":"synthetic-refresh","rexp":321,"id":"synthetic-id"}"#;
+    let tt =
+        r#"{"t":"synthetic-tt","exp":123,"r":"synthetic-refresh","rexp":321,"id":"synthetic-id"}"#;
     for (key, plain) in [("instagram_token", ig), ("tiktok_token", tt)] {
         env.store
             .set_analytics_setting(key, &old_key.encrypt(plain).unwrap(), "old")
@@ -310,7 +311,9 @@ async fn rotation_reencrypts_both_platform_signins() {
             .unwrap();
     }
     env.config.keyring = Some(ring("2", 9).with_previous("1", &test_key(1)).unwrap());
-    let r = env.admin(ApiRequest::new("POST", "/api/admin/rotate-keys")).await;
+    let r = env
+        .admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
+        .await;
     assert_eq!(r.status, 200);
     let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
     assert!(report.done);
@@ -369,13 +372,33 @@ async fn rotation_does_not_restore_model_wiped_during_its_write() {
     assert_eq!(race.wipe_calls.get(), 1);
     assert_eq!(report.proofs, 0);
     assert!(!report.done);
-    assert!(env.store.proof_data(model).await.unwrap().unwrap().is_empty());
-    assert_eq!(order_flow_row(&env, &order).await.order.status, OrderStatus::Cancelled);
+    assert!(
+        env.store
+            .proof_data(model)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::Cancelled
+    );
 
     let r = env.admin(rotate()).await;
     assert_eq!(r.status, 200);
     let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
     assert!(report.done);
-    assert!(env.store.proof_data(model).await.unwrap().unwrap().is_empty());
-    assert_eq!(order_flow_row(&env, &order).await.order.status, OrderStatus::Cancelled);
+    assert!(
+        env.store
+            .proof_data(model)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::Cancelled
+    );
 }
