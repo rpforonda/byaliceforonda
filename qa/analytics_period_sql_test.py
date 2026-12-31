@@ -342,5 +342,112 @@ class AnalyticsConnectionSqlTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT breakdown,bucket,value FROM analytics_audience ORDER BY 1").fetchall(),
                          [("age","25-34",12),("city","A",3)])
 
+
+    def finish_attempt(self, p, was, revision, attempt, result):
+        """Replay D1's two checks followed by the relevant settings/account writes."""
+        try:
+            with self.db:
+                self.db.execute(CONNECTION_GUARD, (p + "_revision", was))
+                self.db.execute(CONNECTION_GUARD, (p + "_oauth_state", attempt))
+                if result == "connected":
+                    self.db.execute(ACCOUNT_SET, (p, "B", "B", "api", STAMP, None, ""))
+                    for key, value in (("sign_in_id", "sb"), ("token", "tb")):
+                        self.db.execute(SETTING_SET, (p + "_" + key, value, STAMP))
+                    self.db.execute(SETTING_REMOVE, (p + "_pending",))
+                    self.db.execute(SETTING_REMOVE, (p + "_figures_of",))
+                elif result == "held":
+                    self.db.execute(SETTING_SET, (p + "_pending", "proposal-B", STAMP))
+                elif result == "failed":
+                    self.db.execute(SETTING_SET, (p + "_connect_error", "current failure", STAMP))
+                else:
+                    raise AssertionError(result)
+                if result != "failed":
+                    self.db.execute(SETTING_REMOVE, (p + "_connect_error",))
+                self.db.execute(SETTING_SET, (p + "_revision", revision, STAMP))
+                self.db.execute(SETTING_REMOVE, (p + "_oauth_state",))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def test_attempt_guard_refuses_stale_success_hold_and_failure_on_current_revision(self):
+        self.assertTrue(self.connect(PLATFORM, "", "ra", "A", "sa", "ta"))
+        self.assertTrue(self.connect("tiktok", "", "rt", "T", "st", "tt"))
+        self.assertTrue(self.collect("tiktok", "T", "st"))
+        with self.db:
+            self.db.execute(SETTING_SET, (PLATFORM+"_oauth_state", "new|used", STAMP))
+            self.db.execute(SETTING_SET, (PLATFORM+"_connect_error", "prior failure", STAMP))
+        before = self.snapshot()
+        for result in ("connected", "held", "failed"):
+            self.assertFalse(self.finish_attempt(PLATFORM, "ra", "old-revision", "old|used", result))
+            self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.finish_attempt(PLATFORM, "ra", "rb", "new|used", "connected"))
+        self.assertEqual(self.db.execute(
+            "SELECT account_id FROM analytics_accounts WHERE platform=?", (PLATFORM,)
+        ).fetchone(), ("B",))
+        self.assertIsNone(self.db.execute(
+            "SELECT value FROM analytics_settings WHERE key=?", (PLATFORM+"_oauth_state",)
+        ).fetchone())
+        self.assertIsNone(self.db.execute(
+            "SELECT value FROM analytics_settings WHERE key=?", (PLATFORM+"_connect_error",)
+        ).fetchone())
+        after = self.snapshot()
+        self.assertFalse(self.finish_attempt(PLATFORM, "rb", "rc", "new|used", "failed"))
+        self.assertEqual(self.snapshot(), after)
+
+    def test_disconnect_and_first_figures_have_distinct_attempt_effects(self):
+        self.assertTrue(self.connect(PLATFORM, "", "ra", "A", "sa", "ta"))
+        with self.db:
+            self.db.execute(SETTING_SET, (PLATFORM+"_oauth_state", "attempt|time", STAMP))
+            self.assertEqual(self.db.execute(ROTATE_SETTING, (
+                "attempt|used", STAMP, PLATFORM+"_oauth_state", "attempt|time"
+            )).fetchall(), [(PLATFORM+"_oauth_state",)])
+            self.assertEqual(self.db.execute(ROTATE_SETTING, (
+                "attempt|used", STAMP, PLATFORM+"_oauth_state", "attempt|time"
+            )).fetchall(), [])
+        self.assertTrue(self.collect(PLATFORM, "A", "sa", True, False, False))
+        after_figures = self.snapshot()
+        self.assertFalse(self.finish_attempt(PLATFORM, "ra", "rb", "attempt|used", "connected"))
+        self.assertEqual(self.snapshot(), after_figures)
+        self.assertTrue(self.finish_attempt(PLATFORM, "ra+", "rb", "attempt|used", "held"))
+        self.assertEqual(self.db.execute(
+            "SELECT account_id FROM analytics_accounts WHERE platform=?", (PLATFORM,)
+        ).fetchone(), ("A",))
+        self.assertEqual(self.db.execute(
+            "SELECT value FROM analytics_settings WHERE key=?", (PLATFORM+"_pending",)
+        ).fetchone(), ("proposal-B",))
+        self.assertEqual(self.db.execute(
+            "SELECT value FROM analytics_daily WHERE platform=? AND metric='followers'", (PLATFORM,)
+        ).fetchone(), (31.0,))
+        with self.db:
+            self.db.execute(SETTING_SET, (PLATFORM+"_oauth_state", "second|used", STAMP))
+            # Disconnect atomically removes active account, sign-in, pending and attempt.
+            self.db.execute(CONNECTION_GUARD, (PLATFORM+"_revision", "rb"))
+            self.db.execute(ACCOUNT_REMOVE, (PLATFORM,))
+            for key in ("sign_in_id", "token", "pending", "oauth_state"):
+                self.db.execute(SETTING_REMOVE, (PLATFORM+"_"+key,))
+            self.db.execute(SETTING_SET, (PLATFORM+"_revision", "rd", STAMP))
+        after_disconnect = self.snapshot()
+        for result in ("connected", "held", "failed"):
+            self.assertFalse(self.finish_attempt(PLATFORM, "rd", "late", "second|used", result))
+            self.assertEqual(self.snapshot(), after_disconnect)
+
+    def test_current_failure_consumes_only_its_own_attempt(self):
+        self.assertTrue(self.connect(PLATFORM, "", "ra", "A", "sa", "ta"))
+        with self.db:
+            self.db.execute(SETTING_SET, (PLATFORM+"_oauth_state", "current|used", STAMP))
+        self.assertTrue(self.finish_attempt(PLATFORM, "ra", "rf", "current|used", "failed"))
+        self.assertEqual(self.db.execute(
+            "SELECT value FROM analytics_settings WHERE key=?", (PLATFORM+"_connect_error",)
+        ).fetchone(), ("current failure",))
+        self.assertEqual(self.db.execute(
+            "SELECT value FROM analytics_settings WHERE key=?", (PLATFORM+"_token",)
+        ).fetchone(), ("ta",))
+        self.assertIsNone(self.db.execute(
+            "SELECT value FROM analytics_settings WHERE key=?", (PLATFORM+"_oauth_state",)
+        ).fetchone())
+        after = self.snapshot()
+        self.assertFalse(self.finish_attempt(PLATFORM, "rf", "new", "current|used", "connected"))
+        self.assertEqual(self.snapshot(), after)
+
 if __name__ == "__main__":
     unittest.main()
