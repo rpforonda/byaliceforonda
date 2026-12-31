@@ -406,3 +406,27 @@ fn OrderTable(ctx: Ctx, orders: Vec<AdminOrderSummary>) -> impl IntoView {
 pub(crate) fn confirm(text: &str) -> bool {
     window().confirm_with_message(text).unwrap_or(false)
 }
+
+#[cfg(test)]
+mod reviewer_form_load {
+    use super::FormLoad;
+
+    #[test]
+    fn save_is_never_enabled_before_success_and_failed_load_can_retry() {
+        let mut state = FormLoad::Closed;
+        assert!(!state.is_ready());
+        assert!(state.begin());
+        assert_eq!(state, FormLoad::Loading);
+        assert!(!state.is_ready());
+        assert!(!state.begin());
+        state = FormLoad::Failed;
+        assert!(!state.is_ready());
+        assert!(state.begin());
+        assert_eq!(state, FormLoad::Loading);
+        assert!(!state.is_ready());
+        state = FormLoad::Ready;
+        assert!(state.is_ready());
+        assert!(!state.begin());
+        assert!(state.is_ready());
+    }
+}
