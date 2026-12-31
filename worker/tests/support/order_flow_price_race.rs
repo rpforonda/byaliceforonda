@@ -467,7 +467,10 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
     for job in [failed(a), unknown(a)] {
         handlers::run_job(&ctx, job).await.unwrap();
         assert_eq!(
-            order_flow_row(&env, &order).await.invoice_sent_at.as_deref(),
+            order_flow_row(&env, &order)
+                .await
+                .invoice_sent_at
+                .as_deref(),
             Some(b)
         );
         assert_eq!(env.notices.0.borrow().len(), notices_before);
@@ -475,7 +478,10 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
 
     handlers::run_job(&ctx, unknown(b)).await.unwrap();
     assert_eq!(
-        order_flow_row(&env, &order).await.invoice_sent_at.as_deref(),
+        order_flow_row(&env, &order)
+            .await
+            .invoice_sent_at
+            .as_deref(),
         Some(b)
     );
     assert_eq!(env.notices.0.borrow().len(), notices_before + 1);
