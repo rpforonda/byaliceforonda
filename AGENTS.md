@@ -10,10 +10,12 @@ Finding code with CodeGraph (optional)
 
 CodeGraph (colbymchenry/codegraph, 1.6.7) is a local code index. It is a tool for finding code, never a dependency of the site, the build or CI. Use it only where it is already set up; otherwise use rg. Do not install it for a task.
 
-Use it for plain Rust in worker/ and orders/: who calls a function (callers NAME), what a change reaches (impact NAME), and how a request flows (explore "names or question"). Prefer callers with an exact name; explore returns about 15 KB each time.
+An index is valid for one full revision. Before you query, compare the full commit it was built from with the commit you are working on. If they differ, or you cannot tell, use rg. Never query an index of another branch as if it were yours: an index of main does not describe the live branch.
 
-Use rg instead for anything inside view! (components and handlers there are not indexed), functions passed by name such as .map_err(store_err), methods whose name several types share (label, json, find, new), SQL and table names, CSS, TOML and shell scripts. In those cases CodeGraph can return a short or wrong list without a warning.
+Use it for plain Rust in worker/ and orders/: who calls a function (callers NAME), what a change reaches (impact NAME), and how a request flows (explore "names or question"). Prefer callers with an exact name; explore returned about 15 KB each time.
+
+Known limits, as observed on this repository with 1.6.7 in December 2026. They are not a full list, and another version may differ. It found no components or calls inside view!. It missed most functions passed by name, such as .map_err(store_err). It returned missing and wrong callers for method names that several types share, such as label and json. It did not index SQL, CSS, TOML or shell scripts. It gave no warning in these cases, so use rg for them.
 
 Confirm every result in the source before you act on it. A caller list from CodeGraph alone is not proof that a change is safe.
 
-The index belongs to one checkout and one revision. Build it on the branch you are working on (codegraph init --yes --local-only, about 4 seconds), run codegraph sync after edits, a pull or a branch switch, and build a separate one in each worktree. Keep .codegraph/ out of git; --local-only does that. Set DO_NOT_TRACK=1, which turns off its telemetry and update check. Do not run codegraph install, which edits agent settings.
+Build or refresh an index only when that is part of what you were cleared to do. Keep it private to the machine and to the checkout (codegraph init --yes --local-only, then codegraph sync), one for each worktree, and keep .codegraph/ out of git. Set CODEGRAPH_TELEMETRY=0 and DO_NOT_TRACK=1 for every command, and add --no-telemetry when you start its MCP server. Do not run codegraph install, which edits agent settings.
