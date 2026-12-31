@@ -61,13 +61,15 @@ pub(super) fn figures_are_anothers(stored: &Connection, account: &AccountRow) ->
 }
 
 /// Keeps a new sign-in aside, replacing one that waited before it. What's connected stays.
-/// `false` when the connection changed since `stored` was read.
+/// `false` when the connection changed since `stored` was read, or `attempt` isn't the current
+/// sign-in attempt any more.
 pub(super) async fn hold(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
     stored: &Connection,
     account: &AccountRow,
     token: &str,
+    attempt: &str,
 ) -> Result<bool, String> {
     let held = serde_json::to_value(Held {
         proposal: random_id()?,
@@ -78,6 +80,9 @@ pub(super) async fn hold(
     store
         .change_connection(&ConnectionChange {
             pending: Change::Set(&encrypt_secret(ctx, &held)?),
+            attempt: Some(attempt),
+            oauth_state: Change::Remove,
+            connect_error: Change::Remove,
             ..ConnectionChange::new(
                 account.platform,
                 &stored.revision,
@@ -139,7 +144,8 @@ fn settled() -> ApiResponse {
     )
 }
 
-/// Forgets the platform's sign-ins. The figures stay, and so does whose they are.
+/// Forgets the platform's sign-ins, also one that is under way. The figures stay, and so does
+/// whose they are.
 pub(super) async fn disconnect(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) -> R<()> {
     for _ in 0..CHANGE_TRIES {
         let stored = store.connection(p).await.map_err(store_err)?;
@@ -153,6 +159,7 @@ pub(super) async fn disconnect(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Pla
             sign_in: Change::Remove,
             pending: Change::Remove,
             figures_of: owner.as_deref().map_or(Change::Keep, Change::Set),
+            oauth_state: Change::Remove,
             ..ConnectionChange::new(p, &stored.revision, &revision, &now)
         };
         if store.change_connection(&change).await.map_err(store_err)? {
