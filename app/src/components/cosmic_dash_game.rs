@@ -14,6 +14,59 @@ use leptos::prelude::*;
 #[cfg_attr(not(feature = "full"), allow(dead_code))]
 const H: f64 = 280.0;
 
+/// How far (px) a pointer may move and still be a tap.
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
+const TAP_SLOP: f64 = 12.0;
+
+/// How far (px) a finger moves down to duck.
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
+const DUCK_SWIPE: f64 = 24.0;
+
+/// The finger or mouse button on the canvas. A newer one takes over from it, and events from any
+/// other pointer are ignored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
+struct Press {
+    pointer: i32,
+    /// Where it went down, in page pixels.
+    x: f64,
+    y: f64,
+    kind: PressKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
+enum PressKind {
+    /// It went down during a run, and acted right away.
+    InRun,
+    /// Outside a run a tap counts when it's released, so scrolling the page with a finger on the
+    /// game doesn't start one.
+    MayTap,
+    /// It moved too far for a tap. It stays that, also when it comes back.
+    Dragged,
+}
+
+#[cfg_attr(not(feature = "full"), allow(dead_code))]
+impl Press {
+    /// The press after its pointer moved to `x`, `y`.
+    fn moved_to(self, x: f64, y: f64) -> Self {
+        let dragged = self.kind == PressKind::MayTap && (x - self.x).hypot(y - self.y) > TAP_SLOP;
+        Press {
+            kind: if dragged {
+                PressKind::Dragged
+            } else {
+                self.kind
+            },
+            ..self
+        }
+    }
+
+    /// Whether being at height `y` makes it a swipe down.
+    fn ducks_at(self, y: f64) -> bool {
+        self.kind == PressKind::InRun && y - self.y > DUCK_SWIPE
+    }
+}
+
 /// The chosen character, as described by the engine (`Game::character`).
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Friend {
@@ -219,7 +272,8 @@ pub fn CosmicDashGame() -> impl IntoView {
         })
     };
 
-    let (c1, c2, c3, c4, c5, c6, c7) = (
+    let (c1, c2, c3, c4, c5, c6, c7, c8) = (
+        ctl.clone(),
         ctl.clone(),
         ctl.clone(),
         ctl.clone(),
@@ -249,7 +303,8 @@ pub fn CosmicDashGame() -> impl IntoView {
                     on:pointerdown=move |ev| c4.pointer_down(ev)
                     on:pointermove=move |ev| c5.pointer_move(ev)
                     on:pointerup=move |ev| c6.pointer_up(ev)
-                    on:pointercancel=move |ev| c7.pointer_cancel(ev)
+                    on:pointercancel=move |ev| c7.pointer_lost(ev)
+                    on:lostpointercapture=move |ev| c8.pointer_lost(ev)
                     on:contextmenu=|ev| ev.prevent_default()
                 ></canvas>
                 <div node_ref=refs.strip class="flex min-h-12 items-center justify-between gap-3 bg-[#241d4a] px-3 py-2">
@@ -312,7 +367,7 @@ impl Ctl {
     fn pointer_down(&self, _ev: leptos::ev::PointerEvent) {}
     fn pointer_move(&self, _ev: leptos::ev::PointerEvent) {}
     fn pointer_up(&self, _ev: leptos::ev::PointerEvent) {}
-    fn pointer_cancel(&self, _ev: leptos::ev::PointerEvent) {}
+    fn pointer_lost(&self, _ev: leptos::ev::PointerEvent) {}
     fn special_pointer_down(&self, _ev: leptos::ev::PointerEvent) {}
     fn toggle_fullscreen(&self) {}
     fn share_score(&self) {}
@@ -323,7 +378,7 @@ use browser::Ctl;
 
 #[cfg(feature = "full")]
 mod browser {
-    use super::{Friend, H, Refs, Ui, locale_string};
+    use super::{Friend, H, Press, PressKind, Refs, Ui, locale_string};
     use cosmic_dash::Game;
     use gloo_timers::callback::Timeout;
     use js_sys::{Array, Function, Object, Promise, Reflect};
@@ -455,22 +510,6 @@ mod browser {
         }
     }
 
-    /// The finger or mouse button on the canvas. A newer one takes over from it, and events from
-    /// any other pointer are ignored.
-    #[derive(Clone, Copy)]
-    struct Press {
-        pointer: i32,
-        /// where it went down, in page pixels
-        x: f64,
-        y: f64,
-        /// It hasn't acted yet: outside a run a tap counts when it's released, so scrolling the
-        /// page with a finger on the game doesn't start one.
-        waiting: bool,
-    }
-
-    /// How far (px) a pointer may move and still be a tap.
-    const TAP_SLOP: f64 = 12.0;
-
     #[derive(Default)]
     struct State {
         /// index of the friend last read from the engine (None before the first read)
@@ -497,8 +536,10 @@ mod browser {
         resize: RefCell<Option<Resizer>>,
         listeners: RefCell<Vec<Listener>>,
         share_timer: RefCell<Option<Timeout>>,
-        /// a share is being prepared or its sheet is open
-        sharing: Cell<bool>,
+        /// how many scores there were; names the one on the page
+        scores: Cell<u32>,
+        /// the score whose share is being prepared or has its sheet open
+        sharing: Cell<Option<u32>>,
         destroyed: Cell<bool>,
     }
 
@@ -522,7 +563,8 @@ mod browser {
                 resize: RefCell::new(None),
                 listeners: RefCell::new(Vec::new()),
                 share_timer: RefCell::new(None),
-                sharing: Cell::new(false),
+                scores: Cell::new(0),
+                sharing: Cell::new(None),
                 destroyed: Cell::new(false),
             })))
         }
@@ -732,8 +774,7 @@ mod browser {
                     ui.last_score.set(last);
                     ui.last_is_best.set(best);
                     ui.share_msg.set(String::new());
-                    // some share sheets never report back; a new score can always be shared
-                    inner.sharing.set(false);
+                    inner.scores.update(|n| n + 1);
                     if best {
                         save_hi_score(hi);
                     }
@@ -1020,7 +1061,11 @@ mod browser {
                 pointer: ev.pointer_id(),
                 x: ev.client_x() as f64,
                 y: ev.client_y() as f64,
-                waiting: !running,
+                kind: if running {
+                    PressKind::InRun
+                } else {
+                    PressKind::MayTap
+                },
             };
             self.0.st.borrow_mut().press = Some(press);
             if running {
@@ -1054,8 +1099,10 @@ mod browser {
             let Some(press) = self.press_of(&ev) else {
                 return;
             };
+            let press = press.moved_to(ev.client_x() as f64, ev.client_y() as f64);
+            self.0.st.borrow_mut().press = Some(press);
             // swipe down to duck on touch screens
-            if !press.waiting && ev.client_y() as f64 - press.y > 24.0 {
+            if press.ducks_at(ev.client_y() as f64) {
                 self.release_jump();
                 self.set_duck(true);
             }
@@ -1066,16 +1113,18 @@ mod browser {
                 return;
             };
             self.end_press();
-            let moved = (ev.client_x() as f64 - press.x).hypot(ev.client_y() as f64 - press.y);
-            if press.waiting && moved <= TAP_SLOP {
+            let press = press.moved_to(ev.client_x() as f64, ev.client_y() as f64);
+            if press.kind == PressKind::MayTap {
                 self.tap(press);
                 // The finger is already up: nothing is held in the run this may have started.
                 self.release_jump();
             }
         }
 
-        /// The browser took the pointer over, to scroll the page for example.
-        pub(super) fn pointer_cancel(&self, ev: PointerEvent) {
+        /// The pointer won't report its release here any more: the browser took it over, to scroll
+        /// the page for example, or the canvas lost its capture. After a normal release there's no
+        /// press left, and this does nothing.
+        pub(super) fn pointer_lost(&self, ev: PointerEvent) {
             if self.press_of(&ev).is_some() {
                 self.end_press();
             }
@@ -1128,7 +1177,10 @@ mod browser {
         }
 
         pub(super) fn share_score(&self) {
-            if self.0.sharing.replace(true) {
+            // One share per score at a time. Some share sheets never report back, so a new score
+            // doesn't wait for an earlier one's.
+            let score = self.0.scores.get();
+            if self.0.sharing.replace(Some(score)) == Some(score) {
                 return;
             }
             let text = self.share_text();
@@ -1136,18 +1188,29 @@ mod browser {
             self.0.share_timer.borrow_mut().take();
             let this = self.clone();
             spawn_local(async move {
-                this.share(text).await;
-                this.0.sharing.set(false);
+                this.share(text, score).await;
+                if this.0.sharing.get() == Some(score) {
+                    this.0.sharing.set(None);
+                }
             });
         }
 
-        async fn share(&self, text: String) {
+        /// Whether `score` is still the one on the page.
+        fn is_shown(&self, score: u32) -> bool {
+            !self.0.destroyed.get() && self.0.scores.get() == score
+        }
+
+        /// Shares `score`. Once a newer one is on the page, it says and saves nothing more.
+        async fn share(&self, text: String, score: u32) {
             // so the card text uses Nunito, not a fallback
             if let Some(ready) = fonts_ready() {
                 let _ = JsFuture::from(ready).await;
             }
             // on failure, fall back to text-only sharing
             let file = self.build_score_card().await.ok();
+            if !self.is_shown(score) {
+                return;
+            }
             let nav = get(&window(), "navigator");
             let saved = "Saved your score card — post it on Instagram or Facebook!".to_string();
             let copied = "Copied — paste it anywhere!".to_string();
@@ -1181,7 +1244,11 @@ mod browser {
             ))
             .await
             {
-                write.map(|_| self.flash(copied.clone()))
+                write.map(|_| {
+                    if self.is_shown(score) {
+                        self.flash(copied.clone());
+                    }
+                })
             } else {
                 self.flash(format!("Copy: {text}"));
                 Ok(())
@@ -1189,14 +1256,19 @@ mod browser {
 
             let Err(err) = result else { return };
             // AbortError = the player dismissed the share sheet; nothing to report.
-            if get(&err, "name").as_string().as_deref() == Some("AbortError") {
+            let dismissed = get(&err, "name").as_string().as_deref() == Some("AbortError");
+            if dismissed || !self.is_shown(score) {
                 return;
             }
             if let Some(file) = &file {
                 download_file(file);
                 self.flash(saved);
             } else {
-                match settle(call(&get(&nav, "clipboard"), "writeText", &[text.into()])).await {
+                let copy = settle(call(&get(&nav, "clipboard"), "writeText", &[text.into()])).await;
+                if !self.is_shown(score) {
+                    return;
+                }
+                match copy {
                     Some(Ok(_)) => self.flash(copied),
                     _ => self.flash("Couldn't share — long-press to copy your score.".to_string()),
                 }
