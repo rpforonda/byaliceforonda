@@ -47,6 +47,15 @@ pub struct Figures {
     pub audience: Vec<(String, String, f64)>,
 }
 
+impl Figures {
+    /// Whether there's nothing in it to store.
+    pub fn is_empty(&self) -> bool {
+        self.daily.iter().all(|(_, values)| values.is_empty())
+            && self.posts.is_empty()
+            && self.audience.is_empty()
+    }
+}
+
 /// The settings key for one platform's connection state: "instagram_token",
 /// "tiktok_oauth_state"...
 pub fn setting_key(p: Platform, what: &str) -> String {
@@ -56,7 +65,8 @@ pub fn setting_key(p: Platform, what: &str) -> String {
 /// Whose figures a platform holds and how they are collected, all read at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Connection {
-    /// Another one after every [`ConnectionChange`]; empty before the first.
+    /// Another one after every [`ConnectionChange`], and once a collection stored the first
+    /// figures ([`FIRST_FIGURES`]). Empty before all of that.
     pub revision: String,
     pub account: Option<AccountRow>,
     /// Names the sign-in, a new name each time an account is connected. Empty for one from before
@@ -71,6 +81,10 @@ pub struct Connection {
     /// Whether any figures, posts or audience are stored.
     pub has_figures: bool,
 }
+
+/// Ends the revision of a connection whose collection stored figures where there were none. A step
+/// that was decided when nobody's figures were there is outdated then.
+pub const FIRST_FIGURES: &str = "+";
 
 /// What a [`ConnectionChange`] does to one part of a [`Connection`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,7 +176,8 @@ pub trait AnalyticsStore {
     ) -> StoreResult<()>;
     /// Stores what a collection found on `day`, all together or not at all. `false`, having
     /// written nothing, when `by` isn't the connection any more: the figures may be another
-    /// account's by now. A stored figure is replaced or kept as in
+    /// account's by now. The first figures change the connection's revision. A stored figure is
+    /// replaced or kept as in
     /// [`put_daily`](Self::put_daily) and [`put_posts`](Self::put_posts).
     async fn store_figures(
         &self,
