@@ -19,8 +19,68 @@ pub(super) struct DetailCtx {
     pub(super) state: RwSignal<DetailState>,
     pub(super) detail: RwSignal<Option<AdminOrderDetail>>,
     pub(super) busy: RwSignal<bool>,
-    /// The sliced file just uploaded as a print proof, to price on the invoice.
-    pub(super) sliced: RwSignal<Option<PrintProof>>,
+    /// How many print proofs were uploaded since the order was opened: the invoice fills in the
+    /// price after each.
+    pub(super) prints_uploaded: RwSignal<u32>,
+}
+
+/// The file picked for a proof.
+#[derive(Clone)]
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+enum Pick {
+    Empty,
+    /// Being shrunk, converted or read; the text says which.
+    Preparing(&'static str),
+    Ready {
+        bytes: Vec<u8>,
+        content_type: &'static str,
+        /// What will be uploaded, for the admin.
+        summary: String,
+    },
+    /// It can't be uploaded, and why.
+    Rejected(String),
+}
+
+/// The chosen file, and which choice it was: files are prepared one after another, and a slow one
+/// can finish after the next was chosen.
+#[derive(Clone)]
+struct Choice {
+    newest: Newest,
+    pick: Pick,
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+impl Choice {
+    fn none() -> Self {
+        Choice {
+            newest: Newest::default(),
+            pick: Pick::Empty,
+        }
+    }
+
+    /// Another file was chosen, or none: whatever was being prepared is dropped.
+    fn begin(&mut self, pick: Pick) -> u32 {
+        self.pick = pick;
+        self.newest.begin()
+    }
+
+    /// The file of `choice` is prepared, or can't be uploaded. Changes nothing when it isn't the
+    /// newest choice any more.
+    fn finish(&mut self, choice: u32, pick: Pick) {
+        if self.newest.is(choice) {
+            self.pick = pick;
+        }
+    }
+}
+
+impl Pick {
+    fn text(&self) -> String {
+        match self {
+            Pick::Empty => String::new(),
+            Pick::Preparing(what) => (*what).into(),
+            Pick::Ready { summary: text, .. } | Pick::Rejected(text) => text.clone(),
+        }
+    }
 }
 
 #[component]
@@ -31,7 +91,7 @@ pub(super) fn Detail(ctx: Ctx, number: String) -> impl IntoView {
         state: RwSignal::new(DetailState::Loading),
         detail: RwSignal::new(None),
         busy: RwSignal::new(false),
-        sliced: RwSignal::new(None),
+        prints_uploaded: RwSignal::new(0),
     };
     let status_sel = RwSignal::new(String::new());
     let notes = RwSignal::new(String::new());
@@ -416,15 +476,11 @@ pub(super) fn RemoveProof(
 
 #[component]
 pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
-    // The shrunk photo (WebP or JPEG) or the packed 3D model, with its content type, ready to send.
-    let ready: RwSignal<Option<(Vec<u8>, &'static str)>> = RwSignal::new(None);
-    let status = RwSignal::new(String::new());
+    let choice = RwSignal::new(Choice::none());
+    // How the last upload went; shown until another file is chosen.
+    let result = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
     let input = NodeRef::<leptos::html::Input>::new();
-    // A file is chosen (it may still be shrinking or have failed to load).
-    let picked = RwSignal::new(false);
-    // The numbers from a sliced file, handed to the invoice once uploaded.
-    let pending_print: RwSignal<Option<PrintProof>> = RwSignal::new(None);
     // 3D print orders take an STL model, then a sliced print; every other order takes photos.
     let three_d = move || {
         d.detail
@@ -432,110 +488,85 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
     };
 
     let on_file = move |_ev: leptos::ev::Event| {
-        ready.set(None);
-        picked.set(false);
-        pending_print.set(None);
+        let choose = move |pick| choice.try_update(|c| c.begin(pick));
+        result.set(String::new());
+        choose(Pick::Empty);
         #[cfg(feature = "hydrate")]
         {
             let Some(file) = input.get().and_then(|i| i.files()).and_then(|f| f.get(0)) else {
-                status.set(String::new());
                 return;
             };
-            picked.set(true);
             let lower = file.name().to_ascii_lowercase();
-            let sliced_or_model = [".gcode", ".bgcode", ".stl"]
-                .iter()
-                .any(|ext| lower.ends_with(ext));
-            let three_d_order = d
-                .detail
-                .with_untracked(|o| o.as_ref().map(|o| o.view.kind) == Some(OrderKind::Print3d));
-            if sliced_or_model != three_d_order {
-                status.set(if sliced_or_model {
-                    "STL and G-code files are only for 3D print orders. This order takes photos."
-                } else {
-                    "3D print orders take an STL model or a sliced .gcode or .bgcode file, not photos."
-                }
-                .into());
-                return;
-            }
-            if lower.ends_with(".gcode") || lower.ends_with(".bgcode") {
-                status.set("Reading the sliced file…".into());
-                let tier = d.detail.with_untracked(|o| {
-                    o.as_ref()
-                        .and_then(|o| orders::form::PrintTier::from_print_size(&o.print_size))
-                });
-                leptos::task::spawn_local(async move {
-                    match print_proof(file, tier).await {
-                        Ok((proof, msg)) => {
-                            let _ = status.try_set(msg);
-                            let _ = pending_print.try_set(Some(proof));
-                            if let Ok(bytes) = serde_json::to_vec(&proof) {
-                                let _ = ready.try_set(Some((bytes, orders::PRINT_PROOF_TYPE)));
-                            }
-                        }
-                        Err(e) => {
-                            let _ = status.try_set(e);
-                        }
+            let sliced = lower.ends_with(".gcode") || lower.ends_with(".bgcode");
+            let model = lower.ends_with(".stl");
+            let (three_d_order, tier) = d.detail.with_untracked(|o| {
+                let o = o.as_ref();
+                (
+                    o.map(|o| o.view.kind) == Some(OrderKind::Print3d),
+                    o.and_then(|o| orders::form::PrintTier::from_print_size(&o.print_size)),
+                )
+            });
+            if (sliced || model) != three_d_order {
+                choose(Pick::Rejected(
+                    if three_d_order {
+                        "3D print orders take an STL model or a sliced .gcode or .bgcode file, not photos."
+                    } else {
+                        "STL and G-code files are only for 3D print orders. This order takes photos."
                     }
-                });
+                    .into(),
+                ));
                 return;
             }
-            if lower.ends_with(".stl") {
-                status.set("Converting the STL…".into());
-                leptos::task::spawn_local(async move {
-                    match model_proof(file).await {
-                        Ok((bytes, msg)) => {
-                            let _ = status.try_set(msg);
-                            let _ = ready.try_set(Some((bytes, orders::MODEL_PROOF_TYPE)));
-                        }
-                        Err(e) => {
-                            let _ = status.try_set(e);
-                        }
-                    }
-                });
+            let Some(id) = choose(Pick::Preparing(if sliced {
+                "Reading the sliced file…"
+            } else if model {
+                "Converting the STL…"
+            } else {
+                "Shrinking the image…"
+            })) else {
                 return;
-            }
-            status.set("Shrinking the image…".into());
+            };
             leptos::task::spawn_local(async move {
-                match shrink::shrink(file).await {
-                    Ok(out) => {
-                        let mut msg = format!(
-                            "Ready to upload: {} × {} px, {} ({} quality {}%).",
-                            out.width,
-                            out.height,
-                            fmt_bytes(out.bytes.len()),
-                            out.format(),
-                            (out.quality * 100.0).round()
-                        );
-                        if out.bytes.len() > orders::MAX_PROOF_BYTES {
-                            msg.push_str(&format!(
-                                " That's still over the {} limit, so the upload will probably be refused.",
-                                fmt_bytes(orders::MAX_PROOF_BYTES)
-                            ));
-                        }
-                        let _ = status.try_set(msg);
-                        let _ = ready.try_set(Some((out.bytes, out.content_type)));
-                    }
-                    Err(e) => {
-                        let _ = status.try_set(e);
-                    }
-                }
+                let prepared = if sliced {
+                    prepare_print(file, tier).await
+                } else if model {
+                    model_proof(file)
+                        .await
+                        .map(|(bytes, summary)| (bytes, orders::MODEL_PROOF_TYPE, summary))
+                } else {
+                    prepare_photo(file).await
+                };
+                let pick = match prepared {
+                    Ok((bytes, content_type, summary)) => Pick::Ready {
+                        bytes,
+                        content_type,
+                        summary,
+                    },
+                    Err(e) => Pick::Rejected(e),
+                };
+                choice.try_update(|c| c.finish(id, pick));
             });
         }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = (d, input);
     };
 
     let upload = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let Some((bytes, content_type)) = ready.get_untracked() else {
-            // Keep a "couldn't read that image" message visible; otherwise say what's missing.
-            if !picked.get_untracked() {
-                status.set(
+        let (bytes, content_type) = match choice.with_untracked(|c| c.pick.clone()) {
+            Pick::Ready {
+                bytes,
+                content_type,
+                ..
+            } => (bytes, content_type),
+            Pick::Empty => {
+                result.set(
                     "Choose an image, STL or sliced G-code first: tap Choose file above.".into(),
                 );
-            } else if status.with_untracked(|s| s.is_empty()) {
-                status.set("That file isn't ready yet. Pick it again.".into());
+                return;
             }
-            return;
+            // The line above the button already says what's going on.
+            Pick::Preparing(_) | Pick::Rejected(_) => return,
         };
         #[cfg(feature = "hydrate")]
         net::upload(
@@ -543,14 +574,14 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
             bytes,
             content_type,
             note.get_untracked(),
-            status,
+            result,
             move || {
-                if let Some(p) = pending_print.get_untracked() {
-                    d.sliced.set(Some(p));
+                if content_type == orders::PRINT_PROOF_TYPE {
+                    d.prints_uploaded.update(|n| *n += 1);
                 }
-                pending_print.set(None);
-                ready.set(None);
-                picked.set(false);
+                choice.update(|c| {
+                    c.begin(Pick::Empty);
+                });
                 note.set(String::new());
                 if let Some(i) = input.get_untracked() {
                     i.set_value("");
@@ -579,16 +610,22 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
                 accept=move || if three_d() { ".stl,.gcode,.bgcode" } else { "image/*" }
                 class="peer sr-only"
                 aria-describedby="proof-file-status"
+                prop:disabled=move || d.busy.get()
                 on:change=on_file
             />
             <label
                 for="proof-file"
                 class="hoksi-button compact mt-2 inline-block cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
             >
-                {move || if picked.get() { "choose another file" } else { "choose file" }}
+                {move || {
+                    if choice.with(|c| matches!(c.pick, Pick::Empty)) { "choose file" } else { "choose another file" }
+                }}
             </label>
             <p id="proof-file-status" class="mt-2 text-sm font-semibold" role="status" aria-live="polite">
-                {move || status.get()}
+                {move || {
+                    let result = result.get();
+                    if result.is_empty() { choice.with(|c| c.pick.text()) } else { result }
+                }}
             </p>
             <label for="proof-note" class="mt-3 block text-sm font-bold">"Note for the customer (optional)"</label>
             <input
@@ -602,17 +639,46 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
             <button
                 type="submit"
                 class="hoksi-button compact mt-3"
-                prop:disabled=move || {
-                    d.busy.get()
-                        || status.with(|s| {
-                            s.starts_with("Shrinking") || s.starts_with("Converting") || s.starts_with("Reading")
-                        })
-                }
+                prop:disabled=move || d.busy.get() || choice.with(|c| matches!(c.pick, Pick::Preparing(_)))
             >
                 "upload proof"
             </button>
         </form>
     }
+}
+
+/// A proof ready to send: its bytes, content type and a line for the admin.
+#[cfg(feature = "hydrate")]
+type Prepared = Result<(Vec<u8>, &'static str, String), String>;
+
+/// Shrinks a photo.
+#[cfg(feature = "hydrate")]
+async fn prepare_photo(file: web_sys::File) -> Prepared {
+    let out = shrink::shrink(file).await?;
+    let mut summary = format!(
+        "Ready to upload: {} × {} px, {} ({} quality {}%).",
+        out.width,
+        out.height,
+        fmt_bytes(out.bytes.len()),
+        out.format(),
+        (out.quality * 100.0).round()
+    );
+    if out.bytes.len() > orders::MAX_PROOF_BYTES {
+        summary.push_str(&format!(
+            " That's still over the {} limit, so the upload will probably be refused.",
+            fmt_bytes(orders::MAX_PROOF_BYTES)
+        ));
+    }
+    Ok((out.bytes, out.content_type, summary))
+}
+
+/// Reads the numbers out of a sliced file.
+#[cfg(feature = "hydrate")]
+async fn prepare_print(file: web_sys::File, tier: Option<orders::form::PrintTier>) -> Prepared {
+    let (proof, summary) = print_proof(file, tier).await?;
+    let bytes = serde_json::to_vec(&proof)
+        .map_err(|_| "That file's numbers couldn't be read. Slice it again.".to_string())?;
+    Ok((bytes, orders::PRINT_PROOF_TYPE, summary))
 }
 
 /// Reads an STL and packs it into a 3D proof. Returns the bytes and a line for the admin.
@@ -659,7 +725,7 @@ pub(super) async fn model_proof(file: web_sys::File) -> Result<(Vec<u8>, String)
 pub(super) async fn print_proof(
     file: web_sys::File,
     tier: Option<orders::form::PrintTier>,
-) -> Result<(PrintProof, String), String> {
+) -> Result<(orders::api::PrintProof, String), String> {
     use crate::gcode;
     async fn bytes(blob: &web_sys::Blob, start: f64, end: f64) -> Result<Vec<u8>, String> {
         let part = blob
@@ -678,7 +744,7 @@ pub(super) async fn print_proof(
         let start = (size - gcode::TEXT_TAIL_BYTES as f64).max(0.0);
         gcode::read_text(&bytes(&file, start, size).await?)?
     };
-    let proof = PrintProof::new(info.grams, info.seconds)?;
+    let proof = orders::api::PrintProof::new(info.grams, info.seconds)?;
     let mut msg = format!("Ready to upload: final print, {}.", proof.summary());
     if let Some(t) = tier
         && info.seconds > u64::from(t.max_hours()) * 3600
@@ -746,5 +812,58 @@ pub(super) fn Messages(d: DetailCtx) -> impl IntoView {
                 <p class="mt-2 text-sm font-semibold" role="status" aria-live="polite">{move || message.get()}</p>
             </form>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod reviewer_file_choice {
+    use super::{Choice, Pick};
+
+    #[test]
+    fn stale_success_and_failure_cannot_replace_newer_file() {
+        let mut choice = Choice::none();
+        let old = choice.begin(Pick::Preparing("old"));
+        let new = choice.begin(Pick::Preparing("new"));
+        choice.finish(old, Pick::Rejected("old failed".into()));
+        assert!(matches!(choice.pick, Pick::Preparing("new")));
+        choice.finish(
+            new,
+            Pick::Ready {
+                bytes: vec![2],
+                content_type: "image/png",
+                summary: "new".into(),
+            },
+        );
+        choice.finish(
+            old,
+            Pick::Ready {
+                bytes: vec![1],
+                content_type: "image/png",
+                summary: "old".into(),
+            },
+        );
+        match &choice.pick {
+            Pick::Ready { bytes, summary, .. } => {
+                assert_eq!(bytes, &[2]);
+                assert_eq!(summary, "new");
+            }
+            _ => panic!("new file did not survive old completion"),
+        }
+    }
+
+    #[test]
+    fn clearing_file_invalidates_pending_preparation() {
+        let mut choice = Choice::none();
+        let old = choice.begin(Pick::Preparing("old"));
+        choice.begin(Pick::Empty);
+        choice.finish(
+            old,
+            Pick::Ready {
+                bytes: vec![1],
+                content_type: "image/png",
+                summary: "old".into(),
+            },
+        );
+        assert!(matches!(choice.pick, Pick::Empty));
     }
 }

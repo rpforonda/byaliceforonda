@@ -4,6 +4,7 @@
 
 use super::admin::{CopyContact, Ctx};
 use crate::pages::order_status::fmt_date_time;
+use crate::requests::Newest;
 use leptos::prelude::*;
 use orders::api::{AdminInquiryDetail, AdminInquirySummary, InquiryStatus};
 
@@ -30,6 +31,8 @@ struct InqCtx {
     page: Ctx,
     filter: RwSignal<String>,
     list: RwSignal<Load<Vec<AdminInquirySummary>>>,
+    /// The newest list request: an answer to an older one (another filter) is ignored.
+    list_request: StoredValue<Newest>,
     selected: RwSignal<Option<String>>,
     reload: RwSignal<u32>,
 }
@@ -40,6 +43,7 @@ pub(crate) fn InquiriesPanel(ctx: Ctx) -> impl IntoView {
         page: ctx,
         filter: RwSignal::new(String::new()),
         list: RwSignal::new(Load::Loading),
+        list_request: StoredValue::new(Newest::default()),
         selected: RwSignal::new(None),
         reload: RwSignal::new(0),
     };
@@ -435,6 +439,7 @@ mod net {
     use super::{DetailCtx, InqCtx, Load, RotateBatch, Rotation};
     use crate::pages::admin::Ctx;
     use crate::pages::admin::net::{delete_request, encode, get, handle, run};
+    use crate::requests::Newest;
     use gloo_net::http::Request;
     use leptos::prelude::*;
     use leptos::task::spawn_local;
@@ -445,13 +450,25 @@ mod net {
 
     pub(super) fn load_list(q: InqCtx, filter: String) {
         q.list.set(Load::Loading);
+        let Some(request) = q.list_request.try_update_value(Newest::begin) else {
+            return;
+        };
         spawn_local(async move {
             let url = if filter.is_empty() {
                 "/api/admin/inquiries".to_string()
             } else {
                 format!("/api/admin/inquiries?status={}", encode(&filter))
             };
-            match run::<Vec<AdminInquirySummary>>(get(&url)).await {
+            let result = run::<Vec<AdminInquirySummary>>(get(&url)).await;
+            // Gone with the panel, or overtaken by a newer request.
+            if !q
+                .list_request
+                .try_get_value()
+                .is_some_and(|n| n.is(request))
+            {
+                return;
+            }
+            match result {
                 Ok(mut list) => {
                     list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
                     q.page
