@@ -1,7 +1,8 @@
 //! [`Store`] on Cloudflare D1 (schema: migrations/0001_init.sql).
 
 use crate::analytics::store::{
-    AccountRow, AnalyticsStore, DailyValue, Figures, PostRow, SwitchWrite,
+    AccountRow, AnalyticsStore, Change, Collected, Connection, ConnectionChange, DailyValue,
+    Figures, PostRow, by_day, setting_key,
 };
 use crate::store::*;
 use async_trait::async_trait;
@@ -1114,6 +1115,81 @@ impl D1Analytics {
     ) -> StoreResult<Option<T>> {
         self.stmt(sql, args)?.first::<T>(None).await.map_err(err)
     }
+    /// Runs `stmts` and makes the change `c`, in one transaction. `None`, with nothing written,
+    /// when the connection changed since it was read.
+    async fn batch(
+        &self,
+        c: &ConnectionChange<'_>,
+        stmts: Vec<D1PreparedStatement>,
+    ) -> StoreResult<Option<Vec<worker::D1Result>>> {
+        let platform = s(c.platform.key());
+        let revision = setting_key(c.platform, "revision");
+        // Against an outdated revision this inserts a NULL that the table refuses, and a failed
+        // statement undoes the whole batch. So the others needn't repeat the check.
+        let mut batch = vec![self.stmt(
+            "INSERT INTO analytics_settings (key, value, updated_at) SELECT ?1, NULL, '' \
+             WHERE COALESCE((SELECT value FROM analytics_settings WHERE key = ?1), '') <> ?2",
+            &[s(&revision), s(c.was)],
+        )?];
+        if c.delete_figures {
+            for table in ["analytics_daily", "analytics_posts", "analytics_audience"] {
+                batch.push(self.stmt(
+                    &format!("DELETE FROM {table} WHERE platform = ?1"),
+                    std::slice::from_ref(&platform),
+                )?);
+            }
+        }
+        let theirs = batch.len()..batch.len() + stmts.len();
+        batch.extend(stmts);
+        match c.account {
+            Change::Keep => {}
+            Change::Set(a) => batch.push(self.stmt(
+                "INSERT OR REPLACE INTO analytics_accounts \
+                 (platform, account_id, username, source, connected_at, last_sync_at, last_error) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                &[
+                    platform,
+                    s(&a.account_id),
+                    s(&a.username),
+                    s(&a.source),
+                    s(&a.connected_at),
+                    opt(a.last_sync_at.clone()),
+                    s(&a.last_error),
+                ],
+            )?),
+            Change::Remove => batch.push(self.stmt(
+                "DELETE FROM analytics_accounts WHERE platform = ?1",
+                &[platform],
+            )?),
+        }
+        for (what, change) in c.settings() {
+            let key = s(&setting_key(c.platform, what));
+            match change {
+                Change::Keep => {}
+                Change::Set(value) => batch.push(self.stmt(
+                    "INSERT OR REPLACE INTO analytics_settings (key, value, updated_at) \
+                     VALUES (?1, ?2, ?3)",
+                    &[key, s(value), s(c.now)],
+                )?),
+                Change::Remove => {
+                    batch.push(self.stmt("DELETE FROM analytics_settings WHERE key = ?1", &[key])?)
+                }
+            }
+        }
+        match self.db.batch(batch).await {
+            Ok(mut results) => Ok(Some(results.drain(theirs).collect())),
+            // Refused by the check above, or another failure. Only the first is an answer, and
+            // neither is a change that went through while its reply got lost.
+            Err(e) => {
+                let now = self.analytics_setting(&revision).await?.unwrap_or_default();
+                if now == c.was || now == c.revision {
+                    Err(err(e))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
     /// When `values` set a period, the statement that removes the day's other period figures if
     /// the period stored for that day (28 when none is) differs: the rule of [`superseded`](crate::analytics::store::superseded),
     /// decided inside the batch that writes `values`, so two writes can't both act on a stale
@@ -1144,6 +1220,21 @@ impl D1Analytics {
         )
         .map(Some)
     }
+}
+
+/// Whether a collection's connection is still the current one, as SQL over the values of
+/// [`collected_by`].
+const COLLECTED: &str = "EXISTS (SELECT 1 FROM analytics_accounts \
+    WHERE platform = ?1 AND account_id = ?2 AND source = 'api') \
+    AND COALESCE((SELECT value FROM analytics_settings WHERE key = ?3), '') = ?4";
+
+fn collected_by(by: Collected<'_>) -> [JsValue; 4] {
+    [
+        s(by.platform.key()),
+        s(by.account_id),
+        s(&setting_key(by.platform, "sign_in_id")),
+        s(by.sign_in_id),
+    ]
 }
 
 /// When `values` set a period: the period figures they don't set (as JSON), and that period.
@@ -1232,118 +1323,101 @@ impl AnalyticsStore for D1Analytics {
             })
             .collect())
     }
-    async fn put_analytics_account(&self, r: &AccountRow) -> StoreResult<()> {
-        self.run(
-            "INSERT OR REPLACE INTO analytics_accounts \
-             (platform, account_id, username, source, connected_at, last_sync_at, last_error) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            &[
-                s(r.platform.key()),
-                s(&r.account_id),
-                s(&r.username),
-                s(&r.source),
-                s(&r.connected_at),
-                opt(r.last_sync_at.clone()),
-                s(&r.last_error),
-            ],
-        )
-        .await
-    }
-    async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()> {
-        self.run(
-            "DELETE FROM analytics_accounts WHERE platform = ?1",
-            &[s(platform.key())],
-        )
-        .await
-    }
-    async fn switch_analytics_account(&self, w: &SwitchWrite<'_>) -> StoreResult<bool> {
-        // One transaction. Every statement checks the held sign-in, which goes last.
-        const HELD: &str =
-            "EXISTS (SELECT 1 FROM analytics_settings WHERE key = ?1 AND value = ?2)";
-        let held = [s(w.held.0), s(w.held.1)];
-        let with = |args: &[JsValue]| [&held[..], args].concat();
-        let a = w.account;
-        let platform = s(a.platform.key());
-        let mut stmts = Vec::new();
-        for table in ["analytics_daily", "analytics_posts", "analytics_audience"] {
-            stmts.push(self.stmt(
-                &format!("DELETE FROM {table} WHERE platform = ?3 AND {HELD}"),
-                &with(std::slice::from_ref(&platform)),
-            )?);
+    async fn connection(&self, p: Platform) -> StoreResult<Connection> {
+        #[derive(Deserialize)]
+        struct Raw {
+            revision: Option<String>,
+            sign_in_id: Option<String>,
+            token: Option<String>,
+            pending: Option<String>,
+            figures_of: Option<String>,
+            has_figures: i64,
+            platform: Option<String>,
+            account_id: Option<String>,
+            username: Option<String>,
+            source: Option<String>,
+            connected_at: Option<String>,
+            last_sync_at: Option<String>,
+            last_error: Option<String>,
         }
-        stmts.push(self.stmt(
-            &format!(
-                "INSERT OR REPLACE INTO analytics_accounts \
-                 (platform, account_id, username, source, connected_at, last_sync_at, last_error) \
-                 SELECT ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE {HELD}"
-            ),
-            &with(&[
-                platform,
-                s(&a.account_id),
-                s(&a.username),
-                s(&a.source),
-                s(&a.connected_at),
-                opt(a.last_sync_at.clone()),
-                s(&a.last_error),
-            ]),
-        )?);
-        stmts.push(self.stmt(
-            &format!(
-                "INSERT OR REPLACE INTO analytics_settings (key, value, updated_at) \
-                 SELECT ?3, ?4, ?5 WHERE {HELD}"
-            ),
-            &with(&[s(w.token.0), s(w.token.1), s(w.now)]),
-        )?);
-        stmts.push(self.stmt(
-            &format!("DELETE FROM analytics_settings WHERE key = ?3 AND {HELD}"),
-            &with(&[s(w.owner_key)]),
-        )?);
-        stmts.push(self.stmt(
-            "DELETE FROM analytics_settings WHERE key = ?1 AND value = ?2 RETURNING key",
-            &held,
-        )?);
-        let results = self.db.batch(stmts).await.map_err(err)?;
-        let consumed: Vec<serde_json::Value> = match results.last() {
-            Some(r) => r.results().map_err(err)?,
-            None => Vec::new(),
-        };
-        Ok(!consumed.is_empty())
+        let setting = |what| s(&setting_key(p, what));
+        // One statement, so that the parts belong together.
+        let raw: Raw = self
+            .stmt(
+                "SELECT (SELECT value FROM analytics_settings WHERE key = ?2) AS revision, \
+                 (SELECT value FROM analytics_settings WHERE key = ?3) AS sign_in_id, \
+                 (SELECT value FROM analytics_settings WHERE key = ?4) AS token, \
+                 (SELECT value FROM analytics_settings WHERE key = ?5) AS pending, \
+                 (SELECT value FROM analytics_settings WHERE key = ?6) AS figures_of, \
+                 EXISTS (SELECT 1 FROM analytics_daily WHERE platform = ?1) \
+                 OR EXISTS (SELECT 1 FROM analytics_posts WHERE platform = ?1) \
+                 OR EXISTS (SELECT 1 FROM analytics_audience WHERE platform = ?1) AS has_figures, \
+                 a.platform, a.account_id, a.username, a.source, a.connected_at, a.last_sync_at, \
+                 a.last_error \
+                 FROM (SELECT 1) LEFT JOIN analytics_accounts a ON a.platform = ?1",
+                &[
+                    s(p.key()),
+                    setting("revision"),
+                    setting("sign_in_id"),
+                    setting("token"),
+                    setting("pending"),
+                    setting("figures_of"),
+                ],
+            )?
+            .first(None)
+            .await
+            .map_err(err)?
+            .ok_or_else(|| StoreError::Other("no connection row".into()))?;
+        let account = raw.platform.map(|_| AccountRow {
+            platform: p,
+            account_id: raw.account_id.unwrap_or_default(),
+            username: raw.username.unwrap_or_default(),
+            source: raw.source.unwrap_or_default(),
+            connected_at: raw.connected_at.unwrap_or_default(),
+            last_sync_at: raw.last_sync_at,
+            last_error: raw.last_error.unwrap_or_default(),
+        });
+        Ok(Connection {
+            revision: raw.revision.unwrap_or_default(),
+            account,
+            sign_in_id: raw.sign_in_id.unwrap_or_default(),
+            token: raw.token,
+            pending: raw.pending,
+            figures_of: raw.figures_of,
+            has_figures: raw.has_figures != 0,
+        })
+    }
+    async fn change_connection(&self, c: &ConnectionChange<'_>) -> StoreResult<bool> {
+        Ok(self.batch(c, Vec::new()).await?.is_some())
     }
     async fn set_analytics_sync(
         &self,
-        account: &AccountRow,
+        by: Collected<'_>,
         collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()> {
         self.run(
-            "UPDATE analytics_accounts SET last_sync_at = COALESCE(?2, last_sync_at), \
-             last_error = ?3 WHERE platform = ?1 AND account_id = ?4 AND connected_at = ?5 \
-             AND source = 'api'",
+            &format!(
+                "UPDATE analytics_accounts SET last_sync_at = COALESCE(?5, last_sync_at), \
+                 last_error = ?6 WHERE platform = ?1 AND {COLLECTED}"
+            ),
             &[
-                s(account.platform.key()),
-                collected_at.map_or(JsValue::NULL, s),
-                s(error),
-                s(&account.account_id),
-                s(&account.connected_at),
-            ],
+                &collected_by(by)[..],
+                &[collected_at.map_or(JsValue::NULL, s), s(error)],
+            ]
+            .concat(),
         )
         .await
     }
     async fn store_figures(
         &self,
-        account: &AccountRow,
+        by: Collected<'_>,
         figures: &Figures,
         day: &str,
         now: &str,
     ) -> StoreResult<bool> {
-        // One transaction. Every statement checks that the account is still the connected one.
-        const CONNECTED: &str = "EXISTS (SELECT 1 FROM analytics_accounts WHERE platform = ?1 \
-             AND account_id = ?2 AND connected_at = ?3 AND source = 'api')";
-        let connection = [
-            s(account.platform.key()),
-            s(&account.account_id),
-            s(&account.connected_at),
-        ];
+        // One transaction. Every statement checks that `by` is still the connection.
+        let connection = collected_by(by);
         let with = |args: &[JsValue]| [&connection[..], args].concat();
         let mut stmts = Vec::new();
         for (day, values) in figures.daily.iter().filter(|(_, v)| !v.is_empty()) {
@@ -1351,10 +1425,10 @@ impl AnalyticsStore for D1Analytics {
             if let Some((others, period)) = other_period_figures(values)? {
                 stmts.push(self.stmt(
                     &format!(
-                        "DELETE FROM analytics_daily WHERE platform = ?1 AND {CONNECTED} AND day = ?4 \
-                         AND metric IN (SELECT value FROM json_each(?5)) \
+                        "DELETE FROM analytics_daily WHERE platform = ?1 AND {COLLECTED} AND day = ?5 \
+                         AND metric IN (SELECT value FROM json_each(?6)) \
                          AND COALESCE((SELECT value FROM analytics_daily \
-                             WHERE platform = ?1 AND day = ?4 AND metric = ?6), ?7) <> ?8"
+                             WHERE platform = ?1 AND day = ?5 AND metric = ?7), ?8) <> ?9"
                     ),
                     &with(&[
                         s(day),
@@ -1369,8 +1443,8 @@ impl AnalyticsStore for D1Analytics {
                 &format!(
                     "INSERT OR REPLACE INTO analytics_daily \
                      (platform, day, metric, value, source, fetched_at) \
-                     SELECT ?1, ?4, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), \
-                     'api', ?5 FROM json_each(?6) AS j WHERE {CONNECTED}"
+                     SELECT ?1, ?5, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), \
+                     'api', ?6 FROM json_each(?7) AS j WHERE {COLLECTED}"
                 ),
                 &with(&[
                     s(day),
@@ -1386,8 +1460,8 @@ impl AnalyticsStore for D1Analytics {
                      (platform, post_id, kind, posted_at, permalink, caption, metrics_json, fetched_at) \
                      SELECT ?1, json_extract(j.value, '$.id'), json_extract(j.value, '$.kind'), \
                      json_extract(j.value, '$.posted_at'), json_extract(j.value, '$.permalink'), \
-                     json_extract(j.value, '$.caption'), json(json_extract(j.value, '$.metrics')), ?4 \
-                     FROM json_each(?5) AS j WHERE {CONNECTED} \
+                     json_extract(j.value, '$.caption'), json(json_extract(j.value, '$.metrics')), ?5 \
+                     FROM json_each(?6) AS j WHERE {COLLECTED} \
                      ON CONFLICT (platform, post_id) DO UPDATE SET kind = excluded.kind, \
                      posted_at = excluded.posted_at, permalink = excluded.permalink, \
                      caption = excluded.caption, fetched_at = excluded.fetched_at, \
@@ -1400,8 +1474,8 @@ impl AnalyticsStore for D1Analytics {
             let rows = s(&serde_json::to_string(&figures.audience).map_err(err)?);
             stmts.push(self.stmt(
                 &format!(
-                    "DELETE FROM analytics_audience WHERE platform = ?1 AND {CONNECTED} \
-                     AND breakdown IN (SELECT json_extract(value, '$[0]') FROM json_each(?4))"
+                    "DELETE FROM analytics_audience WHERE platform = ?1 AND {COLLECTED} \
+                     AND breakdown IN (SELECT json_extract(value, '$[0]') FROM json_each(?5))"
                 ),
                 &with(std::slice::from_ref(&rows)),
             )?);
@@ -1410,16 +1484,17 @@ impl AnalyticsStore for D1Analytics {
                     "INSERT OR REPLACE INTO analytics_audience \
                      (platform, breakdown, bucket, value, day) \
                      SELECT ?1, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), \
-                     json_extract(j.value, '$[2]'), ?5 FROM json_each(?4) AS j WHERE {CONNECTED}"
+                     json_extract(j.value, '$[2]'), ?6 FROM json_each(?5) AS j WHERE {COLLECTED}"
                 ),
                 &with(&[rows, s(day)]),
             )?);
         }
         // Last: its answer says whether the others wrote.
         stmts.push(self.stmt(
-            "UPDATE analytics_accounts SET username = CASE ?4 WHEN '' THEN username ELSE ?4 END \
-             WHERE platform = ?1 AND account_id = ?2 AND connected_at = ?3 AND source = 'api' \
-             RETURNING platform",
+            &format!(
+                "UPDATE analytics_accounts SET username = CASE ?5 WHEN '' THEN username ELSE ?5 END \
+                 WHERE platform = ?1 AND {COLLECTED} RETURNING platform"
+            ),
             &with(&[s(&figures.username)]),
         )?);
         let results = self.db.batch(stmts).await.map_err(err)?;
@@ -1431,18 +1506,14 @@ impl AnalyticsStore for D1Analytics {
     }
     async fn put_daily(
         &self,
-        platform: Platform,
         day: &str,
         values: &[(String, f64)],
         source: &str,
-        now: &str,
-    ) -> StoreResult<Vec<String>> {
-        if values.is_empty() {
-            return Ok(Vec::new());
-        }
+        c: &ConnectionChange<'_>,
+    ) -> StoreResult<Option<Vec<String>>> {
         // One batch, so the period check, the removal and the new figures land together.
         let mut stmts: Vec<D1PreparedStatement> = self
-            .period_cleanup(platform, day, values)?
+            .period_cleanup(c.platform, day, values)?
             .into_iter()
             .collect();
         let cleanups = stmts.len();
@@ -1450,11 +1521,13 @@ impl AnalyticsStore for D1Analytics {
             stmts.push(self.stmt(
                 "INSERT OR REPLACE INTO analytics_daily (platform, day, metric, value, source, fetched_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                &[s(platform.key()), s(day), s(m), f(*v), s(source), s(now)],
+                &[s(c.platform.key()), s(day), s(m), f(*v), s(source), s(c.now)],
             )?);
         }
-        let results = self.db.batch(stmts).await.map_err(err)?;
-        removed_metrics(&results[..cleanups])
+        let Some(results) = self.batch(c, stmts).await? else {
+            return Ok(None);
+        };
+        removed_metrics(&results[..cleanups]).map(Some)
     }
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>> {
         #[derive(Deserialize)]
@@ -1479,7 +1552,7 @@ impl AnalyticsStore for D1Analytics {
             })
             .collect())
     }
-    async fn put_posts(&self, platform: Platform, posts: &[PostRow], now: &str) -> StoreResult<()> {
+    async fn put_posts(&self, posts: &[PostRow], c: &ConnectionChange<'_>) -> StoreResult<bool> {
         // One statement per chunk, the rows passed as one JSON value, so a large import stays
         // within D1's per-request query limit.
         let stmts = posts
@@ -1496,31 +1569,23 @@ impl AnalyticsStore for D1Analytics {
                      posted_at = excluded.posted_at, permalink = excluded.permalink, \
                      caption = excluded.caption, fetched_at = excluded.fetched_at, \
                      metrics_json = json_patch(metrics_json, excluded.metrics_json)",
-                    &[s(platform.key()), s(now), s(&posts_json(chunk))],
+                    &[s(c.platform.key()), s(c.now), s(&posts_json(chunk))],
                 )
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        if !stmts.is_empty() {
-            self.db.batch(stmts).await.map_err(err)?;
-        }
-        Ok(())
+        Ok(self.batch(c, stmts).await?.is_some())
     }
     async fn put_daily_rows(
         &self,
-        platform: Platform,
         rows: &[(String, String, f64)],
         source: &str,
-        now: &str,
-    ) -> StoreResult<Vec<String>> {
+        c: &ConnectionChange<'_>,
+    ) -> StoreResult<Option<Vec<String>>> {
         // Days that set a period lose their other period figures, as in `put_daily`, in the same
         // batch as the new rows.
-        let mut by_day: std::collections::BTreeMap<&str, Vec<(String, f64)>> = Default::default();
-        for (d, m, v) in rows {
-            by_day.entry(d.as_str()).or_default().push((m.clone(), *v));
-        }
         let mut stmts = Vec::new();
-        for (day, values) in &by_day {
-            stmts.extend(self.period_cleanup(platform, day, values)?);
+        for (day, values) in &by_day(rows) {
+            stmts.extend(self.period_cleanup(c.platform, day, values)?);
         }
         let cleanups = stmts.len();
         for chunk in rows.chunks(JSON_ROWS_PER_STATEMENT * 5) {
@@ -1529,14 +1594,13 @@ impl AnalyticsStore for D1Analytics {
                 "INSERT OR REPLACE INTO analytics_daily (platform, day, metric, value, source, fetched_at) \
                  SELECT ?1, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), \
                  json_extract(j.value, '$[2]'), ?2, ?3 FROM json_each(?4) AS j",
-                &[s(platform.key()), s(source), s(now), s(&json)],
+                &[s(c.platform.key()), s(source), s(c.now), s(&json)],
             )?);
         }
-        if stmts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let results = self.db.batch(stmts).await.map_err(err)?;
-        removed_metrics(&results[..cleanups])
+        let Some(results) = self.batch(c, stmts).await? else {
+            return Ok(None);
+        };
+        removed_metrics(&results[..cleanups]).map(Some)
     }
     async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>> {
         let rows: Vec<RawPost> = self

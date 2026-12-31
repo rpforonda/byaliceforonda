@@ -41,75 +41,63 @@ struct Held {
     token: serde_json::Value,
 }
 
-/// Whose figures are stored for this platform. A disconnected account stays the owner, also when
-/// uploads come after it.
-async fn owner(store: &dyn AnalyticsStore, p: Platform) -> StoreResult<Option<Identity>> {
-    let row = store
-        .analytics_accounts()
-        .await?
-        .into_iter()
-        .find(|a| a.platform == p)
-        .map(|a| Identity::of(&a));
+/// Whose figures are stored. A disconnected account stays the owner, also when uploads come after
+/// it.
+fn owner(stored: &Connection) -> Option<Identity> {
+    let row = stored.account.as_ref().map(Identity::of);
     if row.as_ref().is_some_and(|r| !r.id.is_empty()) {
-        return Ok(row);
+        return row;
     }
-    let disconnected = store
-        .analytics_setting(&key(p, "figures_of"))
-        .await?
-        .and_then(|v| serde_json::from_str(&v).ok());
-    Ok(disconnected.or(row))
+    let disconnected = stored
+        .figures_of
+        .as_deref()
+        .and_then(|v| serde_json::from_str(v).ok());
+    disconnected.or(row)
 }
 
-async fn has_figures(store: &dyn AnalyticsStore, p: Platform) -> StoreResult<bool> {
-    Ok(!store.daily_since(p, "").await?.is_empty()
-        || !store.posts_since(p, "").await?.is_empty()
-        || !store.audience(p).await?.is_empty())
-}
-
-/// Whether the platform's stored figures belong to another account than this one.
-pub(super) async fn figures_are_anothers(
-    store: &dyn AnalyticsStore,
-    p: Platform,
-    account: &Identity,
-) -> StoreResult<bool> {
-    let another = owner(store, p)
-        .await?
-        .is_some_and(|o| o.differs_from(account));
-    Ok(another && has_figures(store, p).await?)
+/// Whether the stored figures belong to another account than this one.
+pub(super) fn figures_are_anothers(stored: &Connection, account: &AccountRow) -> bool {
+    stored.has_figures && owner(stored).is_some_and(|o| o.differs_from(&Identity::of(account)))
 }
 
 /// Keeps a new sign-in aside, replacing one that waited before it. What's connected stays.
+/// `false` when the connection changed since `stored` was read.
 pub(super) async fn hold(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
-    p: Platform,
-    account: Identity,
-    token: serde_json::Value,
-) -> Result<(), String> {
-    let proposal = crypto::hex(&crypto::random_bytes::<16>().map_err(|e| e.to_string())?);
+    stored: &Connection,
+    account: &AccountRow,
+    token: &str,
+) -> Result<bool, String> {
     let held = serde_json::to_value(Held {
-        proposal,
-        account,
-        token,
+        proposal: random_id()?,
+        account: Identity::of(account),
+        token: decrypt_secret(ctx, token)?,
     })
     .map_err(|e| e.to_string())?;
     store
-        .set_analytics_setting(&key(p, "pending"), &encrypt_secret(ctx, &held)?, &ctx.now())
+        .change_connection(&ConnectionChange {
+            pending: Change::Set(&encrypt_secret(ctx, &held)?),
+            ..ConnectionChange::new(
+                account.platform,
+                &stored.revision,
+                &random_id()?,
+                &ctx.now(),
+            )
+        })
         .await
         .map_err(|e| e.to_string())
 }
 
-/// The waiting sign-in: as stored, and decrypted.
-async fn held(
-    ctx: &Ctx<'_>,
-    store: &dyn AnalyticsStore,
-    p: Platform,
-) -> Result<Option<(String, Held)>, String> {
-    let Some((stored, value)) = load_secret(ctx, store, &key(p, "pending")).await? else {
+/// The waiting sign-in, decrypted.
+fn held(ctx: &Ctx<'_>, stored: &Connection) -> R<Option<Held>> {
+    let Some(pending) = &stored.pending else {
         return Ok(None);
     };
-    let held = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    Ok(Some((stored, held)))
+    let held = decrypt_secret(ctx, pending)
+        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+        .map_err(|e| internal("waiting sign-in", e))?;
+    Ok(Some(held))
 }
 
 /// What the admin page asks about, if a sign-in waits.
@@ -118,35 +106,29 @@ pub(super) async fn question(
     store: &dyn AnalyticsStore,
     p: Platform,
 ) -> R<Option<AccountSwitch>> {
-    let Some((_, held)) = held(ctx, store, p)
-        .await
-        .map_err(|e| internal("waiting sign-in", e))?
-    else {
-        return Ok(None);
-    };
-    let from = owner(store, p).await.map_err(store_err)?;
-    Ok(Some(AccountSwitch {
-        from: from.map(|o| o.username).unwrap_or_default(),
+    let stored = store.connection(p).await.map_err(store_err)?;
+    Ok(held(ctx, &stored)?.map(|held| AccountSwitch {
+        from: owner(&stored).map(|o| o.username).unwrap_or_default(),
         to: held.account.username,
         proposal: held.proposal,
     }))
 }
 
-/// The waiting sign-in that the admin's answer is about. 409 when it's gone, or another one took
-/// its place since the page asked.
+/// The connection as it stands, with the waiting sign-in that the admin's answer is about. 409
+/// when it's gone, or another one took its place since the page asked.
 async fn answered(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
     req: &ApiRequest,
     p: Platform,
-) -> R<(String, Held)> {
+) -> R<(Connection, Held)> {
     let answer: SwitchAnswer = serde_json::from_slice(&req.body)
         .map_err(|_| error(400, "We couldn't read the answer. Reload the page."))?;
-    held(ctx, store, p)
-        .await
-        .map_err(|e| internal("waiting sign-in", e))?
-        .filter(|(_, held)| held.proposal == answer.proposal)
-        .ok_or_else(settled)
+    let stored = store.connection(p).await.map_err(store_err)?;
+    let held = held(ctx, &stored)?
+        .filter(|held| held.proposal == answer.proposal)
+        .ok_or_else(settled)?;
+    Ok((stored, held))
 }
 
 fn settled() -> ApiResponse {
@@ -159,21 +141,25 @@ fn settled() -> ApiResponse {
 
 /// Forgets the platform's sign-ins. The figures stay, and so does whose they are.
 pub(super) async fn disconnect(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) -> R<()> {
-    if let Some(owner) = owner(store, p).await.map_err(store_err)? {
-        let owner = serde_json::to_string(&owner).map_err(|e| internal("json", e))?;
-        store
-            .set_analytics_setting(&key(p, "figures_of"), &owner, &ctx.now())
-            .await
-            .map_err(store_err)?;
+    for _ in 0..CHANGE_TRIES {
+        let stored = store.connection(p).await.map_err(store_err)?;
+        let owner = owner(&stored)
+            .map(|o| serde_json::to_string(&o))
+            .transpose()
+            .map_err(|e| internal("json", e))?;
+        let (revision, now) = (new_id()?, ctx.now());
+        let change = ConnectionChange {
+            account: Change::Remove,
+            sign_in: Change::Remove,
+            pending: Change::Remove,
+            figures_of: owner.as_deref().map_or(Change::Keep, Change::Set),
+            ..ConnectionChange::new(p, &stored.revision, &revision, &now)
+        };
+        if store.change_connection(&change).await.map_err(store_err)? {
+            return Ok(());
+        }
     }
-    store.delete_analytics_account(p).await.map_err(store_err)?;
-    for what in ["token", "pending"] {
-        store
-            .delete_analytics_setting(&key(p, what))
-            .await
-            .map_err(store_err)?;
-    }
-    Ok(())
+    Err(settled())
 }
 
 /// The admin keeps the stored figures: the waiting sign-in is forgotten.
@@ -185,7 +171,10 @@ pub(super) async fn cancel(
 ) -> R<()> {
     let (stored, _) = answered(ctx, store, req, p).await?;
     let forgotten = store
-        .consume_analytics_setting(&key(p, "pending"), &stored)
+        .change_connection(&ConnectionChange {
+            pending: Change::Remove,
+            ..ConnectionChange::new(p, &stored.revision, &new_id()?, &ctx.now())
+        })
         .await
         .map_err(store_err)?;
     if forgotten { Ok(()) } else { Err(settled()) }
@@ -211,18 +200,22 @@ pub(super) async fn confirm(
         last_error: String::new(),
     };
     let switched = store
-        .switch_analytics_account(&SwitchWrite {
-            account: &account,
-            held: (&key(p, "pending"), &stored),
-            token: (&key(p, "token"), &token),
-            owner_key: &key(p, "figures_of"),
-            now: &ctx.now(),
+        .change_connection(&ConnectionChange {
+            account: Change::Set(&account),
+            sign_in: Change::Set(SignIn {
+                id: &new_id()?,
+                token: &token,
+            }),
+            pending: Change::Remove,
+            figures_of: Change::Remove,
+            delete_figures: true,
+            ..ConnectionChange::new(p, &stored.revision, &new_id()?, &ctx.now())
         })
         .await
         .map_err(store_err)?;
     if !switched {
         return Err(settled());
     }
-    sync_account(ctx, store, &account).await;
+    sync_platform(ctx, store, p).await;
     Ok(())
 }
