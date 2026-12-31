@@ -3,7 +3,7 @@
 
 use crate::analytics::store::{
     AccountRow, AnalyticsStore, Change, Collected, Connection, ConnectionChange, DailyValue,
-    Figures, PostRow, by_day, setting_key, superseded,
+    FIRST_FIGURES, Figures, PostRow, by_day, setting_key, superseded,
 };
 use crate::store::*;
 use async_trait::async_trait;
@@ -630,6 +630,12 @@ impl AnalyticsMemory {
         self.settings.get(&setting_key(p, what)).cloned()
     }
 
+    fn has_figures(&self, p: Platform) -> bool {
+        self.daily.keys().any(|(platform, ..)| *platform == p.key())
+            || self.posts.iter().any(|(platform, _)| *platform == p)
+            || self.audience.iter().any(|(platform, ..)| *platform == p)
+    }
+
     /// Makes a [`ConnectionChange`]. `false`, having changed nothing, when it's outdated.
     fn change(&mut self, c: &ConnectionChange<'_>) -> bool {
         let p = c.platform;
@@ -722,9 +728,7 @@ impl AnalyticsStore for MemoryStore {
             token: a.setting(p, "token"),
             pending: a.setting(p, "pending"),
             figures_of: a.setting(p, "figures_of"),
-            has_figures: a.daily.keys().any(|(platform, ..)| *platform == p.key())
-                || a.posts.iter().any(|(platform, _)| *platform == p)
-                || a.audience.iter().any(|(platform, ..)| *platform == p),
+            has_figures: a.has_figures(p),
         })
     }
     async fn change_connection(&self, c: &ConnectionChange<'_>) -> StoreResult<bool> {
@@ -759,6 +763,10 @@ impl AnalyticsStore for MemoryStore {
         };
         if !figures.username.is_empty() {
             row.username = figures.username.clone();
+        }
+        if !figures.is_empty() && !a.has_figures(p) {
+            let revision = a.settings.entry(setting_key(p, "revision")).or_default();
+            revision.push_str(FIRST_FIGURES);
         }
         a.audience.retain(|(platform, b, ..)| {
             *platform != p || !figures.audience.iter().any(|(new, ..)| new == b)

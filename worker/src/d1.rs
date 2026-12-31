@@ -2,7 +2,7 @@
 
 use crate::analytics::store::{
     AccountRow, AnalyticsStore, Change, Collected, Connection, ConnectionChange, DailyValue,
-    Figures, PostRow, by_day, setting_key,
+    FIRST_FIGURES, Figures, PostRow, by_day, setting_key,
 };
 use crate::store::*;
 use async_trait::async_trait;
@@ -1228,6 +1228,11 @@ const COLLECTED: &str = "EXISTS (SELECT 1 FROM analytics_accounts \
     WHERE platform = ?1 AND account_id = ?2 AND source = 'api') \
     AND COALESCE((SELECT value FROM analytics_settings WHERE key = ?3), '') = ?4";
 
+/// Whether the platform `?1` holds any figures, as SQL.
+const HAS_FIGURES: &str = "(EXISTS (SELECT 1 FROM analytics_daily WHERE platform = ?1) \
+    OR EXISTS (SELECT 1 FROM analytics_posts WHERE platform = ?1) \
+    OR EXISTS (SELECT 1 FROM analytics_audience WHERE platform = ?1))";
+
 fn collected_by(by: Collected<'_>) -> [JsValue; 4] {
     [
         s(by.platform.key()),
@@ -1344,17 +1349,17 @@ impl AnalyticsStore for D1Analytics {
         // One statement, so that the parts belong together.
         let raw: Raw = self
             .stmt(
-                "SELECT (SELECT value FROM analytics_settings WHERE key = ?2) AS revision, \
+                &format!(
+                    "SELECT (SELECT value FROM analytics_settings WHERE key = ?2) AS revision, \
                  (SELECT value FROM analytics_settings WHERE key = ?3) AS sign_in_id, \
                  (SELECT value FROM analytics_settings WHERE key = ?4) AS token, \
                  (SELECT value FROM analytics_settings WHERE key = ?5) AS pending, \
                  (SELECT value FROM analytics_settings WHERE key = ?6) AS figures_of, \
-                 EXISTS (SELECT 1 FROM analytics_daily WHERE platform = ?1) \
-                 OR EXISTS (SELECT 1 FROM analytics_posts WHERE platform = ?1) \
-                 OR EXISTS (SELECT 1 FROM analytics_audience WHERE platform = ?1) AS has_figures, \
+                 {HAS_FIGURES} AS has_figures, \
                  a.platform, a.account_id, a.username, a.source, a.connected_at, a.last_sync_at, \
                  a.last_error \
-                 FROM (SELECT 1) LEFT JOIN analytics_accounts a ON a.platform = ?1",
+                 FROM (SELECT 1) LEFT JOIN analytics_accounts a ON a.platform = ?1"
+                ),
                 &[
                     s(p.key()),
                     setting("revision"),
@@ -1420,6 +1425,21 @@ impl AnalyticsStore for D1Analytics {
         let connection = collected_by(by);
         let with = |args: &[JsValue]| [&connection[..], args].concat();
         let mut stmts = Vec::new();
+        if !figures.is_empty() {
+            // Before the inserts, while it can still tell that these are the first.
+            stmts.push(self.stmt(
+                &format!(
+                    "INSERT OR REPLACE INTO analytics_settings (key, value, updated_at) \
+                     SELECT ?5, COALESCE((SELECT value FROM analytics_settings WHERE key = ?5), '') \
+                     || ?6, ?7 WHERE {COLLECTED} AND NOT {HAS_FIGURES}"
+                ),
+                &with(&[
+                    s(&setting_key(by.platform, "revision")),
+                    s(FIRST_FIGURES),
+                    s(now),
+                ]),
+            )?);
+        }
         for (day, values) in figures.daily.iter().filter(|(_, v)| !v.is_empty()) {
             // The rule of `period_cleanup`.
             if let Some((others, period)) = other_period_figures(values)? {
