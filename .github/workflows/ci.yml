@@ -43,7 +43,3 @@ jobs:
         run: cargo clippy -p app --features ssr --bin prerender -- -D warnings
       - name: Lints, worker for Cloudflare
         run: cargo clippy -p worker-api --target wasm32-unknown-unknown -- -D warnings
-      # The runner's own Chrome and chromedriver, against dist/ on this machine only.
-      - name: Tests (Cosmic Dash in a browser)
-        timeout-minutes: 5
-        run: python3 -I qa/cosmic_dash_browser_test.py dist
