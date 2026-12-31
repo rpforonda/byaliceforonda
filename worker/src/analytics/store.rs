@@ -116,6 +116,12 @@ pub struct ConnectionChange<'a> {
     pub figures_of: Change<&'a str>,
     /// Deletes every stored figure, post and audience of the platform.
     pub delete_figures: bool,
+    /// The sign-in attempt that this step ends: it's written only while the platform's
+    /// "oauth_state" setting is exactly this, which a newer attempt or a disconnect changes.
+    pub attempt: Option<&'a str>,
+    pub oauth_state: Change<&'a str>,
+    /// Why the last attempt failed, for the admin page.
+    pub connect_error: Change<&'a str>,
     pub now: &'a str,
 }
 
@@ -131,12 +137,15 @@ impl<'a> ConnectionChange<'a> {
             pending: Change::Keep,
             figures_of: Change::Keep,
             delete_figures: false,
+            attempt: None,
+            oauth_state: Change::Keep,
+            connect_error: Change::Keep,
             now,
         }
     }
 
     /// What it does to each [`setting_key`].
-    pub fn settings(&self) -> [(&'static str, Change<&'a str>); 5] {
+    pub fn settings(&self) -> [(&'static str, Change<&'a str>); 7] {
         let (id, token) = match self.sign_in {
             Change::Keep => (Change::Keep, Change::Keep),
             Change::Set(s) => (Change::Set(s.id), Change::Set(s.token)),
@@ -148,6 +157,8 @@ impl<'a> ConnectionChange<'a> {
             ("token", token),
             ("pending", self.pending),
             ("figures_of", self.figures_of),
+            ("oauth_state", self.oauth_state),
+            ("connect_error", self.connect_error),
         ]
     }
 }
@@ -164,7 +175,8 @@ pub struct Collected<'a> {
 pub trait AnalyticsStore {
     async fn analytics_accounts(&self) -> StoreResult<Vec<AccountRow>>;
     async fn connection(&self, platform: Platform) -> StoreResult<Connection>;
-    /// `false`, having changed nothing, when the connection changed since it was read.
+    /// `false`, having changed nothing, when the connection changed since it was read, or
+    /// [`attempt`](ConnectionChange::attempt) isn't the current one.
     async fn change_connection(&self, c: &ConnectionChange<'_>) -> StoreResult<bool>;
     /// Records a collection: when, if it stored anything (a failed one keeps the last time), and
     /// its problem ("" when it worked). Changes nothing when `by` isn't the connection any more.
@@ -226,8 +238,6 @@ pub trait AnalyticsStore {
         new: &str,
         now: &str,
     ) -> StoreResult<bool>;
-    /// Atomically deletes a setting only when its current value is exactly `value`.
-    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool>;
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()>;
 }
 

@@ -1219,13 +1219,20 @@ impl D1Analytics {
     ) -> StoreResult<Option<Vec<worker::D1Result>>> {
         let platform = s(c.platform.key());
         let revision = setting_key(c.platform, "revision");
-        // Against an outdated revision this inserts a NULL that the table refuses, and a failed
-        // statement undoes the whole batch. So the others needn't repeat the check.
-        let mut batch = vec![self.stmt(
-            "INSERT INTO analytics_settings (key, value, updated_at) SELECT ?1, NULL, '' \
-             WHERE COALESCE((SELECT value FROM analytics_settings WHERE key = ?1), '') <> ?2",
-            &[s(&revision), s(c.was)],
-        )?];
+        let oauth_state = setting_key(c.platform, "oauth_state");
+        // When the setting isn't the expected one, this inserts a NULL that the table refuses, and
+        // a failed statement undoes the whole batch. So the others needn't repeat the check.
+        let check = |key: &str, expected: &str| {
+            self.stmt(
+                "INSERT INTO analytics_settings (key, value, updated_at) SELECT ?1, NULL, '' \
+                 WHERE COALESCE((SELECT value FROM analytics_settings WHERE key = ?1), '') <> ?2",
+                &[s(key), s(expected)],
+            )
+        };
+        let mut batch = vec![check(&revision, c.was)?];
+        if let Some(attempt) = c.attempt {
+            batch.push(check(&oauth_state, attempt)?);
+        }
         if c.delete_figures {
             for table in ["analytics_daily", "analytics_posts", "analytics_audience"] {
                 batch.push(self.stmt(
@@ -1273,15 +1280,17 @@ impl D1Analytics {
         }
         match self.db.batch(batch).await {
             Ok(mut results) => Ok(Some(results.drain(theirs).collect())),
-            // Refused by the check above, or another failure. Only the first is an answer, and
+            // Refused by a check above, or another failure. Only the first is an answer, and
             // neither is a change that went through while its reply got lost.
             Err(e) => {
                 let now = self.analytics_setting(&revision).await?.unwrap_or_default();
-                if now == c.was || now == c.revision {
-                    Err(err(e))
+                let refused = if now == c.was {
+                    let current = self.analytics_setting(&oauth_state).await?;
+                    c.attempt.is_some_and(|a| current.as_deref() != Some(a))
                 } else {
-                    Ok(None)
-                }
+                    now != c.revision
+                };
+                if refused { Ok(None) } else { Err(err(e)) }
             }
         }
     }
@@ -1800,17 +1809,6 @@ impl AnalyticsStore for D1Analytics {
             &[s(key), s(value), s(now)],
         )
         .await
-    }
-    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool> {
-        let deleted = self
-            .stmt(
-                "DELETE FROM analytics_settings WHERE key = ?1 AND value = ?2 RETURNING value",
-                &[s(key), s(value)],
-            )?
-            .first::<String>(Some("value"))
-            .await
-            .map_err(err)?;
-        Ok(deleted.is_some())
     }
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
         self.run("DELETE FROM analytics_settings WHERE key = ?1", &[s(key)])

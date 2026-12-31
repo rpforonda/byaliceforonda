@@ -224,35 +224,79 @@ fn redirect(to: &str) -> ApiResponse {
 /// shown there on the platform's card.
 async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
     let done = format!("{ADMIN_PAGE}?view=analytics");
-    if let Err(msg) = consume_oauth_state(ctx, req, p).await {
-        log(&format!("{} connect: {msg}", p.key()));
-        return redirect(&format!("{done}&connected=failed&platform={}", p.key()));
-    }
-    match finish_connect(ctx, req, p).await {
-        Ok(connected) => {
-            if let Some(s) = ctx.analytics {
-                let _ = s
-                    .delete_analytics_setting(&setting_key(p, "connect_error"))
-                    .await;
-            }
-            redirect(&match connected {
-                Connected::Yes => format!("{done}&connected={}", p.key()),
-                Connected::Held => format!("{done}&connected=switch&platform={}", p.key()),
-            })
+    let failed = format!("{done}&connected=failed&platform={}", p.key());
+    let attempt = match begin_attempt(ctx, req, p).await {
+        Ok(attempt) => attempt,
+        Err(msg) => {
+            log(&format!("{} connect: {msg}", p.key()));
+            return redirect(&failed);
+        }
+    };
+    match finish_connect(ctx, req, p, &attempt).await {
+        Ok(Connected::Yes) => redirect(&format!("{done}&connected={}", p.key())),
+        Ok(Connected::Held) => redirect(&format!("{done}&connected=switch&platform={}", p.key())),
+        Ok(Connected::Superseded) => {
+            log(&format!("{} connect: superseded", p.key()));
+            redirect(&failed)
         }
         Err(msg) => {
             log(&format!("{} connect: {msg}", p.key()));
-            if let Some(s) = ctx.analytics {
-                let _ = s
-                    .set_analytics_setting(&setting_key(p, "connect_error"), &msg, &ctx.now())
-                    .await;
+            if let Err(e) = record_failure(ctx, p, &attempt, &msg).await {
+                log(&format!("{} connect: {e}", p.key()));
             }
-            redirect(&format!("{done}&connected=failed&platform={}", p.key()))
+            redirect(&failed)
         }
     }
 }
 
-async fn consume_oauth_state(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<(), String> {
+/// Ends `attempt` with the reason for the admin page, unless it isn't the current one any more.
+async fn record_failure(
+    ctx: &Ctx<'_>,
+    p: Platform,
+    attempt: &str,
+    msg: &str,
+) -> Result<(), String> {
+    let Some(store) = ctx.analytics else {
+        return Ok(());
+    };
+    for _ in 0..CHANGE_TRIES {
+        let stored = store.connection(p).await.map_err(|e| e.to_string())?;
+        if !is_current(store, p, attempt).await? {
+            return Ok(());
+        }
+        let recorded = store
+            .change_connection(&ConnectionChange {
+                attempt: Some(attempt),
+                oauth_state: Change::Remove,
+                connect_error: Change::Set(msg),
+                ..ConnectionChange::new(p, &stored.revision, &random_id()?, &ctx.now())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        if recorded {
+            return Ok(());
+        }
+    }
+    Err("the connection kept changing, so the reason wasn't stored".into())
+}
+
+/// Whether `attempt` is still the platform's newest sign-in attempt.
+async fn is_current(
+    store: &dyn AnalyticsStore,
+    p: Platform,
+    attempt: &str,
+) -> Result<bool, String> {
+    let current = store
+        .analytics_setting(&setting_key(p, "oauth_state"))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(current.as_deref() == Some(attempt))
+}
+
+/// Checks the state that the platform sent back, which works once, and returns the attempt that it
+/// belongs to. The attempt stays in the settings until it ends: a disconnect removes it and a newer
+/// "connect" replaces it, so that whatever is still under way for it changes nothing any more.
+async fn begin_attempt(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<String, String> {
     let store = ctx
         .analytics
         .ok_or("The analytics database isn't connected.")?;
@@ -283,14 +327,16 @@ async fn consume_oauth_state(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Re
     {
         return Err("The connect link expired or didn't match. Start again.".into());
     }
+    // No time in it, so the same link can't start it again.
+    let attempt = format!("{state}|used");
     if !store
-        .consume_analytics_setting(&state_key, &saved)
+        .replace_analytics_setting(&state_key, &saved, &attempt, &ctx.now())
         .await
         .map_err(|e| e.to_string())?
     {
         return Err("The connect link expired or didn't match. Start again.".into());
     }
-    Ok(())
+    Ok(attempt)
 }
 
 /// How a sign-in ended.
@@ -298,9 +344,16 @@ enum Connected {
     Yes,
     /// The stored figures are another account's: it waits for the admin's decision.
     Held,
+    /// The admin disconnected or started another sign-in meanwhile. Nothing was changed.
+    Superseded,
 }
 
-async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<Connected, String> {
+async fn finish_connect(
+    ctx: &Ctx<'_>,
+    req: &ApiRequest,
+    p: Platform,
+    attempt: &str,
+) -> Result<Connected, String> {
     let store = ctx
         .analytics
         .ok_or("The analytics database isn't connected.")?;
@@ -356,8 +409,11 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
     };
     for _ in 0..CHANGE_TRIES {
         let stored = store.connection(p).await.map_err(|e| e.to_string())?;
+        if !is_current(store, p, attempt).await? {
+            return Ok(Connected::Superseded);
+        }
         if switch::figures_are_anothers(&stored, &account) {
-            if switch::hold(ctx, store, &stored, &account, &token).await? {
+            if switch::hold(ctx, store, &stored, &account, &token, attempt).await? {
                 return Ok(Connected::Held);
             }
             continue;
@@ -375,6 +431,9 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
                 // settled.
                 pending: Change::Remove,
                 figures_of: Change::Remove,
+                attempt: Some(attempt),
+                oauth_state: Change::Remove,
+                connect_error: Change::Remove,
                 ..ConnectionChange::new(p, &stored.revision, &revision, &now)
             })
             .await

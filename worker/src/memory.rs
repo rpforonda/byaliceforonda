@@ -732,7 +732,10 @@ impl AnalyticsMemory {
     /// Makes a [`ConnectionChange`]. `false`, having changed nothing, when it's outdated.
     fn change(&mut self, c: &ConnectionChange<'_>) -> bool {
         let p = c.platform;
-        if self.setting(p, "revision").unwrap_or_default() != c.was {
+        let superseded = |attempt| self.setting(p, "oauth_state").as_deref() != Some(attempt);
+        if self.setting(p, "revision").unwrap_or_default() != c.was
+            || c.attempt.is_some_and(superseded)
+        {
             return false;
         }
         if c.delete_figures {
@@ -975,15 +978,6 @@ impl AnalyticsStore for MemoryStore {
                 Ok(true)
             }
             _ => Ok(false),
-        }
-    }
-    async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool> {
-        let mut s = self.state.borrow_mut();
-        if s.analytics.settings.get(key).is_some_and(|v| v == value) {
-            s.analytics.settings.remove(key);
-            Ok(true)
-        } else {
-            Ok(false)
         }
     }
     async fn delete_analytics_setting(&self, key: &str) -> StoreResult<()> {
