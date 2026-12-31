@@ -107,7 +107,9 @@ through Cloudflare Access" message locally. That is expected.
    matching order number it also finds a closed order. For each match it revokes the old links,
    then emails fresh ones to the address on the order (`worker/src/handlers/public.rs`).
 4. In `/admin` the owner sees orders, changes status, writes notes and messages, and uploads
-   proofs. A new proof replaces the earlier proofs of its kind that weren't approved.
+   proofs. A new proof replaces the earlier proofs of its kind that weren't approved. Every
+   status change goes through only from the status the order was read with, so a page left open
+   can't undo what the customer did meanwhile.
    - Banners, balls and custom artwork take photos. They are resized in the browser before
      upload; a proof may be at most 1.5 MB (`MAX_PROOF_BYTES`; D1 values are capped at 2 MB)
      and 2000 px on its longest side.
@@ -123,7 +125,7 @@ through Cloudflare Access" message locally. That is expected.
 5. The customer sees the proof on the status page and approves it or asks for changes.
    Approving signs the sales agreement (`orders/src/agreement.rs`) with a drawn or typed
    signature and moves the order to In progress. A 3D print is signed on its print proof: the
-   customer must have approved the model (no signature) and the print proof's price must be
+   customer must have approved the newest model (no signature) and the print proof's price must be
    saved before they can sign it. That order is enforced at signing.
 6. When an order moves to In progress (or its prices are saved while it is), the Worker queues
    an email with the invoice PDF and the signed agreement, once, and records the invoice as sent
@@ -259,7 +261,7 @@ account is already set up.
    with its id.
 2. Set a new `PII_ENC_KEY` and a new `PII_ENC_KEY_ID`.
 3. In `/admin`, run the encryption key rotation (it calls `POST /api/admin/rotate-keys` until
-   every count is 0).
+   the answer says `done`; TikTok and Instagram sign-ins are included).
 4. Delete `PII_ENC_KEY_PREV` and `PII_ENC_KEY_PREV_ID`.
 
 Don't rotate `PII_HMAC_KEY`: email lookups for existing orders would stop matching.
