@@ -308,12 +308,13 @@ const INQUIRY_COLS: &str = "id, reference, created_at, updated_at, status, name_
 
 /// Whether the batch's last statement changed a row.
 fn last_changed(results: &[worker::D1Result]) -> bool {
-    results
-        .last()
-        .and_then(|r| r.meta().ok().flatten())
-        .and_then(|m| m.changes)
-        .unwrap_or(0)
-        > 0
+    results.last().is_some_and(changed)
+}
+
+/// Whether the statement changed a row.
+fn changed(result: &worker::D1Result) -> bool {
+    let meta = result.meta().ok().flatten();
+    meta.and_then(|m| m.changes).unwrap_or(0) > 0
 }
 
 #[async_trait(?Send)]
@@ -496,12 +497,24 @@ impl Store for D1Store {
         Ok(last_changed(&results))
     }
     async fn release_invoice(&self, id: i64, attempt: &str) -> StoreResult<bool> {
-        self.replace_row(
-            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_attempt = ?2 \
-             AND invoice_sent_at IS NOT NULL RETURNING id",
-            &[n(id), s(attempt)],
-        )
-        .await
+        let args = [n(id), s(attempt)];
+        let stmts = vec![
+            self.stmt(
+                "UPDATE orders SET (invoice_sent_at, invoice_attempt) = \
+                 (SELECT sent_at, attempt FROM earlier_invoices WHERE order_id = ?1 \
+                  ORDER BY id DESC LIMIT 1) \
+                 WHERE id = ?1 AND invoice_attempt = ?2 AND invoice_sent_at IS NOT NULL",
+                &args,
+            )?,
+            // The one that took its place back, or `attempt` itself if a newer one had replaced it.
+            self.stmt(
+                "DELETE FROM earlier_invoices WHERE order_id = ?1 AND (attempt = ?2 \
+                 OR attempt IS (SELECT invoice_attempt FROM orders WHERE id = ?1))",
+                &args,
+            )?,
+        ];
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        Ok(results.first().is_some_and(changed))
     }
     async fn claim_invoice(
         &self,
@@ -510,12 +523,28 @@ impl Store for D1Store {
         at: &str,
         again: bool,
     ) -> StoreResult<bool> {
-        self.replace_row(
-            "UPDATE orders SET invoice_sent_at = ?1, invoice_attempt = ?4 \
-             WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
-            &[s(at), n(id), b(again), s(attempt)],
-        )
-        .await
+        let stmts = vec![
+            // An invoice that doesn't count as sent has none before it that would: they failed, or
+            // were for an agreement that was signed anew.
+            self.stmt(
+                "DELETE FROM earlier_invoices WHERE order_id = ?1 \
+                 AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND invoice_sent_at IS NULL)",
+                &[n(id)],
+            )?,
+            self.stmt(
+                "INSERT INTO earlier_invoices (order_id, attempt, sent_at) \
+                 SELECT id, invoice_attempt, invoice_sent_at FROM orders \
+                 WHERE id = ?1 AND ?2 AND invoice_sent_at IS NOT NULL",
+                &[n(id), b(again)],
+            )?,
+            self.stmt(
+                "UPDATE orders SET invoice_sent_at = ?1, invoice_attempt = ?4 \
+                 WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
+                &[s(at), n(id), b(again), s(attempt)],
+            )?,
+        ];
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        Ok(last_changed(&results))
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         #[derive(Deserialize)]

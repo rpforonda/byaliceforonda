@@ -284,7 +284,7 @@ pub trait Store {
     async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool>;
     /// Records that the invoice goes out now, as `attempt`, a new name each time. Unless `again`,
     /// only the first caller gets `true`; `false` means it already went out, so whoever asked must
-    /// not send it.
+    /// not send it. What went out before is kept for [`release_invoice`](Self::release_invoice).
     async fn claim_invoice(
         &self,
         order_id: i64,
@@ -292,8 +292,10 @@ pub trait Store {
         at: &str,
         again: bool,
     ) -> StoreResult<bool>;
-    /// Forgets that the invoice went out, because the email of `attempt` failed. `false`, having
-    /// changed nothing, when it isn't what the order's invoice was sent by (any more).
+    /// Takes back [`claim_invoice`](Self::claim_invoice), because the email of `attempt` failed or
+    /// was never queued. An earlier sending of the same agreement that hasn't failed counts again;
+    /// without one the invoice counts as not sent. `false` when the order's invoice isn't sent by
+    /// `attempt` (any more): what the order shows stays then.
     async fn release_invoice(&self, order_id: i64, attempt: &str) -> StoreResult<bool>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;

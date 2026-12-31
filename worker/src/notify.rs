@@ -97,8 +97,9 @@ impl Notice {
                 format!("{origin}/admin"),
             ),
             Notice::InvoiceFailed { .. } => (
-                "The invoice email to the customer couldn't be sent, so the customer doesn't have \
-                 it. Open the order and choose \"send invoice now\" to try again.",
+                "The invoice email to the customer couldn't be sent. If the order shows the \
+                 invoice as emailed, an earlier email still counts. Otherwise the customer doesn't \
+                 have it. Open the order and choose \"send invoice now\" to try again.",
                 format!("{origin}/admin"),
             ),
             Notice::InvoiceUnconfirmed { .. } => (

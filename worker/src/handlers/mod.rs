@@ -503,7 +503,12 @@ impl Ctx<'_> {
             }
             let fresh = self.reload(&row.order.order_number).await?;
             if !fresh.invoice_sent_by(&attempt) {
-                // The admin's button took over: that sending makes its own PDF and checks it.
+                // The admin's button took over: that sending makes its own PDF and checks it. This
+                // one never went out, so it mustn't count if that one fails.
+                self.store
+                    .release_invoice(row.id, &attempt)
+                    .await
+                    .map_err(store_err)?;
                 return Ok(InvoiceMail::AlreadySent);
             }
             // The PDF holds what was read before the claim.
@@ -844,7 +849,8 @@ fn is_lookup(req: &ApiRequest) -> bool {
 pub enum Job {
     /// Email additional status links for the orders a lookup matched, if any.
     StatusLinks(LinkRequest),
-    /// The invoice email was refused: it no longer counts as sent, and the admin hears about it.
+    /// The invoice email was refused: it no longer counts as sent, though an earlier one of the
+    /// same agreement still does, and the admin hears about it.
     /// `attempt` is the claim it was sent under, here and below: once the invoice was sent again,
     /// what became of an earlier email is no news.
     InvoiceFailed {
