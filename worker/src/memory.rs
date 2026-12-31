@@ -246,6 +246,7 @@ impl Store for MemoryStore {
                 o.order.pii.signature_enc.clear();
                 o.signed_at = None;
                 o.invoice_sent_at = None;
+                o.invoice_attempt = None;
             }
         })?;
         if let Some(pid) = w.sign_again.and_then(|a| a.proof_id)
@@ -527,6 +528,7 @@ impl Store for MemoryStore {
             if let Some(sig) = w.signature_enc {
                 if !o.order.pii.signature_enc.is_empty() {
                     o.invoice_sent_at = None;
+                    o.invoice_attempt = None;
                 }
                 o.order.pii.signature_enc = sig.into();
                 o.signed_at = Some(w.now.into());

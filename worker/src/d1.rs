@@ -476,7 +476,7 @@ impl Store for D1Store {
             )?);
         }
         let signature = if w.sign_again.is_some() {
-            ", signature_enc = '', signed_at = NULL, invoice_sent_at = NULL"
+            ", signature_enc = '', signed_at = NULL, invoice_sent_at = NULL, invoice_attempt = NULL"
         } else {
             ""
         };
@@ -865,10 +865,13 @@ impl Store for D1Store {
             )?);
         }
         if let Some(sig) = w.signature_enc {
+            // An invoice sent before the first signature still counts, one for an earlier signature
+            // doesn't.
             stmts.push(self.stmt(
                 &format!(
                     "UPDATE orders SET signature_enc = ?3, signed_at = ?4, \
-                     invoice_sent_at = CASE signature_enc WHEN '' THEN invoice_sent_at END \
+                     invoice_sent_at = CASE signature_enc WHEN '' THEN invoice_sent_at END, \
+                     invoice_attempt = CASE signature_enc WHEN '' THEN invoice_attempt END \
                      WHERE id = ?1 AND {guard}{unmoved}"
                 ),
                 &[
