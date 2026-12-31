@@ -1,6 +1,6 @@
 //! [`Store`] on Cloudflare D1 (schema: migrations/0001_init.sql).
 
-use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow};
+use crate::analytics::store::{AccountRow, AnalyticsStore, DailyValue, PostRow, SwitchWrite};
 use crate::store::*;
 use async_trait::async_trait;
 use orders::analytics::{PERIOD_DAYS, Platform, metric};
@@ -91,6 +91,15 @@ impl D1Store {
             .await
             .map_err(err)?
             .ok_or_else(|| StoreError::Other("insert returned no id".into()))
+    }
+    /// Runs an UPDATE that ends in `RETURNING id` and says whether it matched a row.
+    async fn replace_row(&self, sql: &str, args: &[JsValue]) -> StoreResult<bool> {
+        let id = self
+            .stmt(sql, args)?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?;
+        Ok(id.is_some())
     }
 }
 
@@ -384,11 +393,14 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn set_order_pii(&self, id: i64, p: &OrderPii) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET name_enc = ?1, email_enc = ?2, phone_enc = ?3, address_enc = ?4, design_enc = ?5, \
-             admin_notes_enc = ?6, email_hmac = ?7, invoice_enc = ?8, signature_enc = ?9 WHERE id = ?10",
-            &[
+    async fn replace_order_pii(
+        &self,
+        id: i64,
+        old: &OrderPii,
+        new: &OrderPii,
+    ) -> StoreResult<bool> {
+        let fields = |p: &OrderPii| {
+            [
                 s(&p.name_enc),
                 s(&p.email_enc),
                 s(&p.phone_enc),
@@ -398,8 +410,16 @@ impl Store for D1Store {
                 s(&p.email_hmac),
                 s(&p.invoice_enc),
                 s(&p.signature_enc),
-                n(id),
-            ],
+            ]
+        };
+        self.replace_row(
+            "UPDATE orders SET name_enc = ?1, email_enc = ?2, phone_enc = ?3, address_enc = ?4, \
+             design_enc = ?5, admin_notes_enc = ?6, email_hmac = ?7, invoice_enc = ?8, \
+             signature_enc = ?9 \
+             WHERE id = ?19 AND name_enc = ?10 AND email_enc = ?11 AND phone_enc = ?12 \
+             AND address_enc = ?13 AND design_enc = ?14 AND admin_notes_enc = ?15 \
+             AND email_hmac = ?16 AND invoice_enc = ?17 AND signature_enc = ?18 RETURNING id",
+            &[&fields(new)[..], &fields(old)[..], &[n(id)]].concat(),
         )
         .await
     }
@@ -742,11 +762,17 @@ impl Store for D1Store {
         let results = self.db.batch(stmts).await.map_err(err)?;
         Ok(last_changed(&results))
     }
-    async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
+    async fn replace_proof_crypto(
+        &self,
+        id: i64,
+        old_len: usize,
+        note_enc: &str,
+        data_enc: &[u8],
+    ) -> StoreResult<bool> {
         let bytes = js_sys::Uint8Array::from(data_enc);
-        self.run(
-            "UPDATE proofs SET note = ?1, data = ?2 WHERE id = ?3",
-            &[s(note_enc), bytes.buffer().into(), n(id)],
+        self.replace_row(
+            "UPDATE proofs SET note = ?1, data = ?2 WHERE id = ?3 AND length(data) = ?4 RETURNING id",
+            &[s(note_enc), bytes.buffer().into(), n(id), n(old_len as i64)],
         )
         .await
     }
@@ -964,11 +990,14 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn set_inquiry_pii(&self, id: i64, p: &InquiryPii) -> StoreResult<()> {
-        self.run(
-            "UPDATE inquiries SET name_enc = ?1, email_enc = ?2, company_enc = ?3, website_enc = ?4, budget_enc = ?5, \
-             timeline_enc = ?6, message_enc = ?7, admin_notes_enc = ?8 WHERE id = ?9",
-            &[
+    async fn replace_inquiry_pii(
+        &self,
+        id: i64,
+        old: &InquiryPii,
+        new: &InquiryPii,
+    ) -> StoreResult<bool> {
+        let fields = |p: &InquiryPii| {
+            [
                 s(&p.name_enc),
                 s(&p.email_enc),
                 s(&p.company_enc),
@@ -977,8 +1006,16 @@ impl Store for D1Store {
                 s(&p.timeline_enc),
                 s(&p.message_enc),
                 s(&p.admin_notes_enc),
-                n(id),
-            ],
+            ]
+        };
+        self.replace_row(
+            "UPDATE inquiries SET name_enc = ?1, email_enc = ?2, company_enc = ?3, \
+             website_enc = ?4, budget_enc = ?5, timeline_enc = ?6, message_enc = ?7, \
+             admin_notes_enc = ?8 \
+             WHERE id = ?17 AND name_enc = ?9 AND email_enc = ?10 AND company_enc = ?11 \
+             AND website_enc = ?12 AND budget_enc = ?13 AND timeline_enc = ?14 \
+             AND message_enc = ?15 AND admin_notes_enc = ?16 RETURNING id",
+            &[&fields(new)[..], &fields(old)[..], &[n(id)]].concat(),
         )
         .await
     }
@@ -1236,15 +1273,73 @@ impl AnalyticsStore for D1Analytics {
         )
         .await
     }
+    async fn switch_analytics_account(&self, w: &SwitchWrite<'_>) -> StoreResult<bool> {
+        // One transaction. Every statement checks the held sign-in, which goes last.
+        const HELD: &str =
+            "EXISTS (SELECT 1 FROM analytics_settings WHERE key = ?1 AND value = ?2)";
+        let held = [s(w.held.0), s(w.held.1)];
+        let with = |args: &[JsValue]| [&held[..], args].concat();
+        let a = w.account;
+        let platform = s(a.platform.key());
+        let mut stmts = Vec::new();
+        for table in ["analytics_daily", "analytics_posts", "analytics_audience"] {
+            stmts.push(self.stmt(
+                &format!("DELETE FROM {table} WHERE platform = ?3 AND {HELD}"),
+                &with(std::slice::from_ref(&platform)),
+            )?);
+        }
+        stmts.push(self.stmt(
+            &format!(
+                "INSERT OR REPLACE INTO analytics_accounts \
+                 (platform, account_id, username, source, connected_at, last_sync_at, last_error) \
+                 SELECT ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE {HELD}"
+            ),
+            &with(&[
+                platform,
+                s(&a.account_id),
+                s(&a.username),
+                s(&a.source),
+                s(&a.connected_at),
+                opt(a.last_sync_at.clone()),
+                s(&a.last_error),
+            ]),
+        )?);
+        stmts.push(self.stmt(
+            &format!(
+                "INSERT OR REPLACE INTO analytics_settings (key, value, updated_at) \
+                 SELECT ?3, ?4, ?5 WHERE {HELD}"
+            ),
+            &with(&[s(w.token.0), s(w.token.1), s(w.now)]),
+        )?);
+        stmts.push(self.stmt(
+            &format!("DELETE FROM analytics_settings WHERE key = ?3 AND {HELD}"),
+            &with(&[s(w.owner_key)]),
+        )?);
+        stmts.push(self.stmt(
+            "DELETE FROM analytics_settings WHERE key = ?1 AND value = ?2 RETURNING key",
+            &held,
+        )?);
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        let consumed: Vec<serde_json::Value> = match results.last() {
+            Some(r) => r.results().map_err(err)?,
+            None => Vec::new(),
+        };
+        Ok(!consumed.is_empty())
+    }
     async fn set_analytics_sync(
         &self,
         platform: Platform,
-        at: &str,
+        collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()> {
         self.run(
-            "UPDATE analytics_accounts SET last_sync_at = ?2, last_error = ?3 WHERE platform = ?1",
-            &[s(platform.key()), s(at), s(error)],
+            "UPDATE analytics_accounts SET last_sync_at = COALESCE(?2, last_sync_at), \
+             last_error = ?3 WHERE platform = ?1",
+            &[
+                s(platform.key()),
+                collected_at.map_or(JsValue::NULL, s),
+                s(error),
+            ],
         )
         .await
     }
@@ -1323,12 +1418,16 @@ impl AnalyticsStore for D1Analytics {
                     })
                     .collect();
                 self.stmt(
-                    "INSERT OR REPLACE INTO analytics_posts \
+                    "INSERT INTO analytics_posts \
                      (platform, post_id, kind, posted_at, permalink, caption, metrics_json, fetched_at) \
                      SELECT ?1, json_extract(j.value, '$.id'), json_extract(j.value, '$.kind'), \
                      json_extract(j.value, '$.posted_at'), json_extract(j.value, '$.permalink'), \
                      json_extract(j.value, '$.caption'), json(json_extract(j.value, '$.metrics')), ?2 \
-                     FROM json_each(?3) AS j",
+                     FROM json_each(?3) AS j WHERE true \
+                     ON CONFLICT (platform, post_id) DO UPDATE SET kind = excluded.kind, \
+                     posted_at = excluded.posted_at, permalink = excluded.permalink, \
+                     caption = excluded.caption, fetched_at = excluded.fetched_at, \
+                     metrics_json = json_patch(metrics_json, excluded.metrics_json)",
                     &[
                         s(platform.key()),
                         s(now),
@@ -1407,10 +1506,18 @@ impl AnalyticsStore for D1Analytics {
         day: &str,
         rows: &[(String, String, f64)],
     ) -> StoreResult<()> {
-        let mut stmts = vec![self.stmt(
-            "DELETE FROM analytics_audience WHERE platform = ?1",
-            &[s(platform.key())],
-        )?];
+        let breakdowns: std::collections::BTreeSet<&str> =
+            rows.iter().map(|(b, ..)| b.as_str()).collect();
+        if breakdowns.is_empty() {
+            return Ok(());
+        }
+        let mut stmts = Vec::new();
+        for b in breakdowns {
+            stmts.push(self.stmt(
+                "DELETE FROM analytics_audience WHERE platform = ?1 AND breakdown = ?2",
+                &[s(platform.key()), s(b)],
+            )?);
+        }
         for (b, k, v) in rows {
             stmts.push(self.stmt(
                 "INSERT OR REPLACE INTO analytics_audience (platform, breakdown, bucket, value, day) \
@@ -1439,6 +1546,24 @@ impl AnalyticsStore for D1Analytics {
             .into_iter()
             .map(|r| (r.breakdown, r.bucket, r.value))
             .collect())
+    }
+    async fn replace_analytics_setting(
+        &self,
+        key: &str,
+        old: &str,
+        new: &str,
+        now: &str,
+    ) -> StoreResult<bool> {
+        let replaced = self
+            .stmt(
+                "UPDATE analytics_settings SET value = ?1, updated_at = ?2 \
+                 WHERE key = ?3 AND value = ?4 RETURNING key",
+                &[s(new), s(now), s(key), s(old)],
+            )?
+            .first::<String>(Some("key"))
+            .await
+            .map_err(err)?;
+        Ok(replaced.is_some())
     }
     async fn analytics_setting(&self, key: &str) -> StoreResult<Option<String>> {
         #[derive(Deserialize)]

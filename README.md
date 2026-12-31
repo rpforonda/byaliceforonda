@@ -149,8 +149,10 @@ uploaded photos are stored in D1).
 Its analytics tab shows Instagram and TikTok figures from `ANALYTICS_DB`, each platform on its
 own. Figures come from each platform's API once connected (collected daily by the cron or with
 "update now"), from an insights export (CSV) imported on the page, or typed in by hand with the
-period they cover. "In numbers" on `/collaborate` shows a few of them (`GET /api/stats`) once
-any platform has figures.
+period they cover. Figures from two accounts of one platform never mix: signing in with another
+one waits until the owner switches, which deletes the stored figures, or keeps them. "In numbers"
+on `/collaborate` shows a few of them (`GET /api/stats`), with their date, for `PUBLIC_DAYS` (45)
+after the last update.
 
 Endpoints are listed at the top of `orders/src/api.rs` (analytics in `orders/src/analytics.rs`).
 
@@ -267,7 +269,7 @@ account is already set up.
    with its id.
 2. Set a new `PII_ENC_KEY` and a new `PII_ENC_KEY_ID`.
 3. In `/admin`, run the encryption key rotation (it calls `POST /api/admin/rotate-keys` until
-   every count is 0).
+   the answer says `done`; TikTok and Instagram sign-ins are included).
 4. Delete `PII_ENC_KEY_PREV` and `PII_ENC_KEY_PREV_ID`.
 
 Don't rotate `PII_HMAC_KEY`: email lookups for existing orders would stop matching.

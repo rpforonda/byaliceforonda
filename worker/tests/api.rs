@@ -5476,28 +5476,156 @@ async fn invoice_sent_by_admin_is_not_sent_again_by_admin_or_approval() {
     assert_eq!(sequence_invoice_events(&env), (0, 2));
 }
 
+async fn order_flow_admin_at_clock(env: &TestEnv, req: ApiRequest) -> ApiResponse {
+    use worker_api::time::Clock;
+
+    let now = env.clock.now_ms() / 1000;
+    let mut c = claims();
+    c["iat"] = json!(now);
+    c["nbf"] = json!(now - 10);
+    c["exp"] = json!(now + 600);
+    env.admin(req.header("cf-access-jwt-assertion", &jwt_with(&keypair().0, "k1", c)))
+        .await
+}
+
 #[tokio::test]
 async fn closed_order_price_changes_send_no_customer_email() {
+    use worker_api::confirm::UpdateKind;
+
     let mut env = TestEnv::new();
     env.config.seller = Some(order_flow_seller());
-    let order = env.place().await;
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
     assert_eq!(
-        env.admin(patch(
-            &order.order_number,
-            &set_status(OrderStatus::Completed)
-        ))
-        .await
-        .status,
-        200
-    );
-    env.mails.0.borrow_mut().clear();
-    assert_eq!(
-        env.admin(update_mail_quote(&order, "Closed quote", None))
+        env.call(approve_print_step(&order.status_token, model, None))
             .await
             .status,
         200
     );
+    let print = put_sequence_print(&env, &order).await;
+    env.clock.advance_secs(3600);
+    env.mails.0.borrow_mut().clear();
+    // The same fixture can send a real price notice: proof-upload limits no
+    // longer mask it and the current printable proof has a visible quote.
+    assert_eq!(
+        order_flow_admin_at_clock(&env, update_mail_quote(&order, "Open quote", None))
+            .await
+            .status,
+        200
+    );
+    let open = update_mail_status(&env, &order).await;
+    assert_eq!(open.print_price_proof, Some(print));
+    assert_eq!(open.print_price[0].description, "Open quote");
+    assert!(matches!(
+        env.mails.0.borrow().as_slice(),
+        [(
+            _,
+            Confirmation::Update {
+                what: UpdateKind::Price,
+                ..
+            }
+        )]
+    ));
+
+    // A closed order still has the print proof and can have its price edited.
+    // Advance another hour so the absence of mail tests the closed guard,
+    // rather than the per-order update limiter.
+    let closed = order_flow_row(&env, &order).await;
+    assert_eq!(
+        order_flow_admin_at_clock(
+            &env,
+            patch(
+                &order.order_number,
+                &AdminUpdate {
+                    status: Some(OrderStatus::Completed),
+                    status_was: Some(closed.order.status),
+                    ..Default::default()
+                }
+            )
+        )
+        .await
+        .status,
+        200
+    );
+    env.clock.advance_secs(3600);
+    env.mails.0.borrow_mut().clear();
+    assert_eq!(
+        order_flow_admin_at_clock(&env, update_mail_quote(&order, "Closed quote", None))
+            .await
+            .status,
+        200
+    );
+    let saved = update_mail_status(&env, &order).await;
+    assert_eq!(saved.status, OrderStatus::Completed);
+    assert_eq!(saved.print_price_proof, Some(print));
+    assert_eq!(saved.print_price[0].description, "Closed quote");
     assert!(env.mails.0.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn visible_print_price_and_invoice_same_save_send_only_invoice() {
+    use worker_api::confirm::UpdateKind;
+
+    let mut env = TestEnv::new();
+    env.config.seller = Some(order_flow_seller());
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
+    assert_eq!(
+        env.call(approve_print_step(&order.status_token, model, None))
+            .await
+            .status,
+        200
+    );
+    let print = put_sequence_print(&env, &order).await;
+    env.clock.advance_secs(3600);
+    env.mails.0.borrow_mut().clear();
+    assert_eq!(
+        order_flow_admin_at_clock(&env, update_mail_quote(&order, "Old visible price", None))
+            .await
+            .status,
+        200
+    );
+    assert!(matches!(
+        env.mails.0.borrow().as_slice(),
+        [(
+            _,
+            Confirmation::Update {
+                what: UpdateKind::Price,
+                ..
+            }
+        )]
+    ));
+    let old = update_mail_status(&env, &order).await;
+    assert_eq!(old.print_price_proof, Some(print));
+    env.clock.advance_secs(3600);
+    env.mails.0.borrow_mut().clear();
+    let r = order_flow_admin_at_clock(
+        &env,
+        patch(
+            &order.order_number,
+            &AdminUpdate {
+                status: Some(OrderStatus::InProgress),
+                status_was: Some(old.status),
+                invoice_items: Some(vec![InvoiceItem {
+                    description: "New visible price".into(),
+                    quantity: 1,
+                    unit_price_cents: 4000,
+                }]),
+                ..Default::default()
+            },
+        ),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let saved = update_mail_status(&env, &order).await;
+    assert_eq!(saved.status, OrderStatus::InProgress);
+    assert_eq!(saved.print_price_proof, Some(print));
+    assert_eq!(saved.print_price[0].unit_price_cents, 4000);
+    assert!(order_flow_row(&env, &order).await.invoice_sent_at.is_some());
+    assert!(matches!(
+        env.mails.0.borrow().as_slice(),
+        [(_, Confirmation::Invoice { order_number, .. })] if order_number == &order.order_number
+    ));
 }
 
 #[tokio::test]
@@ -5715,3 +5843,6 @@ async fn overlapping_same_status_proofs_leave_only_one_pending_version() {
         .count();
     assert_eq!(pending, 1);
 }
+
+#[path = "support/order_flow_price_race.rs"]
+mod order_flow_price_race;

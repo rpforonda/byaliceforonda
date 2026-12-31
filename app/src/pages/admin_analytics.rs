@@ -8,8 +8,8 @@ use super::admin::Ctx;
 use crate::pages::order_status::{fmt_date, fmt_date_time};
 use leptos::prelude::*;
 use orders::analytics::{
-    AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, PERIOD_CHOICES, PERIOD_DAYS,
-    Platform, PostStats, Series, Stat, Unit, metric_label, parse_number, period_label,
+    AccountSwitch, AdminAnalytics, AdminPlatform, AudienceBreakdown, ImportResult, PERIOD_CHOICES,
+    PERIOD_DAYS, Platform, PostStats, Series, Stat, Unit, metric_label, parse_number, period_label,
 };
 
 /// 1234 → "1,234"; 0.0345 as a percent → "3.5%".
@@ -82,6 +82,15 @@ pub(crate) fn AnalyticsPanel(ctx: Ctx) -> impl IntoView {
         net::load(a);
     });
 
+    // Each card stays on the page when its figures change, so what's typed in it, its period and
+    // the message about the last save stay too.
+    let platforms = Memo::new(move |_| {
+        a.data.with(|d| match d {
+            Load::Loaded(data) => data.platforms.iter().map(|p| p.platform).collect(),
+            _ => Vec::new(),
+        })
+    });
+
     view! {
         <div class="flex flex-wrap items-end justify-between gap-3">
             <p class="text-sm">
@@ -104,21 +113,42 @@ pub(crate) fn AnalyticsPanel(ctx: Ctx) -> impl IntoView {
             let f = a.flash.get();
             (!f.is_empty()).then(|| view! { <p class="order-error mt-4" role="status">{f}</p> })
         }}
-        {move || match a.data.get() {
+        {move || a.data.with(|d| match d {
             Load::Loading => view! { <p class="mt-6">"Loading analytics…"</p> }.into_any(),
-            Load::Failed(m) => view! { <p class="order-error mt-6" role="alert">{m}</p> }.into_any(),
-            Load::Loaded(data) => data
-                .platforms
-                .into_iter()
-                .map(|p| view! { <PlatformCard a=a p=p /> })
-                .collect_view()
-                .into_any(),
-        }}
+            Load::Failed(m) => {
+                view! { <p class="order-error mt-6" role="alert">{m.clone()}</p> }.into_any()
+            }
+            Load::Loaded(_) => ().into_any(),
+        })}
+        <For each=move || platforms.get() key=|p| *p let:platform>
+            <PlatformCard a=a platform=platform />
+        </For>
     }
 }
 
 #[component]
-fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
+fn PlatformCard(a: ACtx, platform: Platform) -> impl IntoView {
+    let figures = Memo::new(move |_| {
+        a.data.with(|d| match d {
+            Load::Loaded(data) => data
+                .platforms
+                .iter()
+                .find(|p| p.platform == platform)
+                .cloned(),
+            _ => None,
+        })
+    });
+    view! {
+        <section class="hoksi-card mt-6 p-5" aria-label=platform.label()>
+            {move || figures.get().map(|p| view! { <PlatformFigures a=a p=p /> })}
+            <AddFigures a=a platform=platform />
+        </section>
+    }
+}
+
+/// A platform's connection and what's stored for it.
+#[component]
+fn PlatformFigures(a: ACtx, p: AdminPlatform) -> impl IntoView {
     let platform = p.platform;
     let label = platform.label();
     let heading = if p.username.is_empty() {
@@ -194,7 +224,6 @@ fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
         ().into_any()
     };
     view! {
-        <section class="hoksi-card mt-6 p-5" aria-label=label>
             <div class="flex flex-wrap items-start justify-between gap-3">
                 <div>
                     <h2 class="text-xl font-black">{heading}</h2>
@@ -202,6 +231,7 @@ fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
                 </div>
                 {action}
             </div>
+            {p.switch.clone().map(|s| view! { <SwitchAccount a=a platform=platform switch=s /> })}
             {(!p.last_error.is_empty()).then(|| view! { <p class="order-error mt-3" role="alert">{p.last_error.clone()}</p> })}
             {has_data.then(|| view! { <StatGrid stats=p.latest.clone() /> })}
             {(!p.series.is_empty()).then(|| view! {
@@ -211,8 +241,59 @@ fn PlatformCard(a: ACtx, p: AdminPlatform) -> impl IntoView {
             })}
             {(!p.top_posts.is_empty()).then(|| view! { <TopPosts posts=p.top_posts.clone() /> })}
             {(!p.audience.is_empty()).then(|| view! { <Audience audience=p.audience.clone() /> })}
-            <AddFigures a=a platform=platform />
-        </section>
+    }
+}
+
+/// Another account signed in than the one the figures are from: which one stays?
+#[component]
+fn SwitchAccount(a: ACtx, platform: Platform, switch: AccountSwitch) -> impl IntoView {
+    let label = platform.label();
+    let named = |username: &str, unknown: &str| {
+        if username.is_empty() {
+            unknown.to_string()
+        } else {
+            format!("@{username}")
+        }
+    };
+    let from = named(&switch.from, "the earlier account");
+    let to = named(&switch.to, "the new account");
+    let question = format!(
+        "You signed in to {label} as {to}, but the figures here are from {from}. Two accounts \
+         can't share one card: switching deletes the stored figures and starts with {to}'s."
+    );
+    let warning = format!("Delete every stored {label} figure from {from}? This can't be undone.");
+    view! {
+        <div class="order-error mt-3" role="alert">
+            <p>{question}</p>
+            <div class="mt-3 flex flex-wrap gap-3">
+                <button
+                    type="button"
+                    class="order-button-outline compact"
+                    disabled=move || a.busy.get()
+                    on:click=move |_| {
+                        #[cfg(feature = "hydrate")]
+                        net::keep_account(a, platform);
+                    }
+                >
+                    {format!("keep {from}")}
+                </button>
+                <button
+                    type="button"
+                    class="order-button-outline compact"
+                    disabled=move || a.busy.get()
+                    on:click=move |_| {
+                        #[cfg(feature = "hydrate")]
+                        if super::admin::confirm(&warning) {
+                            net::switch_account(a, platform);
+                        }
+                        #[cfg(not(feature = "hydrate"))]
+                        let _ = &warning;
+                    }
+                >
+                    {format!("delete the figures and switch to {to}")}
+                </button>
+            </div>
+        </div>
     }
 }
 
@@ -432,6 +513,8 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
         ],
     };
     let fields = figures.clone();
+    // The saved figures leave the form; the period and day stay for the next ones.
+    let typed: Vec<RwSignal<String>> = figures.iter().map(|(_, s)| *s).collect();
     let on_file = move |_ev: leptos::ev::Event| {
         #[cfg(feature = "hydrate")]
         {
@@ -481,7 +564,16 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
             status.set("Type at least one figure.".into());
         } else {
             #[cfg(feature = "hydrate")]
-            net::manual(a, platform, f, status);
+            {
+                let typed = typed.clone();
+                net::manual(a, platform, f, status, move || {
+                    for t in typed {
+                        t.set(String::new());
+                    }
+                });
+            }
+            #[cfg(not(feature = "hydrate"))]
+            let _ = &typed;
         }
     };
     view! {
@@ -494,6 +586,7 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
                 type="file"
                 accept=".csv,text/csv"
                 class="peer sr-only"
+                prop:disabled=move || a.busy.get()
                 on:change=on_file
             />
             <label
@@ -568,7 +661,7 @@ fn AddFigures(a: ACtx, platform: Platform) -> impl IntoView {
 #[cfg(feature = "hydrate")]
 mod net {
     use super::{ACtx, Load};
-    use crate::pages::admin::net::{delete_request, handle, run};
+    use crate::pages::admin::net::{handle, run};
     use gloo_net::http::Request;
     use leptos::prelude::*;
     use leptos::task::spawn_local;
@@ -617,11 +710,28 @@ mod net {
         a.busy.set(true);
         spawn_local(async move {
             let url = format!("{URL}/{}", p.key());
-            let r = match delete_request(&url).await {
-                Ok(()) => run::<AdminAnalytics>(Request::get(URL).build()).await,
-                Err(f) => Err(f),
-            };
+            let r = run::<AdminAnalytics>(Request::delete(&url).build()).await;
             after(a, r, "Disconnected.");
+        });
+    }
+
+    /// Keeps the stored figures and forgets the other account's sign-in.
+    pub(super) fn keep_account(a: ACtx, p: Platform) {
+        a.busy.set(true);
+        spawn_local(async move {
+            let url = format!("{URL}/{}/switch", p.key());
+            let r = run::<AdminAnalytics>(Request::delete(&url).build()).await;
+            after(a, r, "Nothing changed. The figures stay.");
+        });
+    }
+
+    /// Deletes the stored figures and connects the other account.
+    pub(super) fn switch_account(a: ACtx, p: Platform) {
+        a.busy.set(true);
+        spawn_local(async move {
+            let url = format!("{URL}/{}/switch", p.key());
+            let r = run::<AdminAnalytics>(Request::post(&url).build()).await;
+            after(a, r, "Switched. The figures are from the new account now.");
         });
     }
 
@@ -629,10 +739,12 @@ mod net {
         a: ACtx,
         r: Result<ImportResult, crate::pages::admin::net::Fail>,
         status: RwSignal<String>,
+        on_success: impl FnOnce(),
     ) {
         a.busy.set(false);
         match r {
             Ok(res) => {
+                on_success();
                 status.set(super::describe(&res));
                 a.data.set(Load::Loaded(res.analytics));
             }
@@ -661,16 +773,22 @@ mod net {
                 .header("content-type", "text/csv")
                 .body(file);
             let r = run::<ImportResult>(req).await;
-            imported(a, r, status);
+            imported(a, r, status, || {});
         });
     }
 
-    pub(super) fn manual(a: ACtx, p: Platform, f: ManualFigures, status: RwSignal<String>) {
+    pub(super) fn manual(
+        a: ACtx,
+        p: Platform,
+        f: ManualFigures,
+        status: RwSignal<String>,
+        on_success: impl FnOnce() + 'static,
+    ) {
         a.busy.set(true);
         spawn_local(async move {
             let req = Request::post(&format!("{URL}/{}/manual", p.key())).json(&f);
             let r = run::<ImportResult>(req).await;
-            imported(a, r, status);
+            imported(a, r, status, on_success);
         });
     }
 
@@ -719,10 +837,16 @@ mod net {
         };
         if let Some(p) = named("connected=") {
             a.page.notice.set(format!("{} connected.", p.label()));
+        } else if search.contains("connected=switch") {
+            let label = named("platform=").map_or("The platform", |p| p.label());
+            a.page.notice.set(format!(
+                "{label}: you signed in with another account. Choose on its card."
+            ));
         } else if search.contains("connected=failed") {
             let label = named("platform=").map_or("The account", |p| p.label());
             a.flash.set(format!(
-                "{label} wasn't connected. The reason is shown on its card."
+                "{label} wasn't connected. Its card says why. If it doesn't, the connect link \
+                 expired: press connect again."
             ));
         }
         if search.contains("connected=")

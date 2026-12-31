@@ -259,7 +259,14 @@ pub trait Store {
         admin_notes_enc: &str,
         now: &str,
     ) -> StoreResult<()>;
-    async fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
+    /// Swaps an order's encrypted fields for `new`, only while they are still exactly `old`
+    /// (key rotation). `false`: someone saved the order meanwhile, and nothing changed.
+    async fn replace_order_pii(
+        &self,
+        order_id: i64,
+        old: &OrderPii,
+        new: &OrderPii,
+    ) -> StoreResult<bool>;
     /// Every order whose email has this keyed hash, newest first.
     async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     /// Saves an order's prices, and with [`PriceWrite::sign_again`] takes its signature back, all
@@ -323,13 +330,16 @@ pub trait Store {
     /// it was the last one waiting for the customer, an order in Awaiting feedback goes back to
     /// Confirmed. `false`, having written nothing, when the proof is gone or approved.
     async fn remove_proof(&self, order_id: i64, proof_id: i64, now: &str) -> StoreResult<bool>;
-    /// Replaces a proof's encrypted note and image (key rotation).
-    async fn set_proof_crypto(
+    /// Replaces a proof's encrypted note and file (key rotation), only while the stored file is
+    /// still `old_len` bytes. `false`: the file was wiped or the proof removed meanwhile, and
+    /// nothing changed.
+    async fn replace_proof_crypto(
         &self,
         proof_id: i64,
+        old_len: usize,
         note_enc: &str,
         data_enc: &[u8],
-    ) -> StoreResult<()>;
+    ) -> StoreResult<bool>;
 
     /// A customer's feedback, written all together or not at all. Returns `false`, having
     /// written nothing, when the order moved or closed or the proof was decided in the meantime.
@@ -357,7 +367,13 @@ pub trait Store {
         admin_notes_enc: &str,
         now: &str,
     ) -> StoreResult<()>;
-    async fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()>;
+    /// [`Store::replace_order_pii`] for an inquiry.
+    async fn replace_inquiry_pii(
+        &self,
+        id: i64,
+        old: &InquiryPii,
+        new: &InquiryPii,
+    ) -> StoreResult<bool>;
 
     /// Deletes an order with its proofs, messages and status links.
     async fn delete_order(&self, order_id: i64) -> StoreResult<()>;
