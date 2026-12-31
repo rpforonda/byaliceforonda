@@ -105,6 +105,9 @@ CLAIM_CLEAR = one_sql(CLAIM, r'"(DELETE FROM earlier_invoices[^"]+)"')
 CLAIM_KEEP = one_sql(CLAIM, r'"(INSERT INTO earlier_invoices[^"]+)"')
 RELEASE_SQL = one_sql(RELEASE, r'"(UPDATE orders SET \(invoice_sent_at[^"]+)"')
 RELEASE_CLEAR = one_sql(RELEASE, r'"(DELETE FROM earlier_invoices[^"]+)"')
+# Frozen legacy statement, worker/src/d1.rs:448-458 at 2d15e4dba0729192f1270d57db05d2647ef2587a.
+# It binds no agreement or attempt ID. Keep this separately from current SQL.
+LEGACY_CLAIM_SQL = "UPDATE orders SET invoice_sent_at = ?1 WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id"
 PRICE_GUARD = one_sql(PRICE, r'"(\{\} AND EXISTS \(SELECT 1 FROM orders WHERE id[^"]+)"')
 PRICE_CLEAR = one_sql(PRICE, r'"(UPDATE proofs SET data[^"]+)"')
 PRICE_PENDING = one_sql(PRICE, r'"(UPDATE proofs SET state = \'pending\'[^"]+)"')
@@ -148,9 +151,6 @@ class OrderFlowStatements(unittest.TestCase):
                 id INTEGER PRIMARY KEY, order_id INTEGER, created_at TEXT, author TEXT,
                 proof_id INTEGER, body_enc TEXT
             );
-            CREATE TABLE earlier_invoices (
-                id INTEGER PRIMARY KEY, order_id INTEGER, attempt TEXT, sent_at TEXT
-            );
             CREATE TABLE blocked_days (day TEXT PRIMARY KEY);
             INSERT INTO orders VALUES
                 (1,'received','2027-01-20','old','quote',NULL,'',NULL),
@@ -164,9 +164,9 @@ class OrderFlowStatements(unittest.TestCase):
                 (1,1,'old','customer',1,'old body'),
                 (2,1,'old','customer',2,'approved body'),
                 (3,2,'old','customer',3,'other body');
-            ALTER TABLE orders ADD COLUMN invoice_attempt TEXT;
             ALTER TABLE orders ADD COLUMN admin_notes_enc TEXT NOT NULL DEFAULT 'old notes';
         """)
+        self.db.executescript((ROOT / "migrations/0009_invoice_attempt.sql").read_text(encoding="utf-8"))
 
     def snapshot(self):
         return tuple(
@@ -381,7 +381,7 @@ class OrderFlowStatements(unittest.TestCase):
             self.save_price("received", "quote", "original sig")
         self.assertEqual(self.snapshot(), before)
 
-    def approve(self, before, invoice, proof=1):
+    def approve(self, before, invoice, proof=1, signature="signature"):
         # Binds the same six placeholders that the D1 adapter uses. The last
         # statement uses the adapter's replacement of pending with the new state.
         guard = FB_GUARD.replace("{blocked}", "'ready', 'completed', 'cancelled'")
@@ -391,7 +391,7 @@ class OrderFlowStatements(unittest.TestCase):
 
         with self.db:
             self.db.execute(sql(FB_MESSAGE), (1, proof, STAMP, "customer", "new body", invoice))
-            self.db.execute(sql(FB_SIGNATURE), (1, proof, "signature", STAMP, None, invoice))
+            self.db.execute(sql(FB_SIGNATURE), (1, proof, signature, STAMP, None, invoice))
             self.db.execute(sql(FB_PROOF), (1, proof, "approved", None, None, invoice))
             return self.db.execute(
                 sql(FB_STATUS, guard.replace("state = 'pending'", "state = 'approved'")),
@@ -412,6 +412,82 @@ class OrderFlowStatements(unittest.TestCase):
         )
         self.assertEqual(self.db.execute("SELECT state FROM proofs WHERE id=1").fetchone(), ("approved",))
         self.assertEqual(self.db.execute("SELECT count(*) FROM messages").fetchone(), (4,))
+
+
+    def claim_named(self, attempt, again=False):
+        with self.db:
+            self.db.execute(CLAIM_CLEAR, (1,))
+            self.db.execute(CLAIM_KEEP, (1, again))
+            return self.db.execute(CLAIM_SQL, (STAMP, 1, again, attempt)).fetchall()
+
+    def claim_legacy(self, again=False):
+        with self.db:
+            return self.db.execute(LEGACY_CLAIM_SQL, (STAMP, 1, again)).fetchall()
+
+    def release_named(self, attempt):
+        with self.db:
+            released = self.db.execute(RELEASE_SQL, (1, attempt)).fetchall()
+            self.db.execute(RELEASE_CLEAR, (1, attempt))
+            return released
+
+    def invoice_state(self):
+        return self.db.execute(
+            "SELECT invoice_sent_at,invoice_attempt FROM orders WHERE id=1"
+        ).fetchone()
+
+    def read_agreement(self):
+        return self.db.execute(
+            "SELECT invoice_enc,signature_enc FROM orders WHERE id=1"
+        ).fetchone()
+
+    def test_legacy_same_second_button_supersedes_named_attempt(self):
+        # Actual 0009 trigger; both versions use exactly the same timestamp.
+        self.db.execute("UPDATE orders SET signature_enc='signed A' WHERE id=1")
+        self.assertEqual(self.claim_named("A"), [(1,)])
+        self.assertEqual(self.claim_legacy(), [])
+        self.assertEqual(self.invoice_state(), (STAMP, "A"))
+        self.assertEqual(self.claim_legacy(again=True), [(1,)])
+        self.assertEqual(self.invoice_state(), (STAMP, None))
+        self.assertEqual(self.release_named("A"), [])
+        self.assertEqual(self.invoice_state(), (STAMP, None))
+        self.assertEqual(self.claim_named("C"), [])
+        self.assertEqual(self.claim_named("C", again=True), [(1,)])
+        self.assertEqual(self.invoice_state(), (STAMP, "C"))
+        self.assertEqual(self.release_named("C"), [(1,)])
+        self.assertEqual(self.invoice_state(), (STAMP, None))
+        self.assertEqual(self.claim_named("D"), [])
+
+    def test_paused_legacy_reader_cannot_cover_renewed_agreement(self):
+        # Model the legacy handler's read/render -> claim -> enqueue split,
+        # using production D1 statements and synthetic agreement tokens in a
+        # fake mailer. Does not execute the Rust renderer or HTTP transport.
+        self.assertEqual(self.move(1, "received", "awaiting_feedback"), 1)
+        self.assertEqual(self.approve("awaiting_feedback", "quote"), 1)
+        old_pdf = self.read_agreement()
+        self.assertEqual(old_pdf, ("quote", "signature"))
+        # Old handler pauses after rendering A, before it claims by ID.
+        self.assertEqual(self.save_price("in_progress", "quote", "signature"), 1)
+        self.assertEqual(self.approve(
+            "awaiting_feedback", "new quote", proof=2, signature="signature B"
+        ), 1)
+        new_pdf = self.read_agreement()
+        self.assertEqual(new_pdf, ("new quote", "signature B"))
+        self.assertEqual(self.invoice_state(), (None, None))
+        queued = []
+        old_claim = self.claim_legacy()
+        if old_claim:
+            queued.append(old_pdf)  # Legacy queues without a fresh agreement read.
+        new_claim = self.claim_named("B")
+        if new_claim:
+            queued.append(new_pdf)
+        self.assertEqual(
+            (queued, new_claim, self.invoice_state()),
+            ([new_pdf], [(1,)], (STAMP, "B")),
+            "a stale legacy PDF must not count as the renewed agreement's invoice",
+        )
+        self.assertEqual(self.release_named("B"), [(1,)])
+        self.assertEqual(self.invoice_state(), (None, None))
+        self.assertEqual(self.claim_named("B-retry"), [(1,)])
 
     def test_already_approved_proof_cannot_move_order_or_claim_success(self):
         # Race: the order is still awaiting feedback, but the proof is already
