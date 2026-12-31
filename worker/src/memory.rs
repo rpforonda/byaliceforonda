@@ -267,12 +267,15 @@ impl Store for MemoryStore {
         })?;
         Ok(claimed)
     }
-    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<()> {
+    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<bool> {
+        let mut released = false;
         self.with_order(id, |o| {
-            if o.invoice_sent_at.as_deref() == Some(claimed_at) {
+            released = o.invoice_sent_at.as_deref() == Some(claimed_at);
+            if released {
                 o.invoice_sent_at = None;
             }
-        })
+        })?;
+        Ok(released)
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         let mut v: Vec<(String, String)> = self

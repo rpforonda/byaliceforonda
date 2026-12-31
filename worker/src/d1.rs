@@ -488,12 +488,17 @@ impl Store for D1Store {
         let results = self.db.batch(stmts).await.map_err(err)?;
         Ok(last_changed(&results))
     }
-    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at = ?2",
-            &[n(id), s(claimed_at)],
-        )
-        .await
+    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<bool> {
+        let released = self
+            .stmt(
+                "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at = ?2 \
+                 RETURNING id",
+                &[n(id), s(claimed_at)],
+            )?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?;
+        Ok(released.is_some())
     }
     async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
         let claimed = self

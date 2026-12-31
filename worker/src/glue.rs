@@ -708,7 +708,10 @@ impl Mailer for Resend {
                     order_number,
                     claimed_at,
                 },
-                Handover::Unknown => Job::InvoiceUnconfirmed { order_number },
+                Handover::Unknown => Job::InvoiceUnconfirmed {
+                    order_number,
+                    claimed_at,
+                },
             };
             run_job(&env, &wctx, &origin, job).await;
         });

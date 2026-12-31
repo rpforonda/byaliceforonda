@@ -905,7 +905,8 @@ pub struct AdminOrderDetail {
     pub photo_permission: Option<bool>,
     #[serde(default)]
     pub invoice_items: Vec<InvoiceItem>,
-    /// When the invoice PDF was last emailed, if ever.
+    /// When the invoice PDF was last handed over for sending, if ever: written before the email
+    /// service answers, and taken back if it refuses. It doesn't prove that the email went out.
     #[serde(default)]
     pub invoice_sent_at: Option<String>,
     #[serde(default)]

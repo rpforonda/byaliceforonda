@@ -278,8 +278,9 @@ pub trait Store {
     /// `false` means it already went out, so whoever asked must not send it. `at` names the claim,
     /// so a second one at the same `at` is refused as well.
     async fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
-    /// Forgets the claim made at `claimed_at`, because its email failed. Leaves any other alone.
-    async fn release_invoice(&self, order_id: i64, claimed_at: &str) -> StoreResult<()>;
+    /// Forgets the claim made at `claimed_at`, because its email failed. `false`, having changed
+    /// nothing, when it isn't the order's claim any more.
+    async fn release_invoice(&self, order_id: i64, claimed_at: &str) -> StoreResult<bool>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     /// Days blocked by hand, on or after `from`, sorted.

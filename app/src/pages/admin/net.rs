@@ -229,7 +229,7 @@ pub(super) fn send_invoice(d: DetailCtx, message: RwSignal<String>) {
         request,
         message,
         "Sending…",
-        "Invoice emailed.".into(),
+        "The invoice is on its way. You get an email if it fails.".into(),
         |_| {},
     );
 }

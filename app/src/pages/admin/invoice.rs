@@ -53,6 +53,11 @@ const SIGN_AGAIN: &str = "The customer signed for another price. Saving this one
     signature back, and the customer has to sign again. Only 3D print orders show the price on \
     the customer's page: for other orders, send a message with the new price. Save anyway?";
 
+#[cfg(feature = "hydrate")]
+const SEND_AGAIN: &str = "This invoice was handed to the email service before. If the hidden copy \
+    is in the studio's inbox, the customer was sent it too, and sending again gives them a second \
+    one. Send it again?";
+
 /// Whether saving `items` means that the customer has to sign the order again.
 #[cfg(feature = "hydrate")]
 fn undoes_signature(d: DetailCtx, items: &[InvoiceItem]) -> bool {
@@ -269,8 +274,18 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
     };
     let send = move |_| {
         #[cfg(feature = "hydrate")]
-        if confirm("Email the invoice PDF to the customer now?") {
-            net::send_invoice(d, message);
+        {
+            let sent_before = d
+                .detail
+                .with_untracked(|o| o.as_ref().is_some_and(|o| o.invoice_sent_at.is_some()));
+            let question = if sent_before {
+                SEND_AGAIN
+            } else {
+                "Email the invoice PDF to the customer now?"
+            };
+            if confirm(question) {
+                net::send_invoice(d, message);
+            }
         }
     };
 
@@ -412,7 +427,10 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
             </div>
             <p class="mt-2 text-sm">
                 {move || d.detail.with(|o| match o.as_ref().and_then(|o| o.invoice_sent_at.clone()) {
-                    Some(at) => format!("Last emailed {}.", fmt_date_time(&at)),
+                    Some(at) => format!(
+                        "Last handed to the email service {}. The hidden copy in the studio's inbox shows that it went out: look for it before you send again.",
+                        fmt_date_time(&at),
+                    ),
                     None => "Not emailed yet.".to_string(),
                 })}
             </p>
