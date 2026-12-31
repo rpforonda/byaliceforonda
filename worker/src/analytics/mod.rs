@@ -836,8 +836,8 @@ fn latest(daily: &[DailyValue]) -> BTreeMap<&str, (&str, f64)> {
 
 /// The latest engagement rate, from one day's period interactions and reach (or views): the
 /// latest day that has both, so figures from different days (an import and a typed figure) never
-/// mix. It names that day's period.
-fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
+/// mix. It names that day's period, and comes with the day.
+fn rate(p: Platform, daily: &[DailyValue]) -> Option<(&str, Stat)> {
     let mut days: BTreeMap<&str, [Option<f64>; 3]> = BTreeMap::new();
     for d in daily {
         let i = match d.metric.as_str() {
@@ -853,7 +853,7 @@ fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
         .rev()
         .find_map(|(day, [i, r, v])| Some((*day, engagement_rate(p, *i, *r, *v)?)))?;
     let period = periods(daily).get(day).copied().unwrap_or(PERIOD_DAYS);
-    Some(Stat {
+    let stat = Stat {
         label: period_label("engagement_rate", period)
             .unwrap_or_else(|| metric_label("engagement_rate").into()),
         ..stat(
@@ -862,7 +862,8 @@ fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
             Unit::Percent,
             &engagement_note(p, period),
         )
-    })
+    };
+    Some((day, stat))
 }
 
 /// The figure each post is ranked by: reach where the platform reports it, views otherwise.
@@ -888,7 +889,7 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
             .iter()
             .filter_map(|k| l.get(k).map(|(day, v)| day_stat(k, day, *v, &per)))
             .collect();
-        stats.extend(rate(p, &daily));
+        stats.extend(rate(p, &daily).map(|(_, stat)| stat));
         let series = CHARTED
             .iter()
             .filter_map(|k| {
@@ -1013,7 +1014,10 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
             oldest = oldest.min(period_day);
             stats.push(day_stat(period, period_day, *v, &periods(&daily)));
         }
-        stats.extend(rate(p, &daily));
+        if let Some((rate_day, rate)) = rate(p, &daily) {
+            oldest = oldest.min(rate_day);
+            stats.push(rate);
+        }
         // One date stands under all the figures, so it's the oldest one's.
         if out.as_of.as_deref().is_none_or(|d| oldest < d) {
             out.as_of = Some(oldest.to_string());
