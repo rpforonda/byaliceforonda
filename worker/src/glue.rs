@@ -670,7 +670,7 @@ async fn post_invoice(api_key: &str, body: &str, idempotency_key: &str, what: &s
             break;
         }
         Delay::from(pause).await;
-        handover = attempt().await;
+        handover = handover.then(attempt().await);
     }
     handover
 }

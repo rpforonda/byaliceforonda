@@ -120,7 +120,7 @@ const INVOICE_TRIES: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InvoiceMail {
     Sent,
-    /// It went out before and wasn't asked for again.
+    /// It went out before and wasn't asked for again, or another request is sending it now.
     AlreadySent,
     /// It can't go yet: no prices, no seller details, or no usable address.
     Waiting,
@@ -470,9 +470,22 @@ impl Ctx<'_> {
 
     /// Emails the invoice PDF to the address on the order. By itself it goes out once; `again` is
     /// the admin's button, which sends it every time.
+    ///
+    /// The order is read once more between the claim and the queue, and that read decides. A
+    /// cancellation, new prices, a signature or another sending that it sees stops this one. What
+    /// comes after it finds the invoice sent: an email that is queued can't be called back.
     async fn send_invoice(&self, row: &OrderRow, again: bool) -> R<InvoiceMail> {
+        let was_cancelled = row.order.status == OrderStatus::Cancelled;
+        let due = |status| match status {
+            OrderStatus::InProgress => true,
+            OrderStatus::Cancelled => again && was_cancelled,
+            _ => again,
+        };
         let mut row = row.clone();
         for _ in 0..INVOICE_TRIES {
+            if !due(row.order.status) {
+                return Ok(InvoiceMail::Outdated);
+            }
             let Some((to, pdf)) = self.invoice(&row)? else {
                 return Ok(InvoiceMail::Waiting);
             };
@@ -488,11 +501,15 @@ impl Ctx<'_> {
             if !claimed {
                 return Ok(InvoiceMail::AlreadySent);
             }
-            // The PDF holds what was read before the claim. If the prices or the signature
-            // changed since, it's outdated: make it again.
             let fresh = self.reload(&row.order.order_number).await?;
+            if !fresh.invoice_sent_by(&attempt) {
+                // The admin's button took over: that sending makes its own PDF and checks it.
+                return Ok(InvoiceMail::AlreadySent);
+            }
+            // The PDF holds what was read before the claim.
             let (made, current) = (&row.order.pii, &fresh.order.pii);
-            if made.invoice_enc == current.invoice_enc
+            if due(fresh.order.status)
+                && made.invoice_enc == current.invoice_enc
                 && made.signature_enc == current.signature_enc
             {
                 let order_number = row.order.order_number;
@@ -503,9 +520,6 @@ impl Ctx<'_> {
                 .release_invoice(row.id, &attempt)
                 .await
                 .map_err(store_err)?;
-            if !again && fresh.order.status != OrderStatus::InProgress {
-                return Ok(InvoiceMail::Outdated);
-            }
             row = fresh;
         }
         Ok(InvoiceMail::Outdated)

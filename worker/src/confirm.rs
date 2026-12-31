@@ -87,6 +87,17 @@ impl Handover {
             _ => Handover::Unknown,
         }
     }
+
+    /// What is known after this email was given to Resend once more, under the same key. A
+    /// refusal answers only that try: it doesn't say that an earlier one without a clear answer
+    /// wasn't taken.
+    #[must_use]
+    pub fn then(self, retry: Self) -> Self {
+        match (self, retry) {
+            (Handover::Unknown, Handover::Accepted) => Handover::Accepted,
+            (known, _) => known,
+        }
+    }
 }
 
 /// Used when confirmation emails aren't configured.
