@@ -47,6 +47,16 @@ impl ProofKind {
     }
 }
 
+/// Whether the customer approved the newest 3D model of an order. A model uploaded after an
+/// approved one is a new version: the approval of the old one no longer counts.
+pub(super) fn latest_model_approved(proofs: &[ProofMeta]) -> bool {
+    proofs
+        .iter()
+        .filter(|p| p.content_type == orders::MODEL_PROOF_TYPE)
+        .max_by_key(|p| p.id)
+        .is_some_and(|p| p.state == ProofState::Approved)
+}
+
 /// The newest print proof of an order.
 pub(super) fn latest_print_proof(proofs: &[ProofMeta]) -> Option<i64> {
     proofs
@@ -97,7 +107,17 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
         ));
     }
     let mut model_only = false;
+    // Another proof still waits for the customer once this one is answered.
+    let mut others_pending = false;
     if let Some(pid) = r.proof_id {
+        let proofs = ctx
+            .store
+            .proofs_for_order(row.id)
+            .await
+            .map_err(store_err)?;
+        others_pending = proofs
+            .iter()
+            .any(|p| p.id != pid && p.state == ProofState::Pending);
         match ctx.store.proof_meta(pid).await.map_err(store_err)? {
             Some(p) if p.order_id == row.id && p.state == ProofState::Pending => {
                 if r.approve && p.content_type == orders::MODEL_PROOF_TYPE {
@@ -122,17 +142,7 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
                     }
                     if p.content_type == orders::PRINT_PROOF_TYPE {
                         // The model comes first: the print is sliced from the approved model.
-                        let model_approved = ctx
-                            .store
-                            .proofs_for_order(row.id)
-                            .await
-                            .map_err(store_err)?
-                            .iter()
-                            .any(|m| {
-                                m.content_type == orders::MODEL_PROOF_TYPE
-                                    && m.state == ProofState::Approved
-                            });
-                        if !model_approved {
+                        if !latest_model_approved(&proofs) {
                             return Err(error(
                                 409,
                                 "Please approve the model first. You sign on the print proof after that.",
@@ -182,16 +192,25 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
         };
         (pid, state)
     });
-    // Approving starts production (In progress, which sends the invoice). Asking for changes
-    // on a proof that was waiting moves the order back to Confirmed while the studio revises.
-    let next = proof.and(match status {
-        // The studio slices the approved model next, so it's back with them.
-        OrderStatus::AwaitingFeedback if model_only => Some(OrderStatus::Confirmed),
-        _ if model_only => None,
-        _ if r.approve => Some(OrderStatus::InProgress),
-        OrderStatus::AwaitingFeedback => Some(OrderStatus::Confirmed),
-        _ => None,
-    });
+    // Signing starts production (In progress, which sends the invoice). Any other answer to a
+    // proof that was waiting moves the order back to Confirmed while the studio revises it, or
+    // slices the approved model, unless another proof still waits.
+    let next = match status {
+        _ if r.proof_id.is_none() => status,
+        _ if r.approve && !model_only => OrderStatus::InProgress,
+        OrderStatus::AwaitingFeedback if !others_pending => OrderStatus::Confirmed,
+        _ => status,
+    };
+    // One order a day: signing on an order that doesn't hold its day yet would take it.
+    if DATE_HOLDING.contains(&next)
+        && !DATE_HOLDING.contains(&status)
+        && ctx.day_taken(&row).await?.is_some()
+    {
+        return Err(error(
+            409,
+            "We still need to confirm your date before you sign. Please send us a message below.",
+        ));
+    }
     let signature_enc = signature
         .map(|sig| -> R<String> {
             let rec = SignatureRecord {
@@ -208,12 +227,13 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
             ctx.enc(&serde_json::to_string(&rec).map_err(|e| internal("json", e))?)
         })
         .transpose()?;
-    let moved = next.filter(|s| *s != status).map(|to| (status, to));
     let write = FeedbackWrite {
         order_id: row.id,
         message: msg.as_ref(),
         proof,
-        status: moved,
+        // A message alone needs no particular status; an answer to a proof needs the one it was
+        // checked against.
+        status: r.proof_id.map(|_| (status, next)),
         signature_enc: signature_enc.as_deref(),
         invoice_enc: checked_invoice,
         clear_proof_type: None,
@@ -233,7 +253,7 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
             (None, _) => FeedbackKind::Message,
         },
     });
-    if matches!(moved, Some((_, OrderStatus::InProgress))) {
+    if next == OrderStatus::InProgress && status != OrderStatus::InProgress {
         ctx.started(&row.order.order_number).await?;
     }
     let row = ctx.reload(&row.order.order_number).await?;

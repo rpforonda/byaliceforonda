@@ -65,6 +65,26 @@ impl D1Store {
     ) -> StoreResult<Option<T>> {
         self.stmt(sql, args)?.first::<T>(None).await.map_err(err)
     }
+    /// The statements that make a [`StatusMove`]; the last one changes the status.
+    fn move_statements(&self, m: &StatusMove<'_>) -> StoreResult<Vec<D1PreparedStatement>> {
+        let guard = move_guard(m);
+        let from = s(m.from.as_str());
+        let mut stmts = Vec::new();
+        if let Some(kind) = m.clear_proof_type {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET data = X'', size = 0 \
+                     WHERE order_id = ?1 AND content_type = ?3 AND {guard}"
+                ),
+                &[n(m.order_id), from.clone(), s(kind)],
+            )?);
+        }
+        stmts.push(self.stmt(
+            &format!("UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND {guard}"),
+            &[n(m.order_id), from, s(m.to.as_str()), s(m.now)],
+        )?);
+        Ok(stmts)
+    }
     async fn insert_returning_id(&self, sql: &str, args: &[JsValue]) -> StoreResult<i64> {
         self.stmt(sql, args)?
             .first::<i64>(Some("id"))
@@ -250,10 +270,46 @@ impl RawInquiry {
     }
 }
 
+/// The statuses as an SQL list: 'confirmed', 'in_progress'. Fixed names, never input.
+fn status_list(statuses: &[OrderStatus]) -> String {
+    statuses
+        .iter()
+        .map(|st| format!("'{}'", st.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether a [`StatusMove`] may happen, as SQL over ?1 (order id) and ?2 (the status it was read
+/// with). Every statement of the move's batch repeats it, and the one that changes the status
+/// comes last, so it holds for all of them or none.
+fn move_guard(m: &StatusMove<'_>) -> String {
+    let free_day = if m.needs_free_day {
+        format!(
+            " AND NOT EXISTS (SELECT 1 FROM orders held WHERE held.id <> o.id \
+             AND held.needed_by = o.needed_by AND held.status IN ({})) \
+             AND NOT EXISTS (SELECT 1 FROM blocked_days b WHERE b.day = o.needed_by)",
+            status_list(&DATE_HOLDING)
+        )
+    } else {
+        String::new()
+    };
+    format!("EXISTS (SELECT 1 FROM orders o WHERE o.id = ?1 AND o.status = ?2{free_day})")
+}
+
 const PROOF_COLS: &str = "id, order_id, created_at, note, state, content_type, size";
 const MESSAGE_COLS: &str = "id, order_id, created_at, author, proof_id, body_enc";
 const INQUIRY_COLS: &str = "id, reference, created_at, updated_at, status, name_enc, email_enc, company_enc, \
     website_enc, budget_enc, timeline_enc, message_enc, admin_notes_enc";
+
+/// Whether the batch's last statement changed a row.
+fn last_changed(results: &[worker::D1Result]) -> bool {
+    results
+        .last()
+        .and_then(|r| r.meta().ok().flatten())
+        .and_then(|m| m.changes)
+        .unwrap_or(0)
+        > 0
+}
 
 #[async_trait(?Send)]
 impl Store for D1Store {
@@ -326,12 +382,9 @@ impl Store for D1Store {
         };
         rows.into_iter().map(RawOrder::into_row).collect()
     }
-    async fn set_order_status(&self, id: i64, status: OrderStatus, now: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET status = ?1, updated_at = ?2 WHERE id = ?3",
-            &[s(status.as_str()), s(now), n(id)],
-        )
-        .await
+    async fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool> {
+        let results = self.db.batch(self.move_statements(m)?).await.map_err(err)?;
+        Ok(last_changed(&results))
     }
     async fn set_admin_notes(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
         self.run(
@@ -389,12 +442,17 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn set_invoice_sent(&self, id: i64, at: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET invoice_sent_at = ?1 WHERE id = ?2",
-            &[s(at), n(id)],
-        )
-        .await
+    async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
+        let claimed = self
+            .stmt(
+                "UPDATE orders SET invoice_sent_at = ?1 \
+                 WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
+                &[s(at), n(id), b(again)],
+            )?
+            .first::<i64>(Some("id"))
+            .await
+            .map_err(err)?;
+        Ok(claimed.is_some())
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         #[derive(Deserialize)]
@@ -402,11 +460,7 @@ impl Store for D1Store {
             needed_by: String,
             order_number: String,
         }
-        let holding = DATE_HOLDING
-            .iter()
-            .map(|st| format!("'{}'", st.as_str()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let holding = status_list(&DATE_HOLDING);
         let rows: Vec<Held> = self
             .all(
                 &format!(
@@ -547,22 +601,60 @@ impl Store for D1Store {
         )
         .await
     }
-    async fn insert_proof(&self, m: &ProofMeta, data: &[u8]) -> StoreResult<i64> {
+    async fn add_proof(
+        &self,
+        meta: &ProofMeta,
+        data: &[u8],
+        replaces: &[i64],
+        m: &StatusMove<'_>,
+    ) -> StoreResult<Option<i64>> {
+        #[derive(Deserialize)]
+        struct Added {
+            id: i64,
+        }
+        let guard = move_guard(m);
+        let from = s(m.from.as_str());
         let bytes = js_sys::Uint8Array::from(data);
-        self.insert_returning_id(
-            "INSERT INTO proofs (order_id, created_at, note, state, content_type, size, data) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+        let mut stmts = vec![self.stmt(
+            &format!(
+                "INSERT INTO proofs (order_id, created_at, note, state, content_type, size, data) \
+                 SELECT ?1, ?3, ?4, ?5, ?6, ?7, ?8 WHERE {guard} RETURNING id"
+            ),
             &[
-                n(m.order_id),
-                s(&m.created_at),
-                s(&m.note),
-                s(&enum_str(&m.state)),
-                s(&m.content_type),
-                n(m.size),
+                n(meta.order_id),
+                from.clone(),
+                s(&meta.created_at),
+                s(&meta.note),
+                s(&enum_str(&meta.state)),
+                s(&meta.content_type),
+                n(meta.size),
                 bytes.buffer().into(),
             ],
-        )
-        .await
+        )?];
+        let ids = serde_json::to_string(replaces).map_err(|e| StoreError::Other(e.to_string()))?;
+        // Also the earlier ones of the new proof's kind (see `same_proof_kind`) that aren't in
+        // `replaces`: another upload added them meanwhile. The new proof is the order's newest.
+        let doomed = format!(
+            "SELECT id FROM proofs WHERE order_id = ?1 AND state != 'approved' \
+             AND (id IN (SELECT value FROM json_each(?3)) OR EXISTS (\
+             SELECT 1 FROM proofs added WHERE added.id = (SELECT MAX(id) FROM proofs WHERE order_id = ?1) \
+             AND added.id > proofs.id AND (added.content_type = proofs.content_type \
+             OR (added.content_type LIKE 'image/%' AND proofs.content_type LIKE 'image/%')))) \
+             AND {guard}"
+        );
+        for sql in [
+            format!("UPDATE messages SET proof_id = NULL WHERE proof_id IN ({doomed})"),
+            format!("DELETE FROM proofs WHERE id IN ({doomed})"),
+        ] {
+            stmts.push(self.stmt(&sql, &[n(meta.order_id), from.clone(), s(&ids)])?);
+        }
+        stmts.extend(self.move_statements(m)?);
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        let added = match results.first() {
+            Some(r) => r.results::<Added>().map_err(err)?,
+            None => Vec::new(),
+        };
+        Ok(added.first().map(|a| a.id))
     }
     async fn proofs_for_order(&self, order_id: i64) -> StoreResult<Vec<ProofMeta>> {
         let rows: Vec<RawProof> = self
@@ -604,13 +696,6 @@ impl Store for D1Store {
             .await?;
         rows.into_iter().map(RawProof::into_meta).collect()
     }
-    async fn clear_proof_data(&self, order_id: i64, content_type: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE proofs SET data = X'', size = 0 WHERE order_id = ?1 AND content_type = ?2",
-            &[n(order_id), s(content_type)],
-        )
-        .await
-    }
     async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
         if ids.is_empty() {
             return Ok(());
@@ -647,14 +732,9 @@ impl Store for D1Store {
     }
     async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
         // Every statement repeats the same guard, and the batch runs as one transaction, so the
-        // guard holds for all of them or none. The proof's own update comes last, because it
-        // changes what the guard reads.
-        let blocked = w
-            .blocking()
-            .iter()
-            .map(|st| format!("'{}'", st.as_str()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        // guard holds for all of them or none. The two updates that change what the guard reads
+        // come last: the proof's, then the order's, which checks that the proof's went through.
+        let blocked = status_list(w.blocking());
         let pid = w.proof.map_or(JsValue::NULL, |(id, _)| n(id));
         // ?6 is the saved prices as checked, or NULL; every statement binds six values, with
         // NULL in the places it doesn't use.
@@ -664,12 +744,19 @@ impl Store for D1Store {
              AND (?6 IS NULL OR invoice_enc = ?6)) \
              AND (?2 IS NULL OR EXISTS (SELECT 1 FROM proofs WHERE id = ?2 AND order_id = ?1 AND state = 'pending'))"
         );
+        // Nothing is written once the order has left the status it was read with.
+        let unmoved = w.status.map_or(String::new(), |(from, _)| {
+            format!(
+                " AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND status = '{}')",
+                from.as_str()
+            )
+        });
         let mut stmts = Vec::new();
         if let Some(m) = w.message {
             stmts.push(self.stmt(
                 &format!(
                     "INSERT INTO messages (order_id, created_at, author, proof_id, body_enc) \
-                     SELECT ?1, ?3, ?4, ?2, ?5 WHERE {guard}"
+                     SELECT ?1, ?3, ?4, ?2, ?5 WHERE {guard}{unmoved}"
                 ),
                 &[
                     n(w.order_id),
@@ -684,7 +771,7 @@ impl Store for D1Store {
         if let Some(sig) = w.signature_enc {
             stmts.push(self.stmt(
                 &format!(
-                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4 WHERE id = ?1 AND {guard}"
+                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4 WHERE id = ?1 AND {guard}{unmoved}"
                 ),
                 &[
                     n(w.order_id),
@@ -716,25 +803,10 @@ impl Store for D1Store {
                 ],
             )?);
         }
-        if let Some((from, to)) = w.status {
-            stmts.push(self.stmt(
-                &format!(
-                    "UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?5 AND {guard}"
-                ),
-                &[
-                    n(w.order_id),
-                    pid.clone(),
-                    s(to.as_str()),
-                    s(w.now),
-                    s(from.as_str()),
-                    inv.clone(),
-                ],
-            )?);
-        }
         if let Some((id, state)) = w.proof {
             stmts.push(self.stmt(
                 &format!(
-                    "UPDATE proofs SET state = ?3 WHERE id = ?2 AND order_id = ?1 AND {guard}"
+                    "UPDATE proofs SET state = ?3 WHERE id = ?2 AND order_id = ?1 AND {guard}{unmoved}"
                 ),
                 &[
                     n(w.order_id),
@@ -746,17 +818,37 @@ impl Store for D1Store {
                 ],
             )?);
         }
+        if let Some((from, to)) = w.status {
+            // With a proof, this comes right after the proof's own update: `changes()` says whether
+            // that one went through. The proof's state alone doesn't, because another request may
+            // have set the same one before.
+            let guard = match w.proof {
+                Some((_, state)) => guard.replace(
+                    "state = 'pending'",
+                    &format!("state = '{}'", enum_str(&state)),
+                ),
+                None => guard,
+            };
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE orders SET status = ?3, updated_at = ?4 WHERE id = ?1 AND status = ?5 \
+                     AND (?2 IS NULL OR changes() > 0) AND {guard}"
+                ),
+                &[
+                    n(w.order_id),
+                    pid.clone(),
+                    s(to.as_str()),
+                    s(w.now),
+                    s(from.as_str()),
+                    inv.clone(),
+                ],
+            )?);
+        }
         if stmts.is_empty() {
             return Ok(true);
         }
         let results = self.db.batch(stmts).await.map_err(err)?;
-        // The last statement is the proof update, or the message when there's no proof.
-        let changed = results
-            .last()
-            .and_then(|r| r.meta().ok().flatten())
-            .and_then(|m| m.changes)
-            .unwrap_or(0);
-        Ok(changed > 0)
+        Ok(last_changed(&results))
     }
     async fn insert_message(&self, m: &MessageRow) -> StoreResult<i64> {
         self.insert_returning_id(

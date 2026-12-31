@@ -40,6 +40,16 @@ pub(super) fn Detail(ctx: Ctx, number: String) -> impl IntoView {
     #[cfg(feature = "hydrate")]
     {
         net::load_detail(d, status_sel, notes);
+        // An upload moves the order too: keep the status field on the order's own status.
+        let order_status = Memo::new(move |_| {
+            d.detail
+                .with(|o| o.as_ref().map(|o| o.view.status.as_str()))
+        });
+        Effect::new(move |_| {
+            if let Some(status) = order_status.get() {
+                status_sel.set(status.to_string());
+            }
+        });
         Effect::new(move |_| {
             if let Some(h) = heading.get() {
                 let _ = h.focus();
@@ -237,11 +247,14 @@ pub(super) fn StatusForm(
             message.set("Choose a status.".into());
             return;
         };
-        let update = orders::api::AdminUpdate {
-            status: Some(status),
-            admin_notes: Some(notes.get_untracked()),
-            ..Default::default()
+        let Some(shown) = d
+            .detail
+            .with_untracked(|o| o.as_ref().map(|o| o.view.status))
+        else {
+            return;
         };
+        let update =
+            orders::api::AdminUpdate::status_and_notes(status, shown, notes.get_untracked());
         #[cfg(feature = "hydrate")]
         net::patch(d, update, status_sel, notes, message);
         #[cfg(not(feature = "hydrate"))]
