@@ -40,10 +40,9 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
     let fill = move |list: Vec<GalleryPhoto>| rows.set(list.into_iter().map(row_of).collect());
 
     let load = move || {
-        if !state.get_untracked().wants_load() {
+        if state.try_update(FormLoad::begin) != Some(true) {
             return;
         }
-        state.set(FormLoad::Loading);
         #[cfg(feature = "hydrate")]
         net::load_gallery(ctx, fill, state, message);
         #[cfg(not(feature = "hydrate"))]
@@ -103,7 +102,7 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        if state.get_untracked() != FormLoad::Ready {
+        if !state.get_untracked().is_ready() {
             return;
         }
         let list: Vec<GalleryPhoto> = rows.with_untracked(|r| {
@@ -221,14 +220,14 @@ pub(super) fn AdminGallery(ctx: Ctx) -> impl IntoView {
                             accept="image/*"
                             multiple
                             class="sr-only"
-                            prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
+                            prop:disabled=move || busy.get() || !state.get().is_ready()
                             on:change=add_files
                         />
                     </label>
                     <button
                         type="submit"
                         class="hoksi-button compact"
-                        prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
+                        prop:disabled=move || busy.get() || !state.get().is_ready()
                     >
                         "save gallery"
                     </button>

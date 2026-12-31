@@ -103,10 +103,9 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
     };
 
     let load = move || {
-        if !state.get_untracked().wants_load() {
+        if state.try_update(FormLoad::begin) != Some(true) {
             return;
         }
-        state.set(FormLoad::Loading);
         #[cfg(feature = "hydrate")]
         net::load_filaments(ctx, fill, state, message);
         #[cfg(not(feature = "hydrate"))]
@@ -115,7 +114,7 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        if state.get_untracked() != FormLoad::Ready {
+        if !state.get_untracked().is_ready() {
             return;
         }
         let list = types.with_untracked(|t| collect(t));
@@ -244,7 +243,7 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
                     <button
                         type="button"
                         class="hoksi-button compact"
-                        prop:disabled=move || state.get() != FormLoad::Ready
+                        prop:disabled=move || !state.get().is_ready()
                         on:click=add_type
                     >
                         "+ add filament type"
@@ -252,7 +251,7 @@ pub(super) fn AdminFilaments(ctx: Ctx) -> impl IntoView {
                     <button
                         type="submit"
                         class="hoksi-button compact"
-                        prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
+                        prop:disabled=move || busy.get() || !state.get().is_ready()
                     >
                         "save filaments"
                     </button>

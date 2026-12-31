@@ -41,6 +41,38 @@ enum Pick {
     Rejected(String),
 }
 
+/// The chosen file, and which choice it was: files are prepared one after another, and a slow one
+/// can finish after the next was chosen.
+#[derive(Clone)]
+struct Choice {
+    newest: Newest,
+    pick: Pick,
+}
+
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+impl Choice {
+    fn none() -> Self {
+        Choice {
+            newest: Newest::default(),
+            pick: Pick::Empty,
+        }
+    }
+
+    /// Another file was chosen, or none: whatever was being prepared is dropped.
+    fn begin(&mut self, pick: Pick) -> u32 {
+        self.pick = pick;
+        self.newest.begin()
+    }
+
+    /// The file of `choice` is prepared, or can't be uploaded. Changes nothing when it isn't the
+    /// newest choice any more.
+    fn finish(&mut self, choice: u32, pick: Pick) {
+        if self.newest.is(choice) {
+            self.pick = pick;
+        }
+    }
+}
+
 impl Pick {
     fn text(&self) -> String {
         match self {
@@ -422,9 +454,7 @@ pub(super) fn RemoveProof(
 
 #[component]
 pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
-    let pick = RwSignal::new(Pick::Empty);
-    // The newest pick: a slow file that finishes after another was chosen is dropped.
-    let newest = StoredValue::new(0u32);
+    let choice = RwSignal::new(Choice::none());
     // How the last upload went; shown until another file is chosen.
     let result = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
@@ -436,10 +466,9 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
     };
 
     let on_file = move |_ev: leptos::ev::Event| {
-        let id = newest.get_value() + 1;
-        newest.set_value(id);
+        let choose = move |pick| choice.try_update(|c| c.begin(pick));
         result.set(String::new());
-        pick.set(Pick::Empty);
+        choose(Pick::Empty);
         #[cfg(feature = "hydrate")]
         {
             let Some(file) = input.get().and_then(|i| i.files()).and_then(|f| f.get(0)) else {
@@ -456,7 +485,7 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
                 )
             });
             if (sliced || model) != three_d_order {
-                pick.set(Pick::Rejected(
+                choose(Pick::Rejected(
                     if three_d_order {
                         "3D print orders take an STL model or a sliced .gcode or .bgcode file, not photos."
                     } else {
@@ -466,13 +495,15 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
                 ));
                 return;
             }
-            pick.set(Pick::Preparing(if sliced {
+            let Some(id) = choose(Pick::Preparing(if sliced {
                 "Reading the sliced file…"
             } else if model {
                 "Converting the STL…"
             } else {
                 "Shrinking the image…"
-            }));
+            })) else {
+                return;
+            };
             leptos::task::spawn_local(async move {
                 let prepared = if sliced {
                     prepare_print(file, tier).await
@@ -483,18 +514,15 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
                 } else {
                     prepare_photo(file).await
                 };
-                // Gone with the page, or another file was chosen meanwhile.
-                if newest.try_get_value() != Some(id) {
-                    return;
-                }
-                pick.try_set(match prepared {
+                let pick = match prepared {
                     Ok((bytes, content_type, summary)) => Pick::Ready {
                         bytes,
                         content_type,
                         summary,
                     },
                     Err(e) => Pick::Rejected(e),
-                });
+                };
+                choice.try_update(|c| c.finish(id, pick));
             });
         }
         #[cfg(not(feature = "hydrate"))]
@@ -503,7 +531,7 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
 
     let upload = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let (bytes, content_type) = match pick.get_untracked() {
+        let (bytes, content_type) = match choice.with_untracked(|c| c.pick.clone()) {
             Pick::Ready {
                 bytes,
                 content_type,
@@ -529,7 +557,9 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
                 if content_type == orders::PRINT_PROOF_TYPE {
                     d.prints_uploaded.update(|n| *n += 1);
                 }
-                pick.set(Pick::Empty);
+                choice.update(|c| {
+                    c.begin(Pick::Empty);
+                });
                 note.set(String::new());
                 if let Some(i) = input.get_untracked() {
                     i.set_value("");
@@ -566,13 +596,13 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
                 class="hoksi-button compact mt-2 inline-block cursor-pointer peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2"
             >
                 {move || {
-                    if pick.with(|p| matches!(p, Pick::Empty)) { "choose file" } else { "choose another file" }
+                    if choice.with(|c| matches!(c.pick, Pick::Empty)) { "choose file" } else { "choose another file" }
                 }}
             </label>
             <p id="proof-file-status" class="mt-2 text-sm font-semibold" role="status" aria-live="polite">
                 {move || {
                     let result = result.get();
-                    if result.is_empty() { pick.with(Pick::text) } else { result }
+                    if result.is_empty() { choice.with(|c| c.pick.text()) } else { result }
                 }}
             </p>
             <label for="proof-note" class="mt-3 block text-sm font-bold">"Note for the customer (optional)"</label>
@@ -587,7 +617,7 @@ pub(super) fn Upload(d: DetailCtx) -> impl IntoView {
             <button
                 type="submit"
                 class="hoksi-button compact mt-3"
-                prop:disabled=move || d.busy.get() || pick.with(|p| matches!(p, Pick::Preparing(_)))
+                prop:disabled=move || d.busy.get() || choice.with(|c| matches!(c.pick, Pick::Preparing(_)))
             >
                 "upload proof"
             </button>

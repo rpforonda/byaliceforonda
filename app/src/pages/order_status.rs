@@ -11,6 +11,7 @@ use crate::components::model_viewer::ModelViewer;
 use crate::components::proof_image::ProofImage;
 use crate::components::signature::{AgreementText, SignatureInputBox, Strokes};
 use crate::components::turnstile::{Turnstile, TurnstileControl};
+use crate::requests::PageRequests;
 use crate::rules::{self, CancelHint};
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
@@ -212,7 +213,14 @@ struct Ctx {
     /// (widget number, control): cleared when that widget goes, so a reset never reaches a
     /// removed widget.
     turnstile_ctl: RwSignal<Option<(u32, TurnstileControl)>>,
-    busy: RwSignal<bool>,
+    requests: RwSignal<PageRequests>,
+}
+
+impl Ctx {
+    /// Whether something was sent and its answer isn't here yet.
+    fn busy(self) -> bool {
+        self.requests.with(|r| r.is_acting())
+    }
 }
 
 #[component]
@@ -226,7 +234,7 @@ pub fn Page() -> impl IntoView {
         notice: RwSignal::new(String::new()),
         turnstile: RwSignal::new(None),
         turnstile_ctl: RwSignal::new(None),
-        busy: RwSignal::new(false),
+        requests: RwSignal::new(PageRequests::default()),
     };
 
     #[cfg(feature = "hydrate")]
@@ -351,7 +359,7 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        if ctx.busy.get_untracked() {
+        if untrack(|| ctx.busy()) {
             return;
         }
         let n = number.get_untracked().trim().to_uppercase();
@@ -413,8 +421,8 @@ fn LookupForm(ctx: Ctx) -> impl IntoView {
                 </div>
                 <Check ctx=ctx />
                 <ErrorText error=error />
-                <button type="submit" class="hoksi-button" prop:disabled=move || ctx.busy.get()>
-                    {move || if ctx.busy.get() { "sending…" } else { "email me a link" }}
+                <button type="submit" class="hoksi-button" prop:disabled=move || ctx.busy()>
+                    {move || if ctx.busy() { "sending…" } else { "email me a link" }}
                 </button>
             </form>
         </div>
@@ -523,7 +531,7 @@ fn CancelOrder(ctx: Ctx) -> impl IntoView {
             o.as_ref()
                 .is_some_and(|o| o.status == OrderStatus::Completed)
         });
-        if ctx.busy.get_untracked() || completed {
+        if untrack(|| ctx.busy()) || completed {
             return;
         }
         let Some(ts) = ctx.turnstile.get_untracked() else {
@@ -591,7 +599,7 @@ fn CancelOrder(ctx: Ctx) -> impl IntoView {
                     class="order-button-outline compact mt-3"
                     aria-describedby="cancel-hint"
                     popovertarget=(!completed).then_some("cancel-order")
-                    prop:disabled=move || !can || ctx.busy.get()
+                    prop:disabled=move || !can || ctx.busy()
                 >
                     "cancel order"
                 </button>
@@ -869,9 +877,9 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             <button
                                 type="submit"
                                 class="hoksi-button compact mt-4"
-                                prop:disabled=move || ctx.busy.get() || sign_blocked()
+                                prop:disabled=move || ctx.busy() || sign_blocked()
                             >
-                                {move || if ctx.busy.get() { "sending…" } else { "approve and sign" }}
+                                {move || if ctx.busy() { "sending…" } else { "approve and sign" }}
                             </button>
                         </form>
                         <form
@@ -896,7 +904,7 @@ fn ProofCard(ctx: Ctx, number: usize, proof: ProofView) -> impl IntoView {
                             <button
                                 type="submit"
                                 class="hoksi-button compact mt-3"
-                                prop:disabled=move || ctx.busy.get()
+                                prop:disabled=move || ctx.busy()
                             >
                                 "send change request"
                             </button>
@@ -1028,8 +1036,8 @@ fn CommentBox(ctx: Ctx, show_check: Signal<bool>) -> impl IntoView {
                 </div>
             </Show>
             <div class="mt-2"><ErrorText error=error /></div>
-            <button type="submit" class="hoksi-button compact mt-3" prop:disabled=move || ctx.busy.get()>
-                {move || if ctx.busy.get() { "sending…" } else { "send message" }}
+            <button type="submit" class="hoksi-button compact mt-3" prop:disabled=move || ctx.busy()>
+                {move || if ctx.busy() { "sending…" } else { "send message" }}
             </button>
         </form>
     }
@@ -1045,7 +1053,7 @@ fn send(
     error: RwSignal<String>,
     on_success: impl FnOnce() + 'static,
 ) {
-    if ctx.busy.get_untracked() {
+    if untrack(|| ctx.busy()) {
         return;
     }
     if message.chars().count() > orders::api::MAX_MESSAGE_CHARS {
@@ -1085,7 +1093,7 @@ fn send(
 
 #[cfg(feature = "hydrate")]
 mod net {
-    use super::{Ctx, Mode};
+    use super::{Ctx, Mode, PageRequests};
     use leptos::prelude::*;
     use leptos::task::spawn_local;
     use orders::api::{
@@ -1158,29 +1166,40 @@ mod net {
         }
     }
 
-    /// Whether the page still shows the order that `token` opens. A second link opened meanwhile
-    /// (or leaving the page) makes an answer for the first one stale.
-    fn is_current(ctx: Ctx, token: &str) -> bool {
-        ctx.token.try_get_untracked().flatten().as_deref() == Some(token)
+    /// Whether the page still waits for `request`, whose whole answer is here. Ends the wait. An
+    /// answer that nobody waits for, also because the page is gone, must change nothing.
+    fn settle(ctx: Ctx, request: u32) -> bool {
+        ctx.requests.try_update(|r| r.settle(request)) == Some(true)
+    }
+
+    /// [`settle`] for an action. Its Turnstile token is used up, so the next one needs a new check.
+    fn settle_action(ctx: Ctx, request: u32) -> bool {
+        let awaited = settle(ctx, request);
+        if awaited {
+            reset_check(ctx);
+        }
+        awaited
     }
 
     pub(super) fn load(ctx: Ctx, token: String) {
+        let Some(request) = ctx.requests.try_update(PageRequests::begin_load) else {
+            return;
+        };
         ctx.token.set(Some(token.clone()));
         ctx.mode.set(Mode::Loading);
         spawn_local(async move {
-            let response =
-                match gloo_net::http::Request::post("/api/orders/status").json(&StatusRequest {
-                    token: token.clone(),
-                }) {
-                    Ok(r) => r.send().await.ok(),
-                    Err(_) => None,
-                };
+            let response = match gloo_net::http::Request::post("/api/orders/status")
+                .json(&StatusRequest { token })
+            {
+                Ok(r) => r.send().await.ok(),
+                Err(_) => None,
+            };
             let response = match response {
                 Some(r) if r.ok() => Some(Ok(r.json::<OrderStatusView>().await)),
                 Some(r) => Some(Err(r.status())),
                 None => None,
             };
-            if !is_current(ctx, &token) {
+            if !settle(ctx, request) {
                 return;
             }
             match response {
@@ -1206,33 +1225,43 @@ mod net {
         ts: String,
         error: RwSignal<String>,
     ) {
-        ctx.busy.set(true);
+        let Some(request) = ctx
+            .requests
+            .try_update(PageRequests::begin_action)
+            .flatten()
+        else {
+            return;
+        };
         spawn_local(async move {
             let req = LookupRequest {
                 order_number,
                 email,
                 turnstile_token: ts,
             };
-            let response = match gloo_net::http::Request::post("/api/orders/lookup").json(&req) {
+            let answer = match gloo_net::http::Request::post("/api/orders/lookup").json(&req) {
                 Ok(r) => r.send().await.ok(),
                 Err(_) => None,
             };
-            ctx.busy.set(false);
-            reset_check(ctx);
-            match response {
+            let failed = match answer {
                 Some(r) if r.ok() => match r.json::<LookupResponse>().await {
-                    Ok(_) => {
-                        let msg = "If that matches an open order, we've emailed new links to \
-                                   the email address on the order. It can take a few minutes; \
-                                   check your spam folder too.";
-                        ctx.lookup_note.set(msg.into());
-                        ctx.notice.set(msg.into());
-                    }
-                    Err(_) => error.set(GENERIC_ERROR.into()),
+                    Ok(_) => None,
+                    Err(_) => Some(GENERIC_ERROR.into()),
                 },
-                Some(r) => error.set(error_message(&r).await),
-                None => error.set(NETWORK_ERROR.into()),
+                Some(r) => Some(error_message(&r).await),
+                None => Some(NETWORK_ERROR.into()),
+            };
+            if !settle_action(ctx, request) {
+                return;
             }
+            if let Some(message) = failed {
+                error.try_set(message);
+                return;
+            }
+            let msg = "If that matches an open order, we've emailed new links to \
+                       the email address on the order. It can take a few minutes; \
+                       check your spam folder too.";
+            ctx.lookup_note.set(msg.into());
+            ctx.notice.set(msg.into());
         });
     }
 
@@ -1259,39 +1288,50 @@ mod net {
         error: RwSignal<String>,
         on_success: impl FnOnce() + 'static,
     ) {
-        ctx.busy.set(true);
-        let token = ctx.token.get_untracked().unwrap_or_default();
+        let Some(request) = ctx
+            .requests
+            .try_update(PageRequests::begin_action)
+            .flatten()
+        else {
+            return;
+        };
         spawn_local(async move {
-            let response = match gloo_net::http::Request::post(url).json(&req) {
+            let answer = match gloo_net::http::Request::post(url).json(&req) {
                 Ok(r) => r.send().await.ok(),
                 Err(_) => None,
             };
-            ctx.busy.set(false);
-            reset_check(ctx);
-            if !is_current(ctx, &token) {
+            let outcome = match answer {
+                Some(r) if r.ok() => match r.json::<OrderStatusView>().await {
+                    Ok(view) => Outcome::Order(view),
+                    Err(_) => Outcome::Failed(GENERIC_ERROR.into()),
+                },
+                Some(r) if r.status() == 404 => Outcome::LinkFailed,
+                Some(r) => Outcome::Failed(error_message(&r).await),
+                None => Outcome::Failed(NETWORK_ERROR.into()),
+            };
+            if !settle_action(ctx, request) {
                 return;
             }
-            match response {
-                Some(r) if r.ok() => match r.json::<OrderStatusView>().await {
-                    Ok(view) if is_current(ctx, &token) => {
-                        on_success();
-                        ctx.order.set(Some(view));
-                    }
-                    Ok(_) => {}
-                    Err(_) => {
-                        error.try_set(GENERIC_ERROR.into());
-                    }
-                },
-                Some(r) if r.status() == 404 => link_failed(ctx),
-                Some(r) => {
-                    let msg = error_message(&r).await;
-                    error.try_set(msg);
+            match outcome {
+                Outcome::Order(view) => {
+                    on_success();
+                    ctx.order.set(Some(view));
                 }
-                None => {
-                    error.try_set(NETWORK_ERROR.into());
+                Outcome::LinkFailed => link_failed(ctx),
+                Outcome::Failed(message) => {
+                    error.try_set(message);
                 }
             }
         });
+    }
+
+    /// What became of an action on an order.
+    enum Outcome {
+        /// Done: the order as it is now.
+        Order(OrderStatusView),
+        LinkFailed,
+        /// The message for the customer.
+        Failed(String),
     }
 
     /// 400 (the Worker's message), 403 (spam check), 429 (rate limit) and anything else.

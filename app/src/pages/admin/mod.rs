@@ -20,6 +20,7 @@ use crate::pages::admin_inquiries::{InquiriesPanel, KeyRotation};
 use crate::pages::order_status::{
     MessageList, fmt_date, fmt_date_time, order_rows, proof_state_class,
 };
+use crate::requests::Newest;
 use crate::seo::{PageMeta, use_title};
 use leptos::prelude::*;
 use orders::api::{
@@ -126,9 +127,19 @@ enum FormLoad {
 }
 
 impl FormLoad {
-    /// Whether opening the form (or pressing "try again") should load it.
-    fn wants_load(self) -> bool {
-        matches!(self, FormLoad::Closed | FormLoad::Failed)
+    /// The form was opened, or "try again" pressed. `true` when that starts loading it: the first
+    /// time, and after a failure.
+    fn begin(&mut self) -> bool {
+        let starts = matches!(self, FormLoad::Closed | FormLoad::Failed);
+        if starts {
+            *self = FormLoad::Loading;
+        }
+        starts
+    }
+
+    /// Whether the form shows what's stored, so that it can be changed and saved.
+    fn is_ready(self) -> bool {
+        self == FormLoad::Ready
     }
 }
 
@@ -156,7 +167,7 @@ pub struct Ctx {
     list: RwSignal<ListState>,
     /// The newest list request: an answer to an older one (another filter) is ignored.
     #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
-    list_request: StoredValue<u32>,
+    list_request: StoredValue<Newest>,
     /// The open order's number.
     selected: RwSignal<Option<String>>,
     /// Polite announcements for screen readers.
@@ -200,7 +211,7 @@ pub fn Page() -> impl IntoView {
         tab: RwSignal::new(Tab::Orders),
         filter: RwSignal::new(String::new()),
         list: RwSignal::new(ListState::Loading),
-        list_request: StoredValue::new(0),
+        list_request: StoredValue::new(Newest::default()),
         selected: RwSignal::new(None),
         notice: RwSignal::new(String::new()),
         reload: RwSignal::new(0),

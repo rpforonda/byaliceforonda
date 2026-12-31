@@ -2,6 +2,7 @@
 
 use super::Ctx;
 use super::{DENIED, DetailCtx, DetailState, ListState};
+use crate::requests::Newest;
 use gloo_net::http::{Request, Response};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -73,8 +74,9 @@ pub(crate) fn handle(ctx: Ctx, fail: Fail) -> Option<String> {
 
 pub(super) fn load_list(ctx: Ctx, filter: String) {
     ctx.list.set(ListState::Loading);
-    let request = ctx.list_request.get_value() + 1;
-    ctx.list_request.set_value(request);
+    let Some(request) = ctx.list_request.try_update_value(Newest::begin) else {
+        return;
+    };
     spawn_local(async move {
         let url = if filter.is_empty() {
             "/api/admin/orders".to_string()
@@ -82,7 +84,11 @@ pub(super) fn load_list(ctx: Ctx, filter: String) {
             format!("/api/admin/orders?status={}", encode(&filter))
         };
         let result = run::<Vec<AdminOrderSummary>>(get(&url)).await;
-        if ctx.list_request.try_get_value() != Some(request) {
+        if !ctx
+            .list_request
+            .try_get_value()
+            .is_some_and(|n| n.is(request))
+        {
             return;
         }
         match result {

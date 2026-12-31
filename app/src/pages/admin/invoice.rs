@@ -137,17 +137,18 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
     let prices: RwSignal<Option<orders::api::PriceList>> = RwSignal::new(None);
     let prices_state = RwSignal::new(FormLoad::Closed);
     let load_prices = move || {
-        if !prices_state.get_untracked().wants_load() {
-            return;
-        }
-        prices_state.set(FormLoad::Loading);
+        let starts = prices_state.try_update(FormLoad::begin) == Some(true);
         #[cfg(feature = "hydrate")]
-        net::load_prices(
-            d.page,
-            move |p| prices.set(Some(p.clone())),
-            prices_state,
-            message,
-        );
+        if starts {
+            net::load_prices(
+                d.page,
+                move |p| prices.set(Some(p.clone())),
+                prices_state,
+                message,
+            );
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = starts;
     };
     let fill_print = move || {
         let Some(proof) = untrack(latest_print) else {

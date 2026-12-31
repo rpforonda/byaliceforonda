@@ -49,10 +49,9 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
     };
 
     let load = move || {
-        if !state.get_untracked().wants_load() {
+        if state.try_update(FormLoad::begin) != Some(true) {
             return;
         }
-        state.set(FormLoad::Loading);
         #[cfg(feature = "hydrate")]
         net::load_prices(ctx, fill, state, message);
         #[cfg(not(feature = "hydrate"))]
@@ -61,7 +60,7 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
 
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        if state.get_untracked() != FormLoad::Ready {
+        if !state.get_untracked().is_ready() {
             return;
         }
         let mut cents = [None::<i64>; N];
@@ -199,7 +198,7 @@ pub(super) fn AdminPrices(ctx: Ctx) -> impl IntoView {
                     <button
                         type="submit"
                         class="hoksi-button compact"
-                        prop:disabled=move || busy.get() || state.get() != FormLoad::Ready
+                        prop:disabled=move || busy.get() || !state.get().is_ready()
                     >
                         "save prices"
                     </button>
