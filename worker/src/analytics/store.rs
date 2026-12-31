@@ -40,11 +40,12 @@ pub trait AnalyticsStore {
     /// Inserts or replaces the platform's account row.
     async fn put_analytics_account(&self, row: &AccountRow) -> StoreResult<()>;
     async fn delete_analytics_account(&self, platform: Platform) -> StoreResult<()>;
-    /// Records a collection: when, and its problem ("" when it worked).
+    /// Records a collection: when, if it stored anything (a failed one keeps the last time), and
+    /// its problem ("" when it worked).
     async fn set_analytics_sync(
         &self,
         platform: Platform,
-        at: &str,
+        collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()>;
     /// Stores one day's values; a value already stored for that day and metric is replaced.
@@ -81,11 +82,13 @@ pub trait AnalyticsStore {
     }
     /// Every daily value on or after `from` (YYYY-MM-DD), oldest first.
     async fn daily_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<DailyValue>>;
-    /// Inserts or replaces posts (with their latest metrics).
+    /// Inserts or updates posts. A stored figure the new row doesn't have is kept: only the newest
+    /// posts are collected with their reach, so an older one would lose it.
     async fn put_posts(&self, platform: Platform, posts: &[PostRow], now: &str) -> StoreResult<()>;
     /// Posts published on or after `from`, newest first.
     async fn posts_since(&self, platform: Platform, from: &str) -> StoreResult<Vec<PostRow>>;
-    /// Replaces the platform's audience breakdowns: (breakdown, bucket, value).
+    /// Replaces the breakdowns `rows` has, and keeps the platform's others: (breakdown, bucket,
+    /// value).
     async fn put_audience(
         &self,
         platform: Platform,

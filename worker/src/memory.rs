@@ -644,7 +644,7 @@ impl AnalyticsStore for MemoryStore {
     async fn set_analytics_sync(
         &self,
         platform: Platform,
-        at: &str,
+        collected_at: Option<&str>,
         error: &str,
     ) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
@@ -654,7 +654,9 @@ impl AnalyticsStore for MemoryStore {
             .iter_mut()
             .find(|a| a.platform == platform)
         {
-            a.last_sync_at = Some(at.into());
+            if let Some(at) = collected_at {
+                a.last_sync_at = Some(at.into());
+            }
             a.last_error = error.into();
         }
         Ok(())
@@ -706,10 +708,19 @@ impl AnalyticsStore for MemoryStore {
     ) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
         for p in posts {
-            s.analytics
-                .posts
-                .retain(|(pl, q)| !(*pl == platform && q.post_id == p.post_id));
-            s.analytics.posts.push((platform, p.clone()));
+            let mut p = p.clone();
+            s.analytics.posts.retain(|(pl, old)| {
+                let same = *pl == platform && old.post_id == p.post_id;
+                if same {
+                    for (k, v) in &old.metrics {
+                        if !p.metrics.iter().any(|(new, _)| new == k) {
+                            p.metrics.push((k.clone(), *v));
+                        }
+                    }
+                }
+                !same
+            });
+            s.analytics.posts.push((platform, p));
         }
         Ok(())
     }
@@ -733,7 +744,9 @@ impl AnalyticsStore for MemoryStore {
         rows: &[(String, String, f64)],
     ) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
-        s.analytics.audience.retain(|(p, ..)| *p != platform);
+        s.analytics
+            .audience
+            .retain(|(p, b, ..)| *p != platform || !rows.iter().any(|(new, ..)| new == b));
         for (b, k, v) in rows {
             s.analytics
                 .audience

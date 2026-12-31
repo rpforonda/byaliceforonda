@@ -11,7 +11,7 @@ use super::{DAY_MS, admin_view, db};
 use crate::handlers::{Ctx, MAX_JSON_BYTES, R, error, json, store_err};
 use crate::http::{ApiRequest, ApiResponse};
 pub use crate::time::days_from_civil;
-use crate::time::{rfc3339, utc_date};
+use crate::time::{civil_from_days, rfc3339, utc_date};
 use orders::analytics::{
     ImportResult, ManualFigures, PERIOD_CHOICES, PERIOD_DAYS, Platform, metric, metric_label,
     period_figure_name, period_label, post_metric_label,
@@ -302,6 +302,8 @@ fn ymd(y: i64, m: u32, d: u32) -> Option<String> {
     (1..=12).contains(&m).then_some(())?;
     (1..=31).contains(&d).then_some(())?;
     (2000..=2100).contains(&y).then_some(())?;
+    // 31 February isn't a day.
+    (civil_from_days(days_from_civil(y, m, d)) == (y, m, d)).then_some(())?;
     Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 

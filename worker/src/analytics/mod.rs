@@ -313,8 +313,9 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         (Platform::Instagram, Some(app), _) => {
             let (token, user_id) =
                 instagram::exchange_code(ctx.http, app, &redirect, code, now).await?;
-            save_secret(ctx, p, &ig_token_json(&token)).await?;
+            // Read first: a sign-in is stored only together with whose it is.
             let profile = instagram::profile(ctx.http, &token.access_token).await?;
+            save_secret(ctx, store, p, &ig_token_json(&token)).await?;
             let id = if profile.user_id.is_empty() {
                 user_id
             } else {
@@ -324,8 +325,8 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         }
         (Platform::Tiktok, _, Some(app)) => {
             let token = tiktok::exchange_code(ctx.http, app, &redirect, code, now).await?;
-            save_secret(ctx, p, &tt_token_json(&token)).await?;
             let profile = tiktok::profile(ctx.http, &token.access_token).await?;
+            save_secret(ctx, store, p, &tt_token_json(&token)).await?;
             (token.open_id, profile.username)
         }
         _ => return Err(missing_app(p).into()),
@@ -348,27 +349,62 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
 
 // ---- tokens: stored encrypted with the personal-data key ---------------------------------------
 
-async fn save_secret(ctx: &Ctx<'_>, p: Platform, v: &serde_json::Value) -> Result<(), String> {
-    let store = ctx
-        .analytics
-        .ok_or("The analytics database isn't connected.")?;
+fn encrypt_secret(ctx: &Ctx<'_>, v: &serde_json::Value) -> Result<String, String> {
     let keyring = ctx
         .config
         .keyring
         .as_ref()
         .ok_or("PII_ENC_KEY is missing.")?;
-    let enc = keyring.encrypt(&v.to_string()).map_err(|e| e.to_string())?;
+    keyring.encrypt(&v.to_string()).map_err(|e| e.to_string())
+}
+
+/// Stores a new sign-in, replacing any earlier one.
+async fn save_secret(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    p: Platform,
+    v: &serde_json::Value,
+) -> Result<(), String> {
     store
-        .set_analytics_setting(&key(p, "token"), &enc, &ctx.now())
+        .set_analytics_setting(&key(p, "token"), &encrypt_secret(ctx, v)?, &ctx.now())
         .await
         .map_err(|e| e.to_string())
 }
 
+/// Stores a renewed sign-in over the one it renews. Fails, storing nothing, when the platform
+/// was disconnected or connected again meanwhile.
+async fn renew_secret(
+    ctx: &Ctx<'_>,
+    store: &dyn AnalyticsStore,
+    p: Platform,
+    stored: &str,
+    v: &serde_json::Value,
+) -> Result<(), String> {
+    let renewed = store
+        .replace_analytics_setting(
+            &key(p, "token"),
+            stored,
+            &encrypt_secret(ctx, v)?,
+            &ctx.now(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    if renewed {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}'s connection changed during the update. Update again.",
+            p.label()
+        ))
+    }
+}
+
+/// The stored sign-in: as stored (for [`renew_secret`]) and decrypted.
 async fn load_secret(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
     p: Platform,
-) -> Result<Option<serde_json::Value>, String> {
+) -> Result<Option<(String, serde_json::Value)>, String> {
     let Some(enc) = store
         .analytics_setting(&key(p, "token"))
         .await
@@ -382,9 +418,8 @@ async fn load_secret(
         .as_ref()
         .ok_or("PII_ENC_KEY is missing.")?;
     let plain = keyring.decrypt(&enc).map_err(|e| e.to_string())?;
-    serde_json::from_str(&plain)
-        .map(Some)
-        .map_err(|e| e.to_string())
+    let value = serde_json::from_str(&plain).map_err(|e| e.to_string())?;
+    Ok(Some((enc, value)))
 }
 
 /// Re-encrypts the stored sign-ins that aren't on the current key (key rotation). `false` when
@@ -462,15 +497,18 @@ async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
         Platform::Instagram => sync_instagram(ctx, store, now).await,
         Platform::Tiktok => sync_tiktok(ctx, store, now).await,
     };
-    let problem = match result {
-        Ok(warnings) => warnings.join(" "),
-        Err(e) => e,
+    let (collected, problem) = match result {
+        Ok(warnings) => (Some(rfc3339(now)), warnings.join(" ")),
+        Err(e) => (None, e),
     };
     if !problem.is_empty() {
         log(&format!("analytics {}: {problem}", p.key()));
     }
     let problem: String = problem.chars().take(500).collect();
-    if let Err(e) = store.set_analytics_sync(p, &rfc3339(now), &problem).await {
+    if let Err(e) = store
+        .set_analytics_sync(p, collected.as_deref(), &problem)
+        .await
+    {
         log(&format!("analytics {}: {e}", p.key()));
     }
 }
@@ -483,17 +521,17 @@ async fn sync_instagram(
     now: i64,
 ) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
-    let mut token = load_secret(ctx, store, Platform::Instagram)
+    let (stored, value) = load_secret(ctx, store, Platform::Instagram)
         .await?
-        .map(|v| ig_token(&v))
         .ok_or("Instagram isn't connected. Connect it on the admin page.")?;
+    let mut token = ig_token(&value);
     if token.expires_at <= now {
         return Err("Instagram's sign-in expired. Connect Instagram again.".into());
     }
     if instagram::wants_refresh(&token, now) {
         match instagram::refresh(ctx.http, &token, now).await {
             Ok(t) => {
-                save_secret(ctx, Platform::Instagram, &ig_token_json(&t)).await?;
+                renew_secret(ctx, store, Platform::Instagram, &stored, &ig_token_json(&t)).await?;
                 token = t;
             }
             Err(e) => warnings.push(format!("Couldn't renew Instagram's sign-in: {e}")),
@@ -658,17 +696,24 @@ async fn sync_tiktok(
         .tiktok
         .as_ref()
         .ok_or("Set TIKTOK_CLIENT_KEY and the TIKTOK_CLIENT_SECRET secret first.")?;
-    let mut token = load_secret(ctx, store, Platform::Tiktok)
+    let (stored, value) = load_secret(ctx, store, Platform::Tiktok)
         .await?
-        .map(|v| tt_token(&v))
         .ok_or("TikTok isn't connected. Connect it on the admin page.")?;
+    let mut token = tt_token(&value);
     // Access tokens last a day, so the daily collection nearly always renews first.
     if token.expires_at - now < 3_600_000 {
         if token.refresh_expires_at <= now {
             return Err("TikTok's sign-in expired. Connect TikTok again.".into());
         }
         token = tiktok::refresh(ctx.http, app, &token, now).await?;
-        save_secret(ctx, Platform::Tiktok, &tt_token_json(&token)).await?;
+        renew_secret(
+            ctx,
+            store,
+            Platform::Tiktok,
+            &stored,
+            &tt_token_json(&token),
+        )
+        .await?;
     }
     let t = token.access_token.as_str();
     let http = ctx.http;
@@ -791,8 +836,8 @@ fn latest(daily: &[DailyValue]) -> BTreeMap<&str, (&str, f64)> {
 
 /// The latest engagement rate, from one day's period interactions and reach (or views): the
 /// latest day that has both, so figures from different days (an import and a typed figure) never
-/// mix. It names that day's period.
-fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
+/// mix. It names that day's period, and comes with the day.
+fn rate(p: Platform, daily: &[DailyValue]) -> Option<(&str, Stat)> {
     let mut days: BTreeMap<&str, [Option<f64>; 3]> = BTreeMap::new();
     for d in daily {
         let i = match d.metric.as_str() {
@@ -808,7 +853,7 @@ fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
         .rev()
         .find_map(|(day, [i, r, v])| Some((*day, engagement_rate(p, *i, *r, *v)?)))?;
     let period = periods(daily).get(day).copied().unwrap_or(PERIOD_DAYS);
-    Some(Stat {
+    let stat = Stat {
         label: period_label("engagement_rate", period)
             .unwrap_or_else(|| metric_label("engagement_rate").into()),
         ..stat(
@@ -817,7 +862,8 @@ fn rate(p: Platform, daily: &[DailyValue]) -> Option<Stat> {
             Unit::Percent,
             &engagement_note(p, period),
         )
-    })
+    };
+    Some((day, stat))
 }
 
 /// The figure each post is ranked by: reach where the platform reports it, views otherwise.
@@ -843,7 +889,7 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
             .iter()
             .filter_map(|k| l.get(k).map(|(day, v)| day_stat(k, day, *v, &per)))
             .collect();
-        stats.extend(rate(p, &daily));
+        stats.extend(rate(p, &daily).map(|(_, stat)| stat));
         let series = CHARTED
             .iter()
             .filter_map(|k| {
@@ -889,14 +935,17 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
             })
             .collect();
         let audience = audience_view(store.audience(p).await.map_err(store_err)?);
-        let mut last_error = acct.map(|a| a.last_error.clone()).unwrap_or_default();
-        if acct.is_none() {
-            last_error = store
-                .analytics_setting(&key(p, "connect_error"))
-                .await
-                .map_err(store_err)?
-                .unwrap_or_default();
-        }
+        // Why the last connect failed, also when an earlier connection or upload is still shown.
+        let connect_error = store
+            .analytics_setting(&key(p, "connect_error"))
+            .await
+            .map_err(store_err)?;
+        let last_error = [connect_error, acct.map(|a| a.last_error.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|e| !e.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         platforms.push(AdminPlatform {
             platform: p,
             connected: acct.is_some_and(|a| a.source == "api"),
@@ -955,18 +1004,24 @@ pub async fn public_view(ctx: &Ctx<'_>) -> R<PublicStats> {
         let Some((day, followers)) = l.get(metric::FOLLOWERS).copied() else {
             continue;
         };
-        if out.as_of.as_deref().is_none_or(|d| d < day) {
-            out.as_of = Some(day.to_string());
-        }
+        let mut oldest = day;
         let mut stats = vec![stat(metric::FOLLOWERS, followers, Unit::Count, "")];
         let period = match p {
             Platform::Instagram => metric::REACH_28D,
             Platform::Tiktok => metric::VIEWS_28D,
         };
         if let Some((period_day, v)) = l.get(period) {
+            oldest = oldest.min(period_day);
             stats.push(day_stat(period, period_day, *v, &periods(&daily)));
         }
-        stats.extend(rate(p, &daily));
+        if let Some((rate_day, rate)) = rate(p, &daily) {
+            oldest = oldest.min(rate_day);
+            stats.push(rate);
+        }
+        // One date stands under all the figures, so it's the oldest one's.
+        if out.as_of.as_deref().is_none_or(|d| oldest < d) {
+            out.as_of = Some(oldest.to_string());
+        }
         out.platforms.push(PublicPlatform {
             platform: p,
             username: accounts
