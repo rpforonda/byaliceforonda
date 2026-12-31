@@ -48,3 +48,24 @@ jobs:
         run: cargo clippy -p app --features ssr --bin prerender -- -D warnings
       - name: Lints, worker for Cloudflare
         run: cargo clippy -p worker-api --target wasm32-unknown-unknown -- -D warnings
+
+  # The finished site, built as for a deploy. Nothing is published from here.
+  site-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build tools
+        run: bash scripts/ensure-tools.sh
+      - name: Build the site
+        run: bash scripts/build.sh
+      - name: Built files and their cache rules
+        run: |
+          ls -l dist/pkg
+          cat dist/_headers
