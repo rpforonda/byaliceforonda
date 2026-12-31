@@ -1437,3 +1437,197 @@ impl Game {
         self.particles.retain(|p| p.life > 0.0);
     }
 }
+
+#[cfg(test)]
+mod reviewer_state_tests {
+    use super::*;
+
+    // Inject one deterministic overlapping obstacle; the public frame method must
+    // actually detect the collision and enter the crash state.
+    fn crash(game: &mut Game, at: f64, score: f64) {
+        assert_eq!(game.mode(), "running");
+        game.score = score;
+        let player = game.player_box();
+        game.obstacles.push(Obstacle {
+            kind: ObKind::Comet { spin: 0.0 },
+            label: "review collision",
+            x: player.x,
+            y: player.y,
+            w: player.w,
+            h: player.h,
+            hit: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: player.w,
+                h: player.h,
+            },
+            extra: 0.0,
+            smashed: false,
+        });
+        // At the last frame timestamp movement is zero; this tests collision
+        // without relying on a lucky random spawn or a browser clock.
+        assert_eq!(game.last_time, at);
+        game.frame(at);
+        assert_eq!(game.mode(), "over");
+        assert_eq!(game.bumped_into(), "review collision");
+    }
+
+    fn crashed() -> Game {
+        let mut game = Game::with_seed(31);
+        game.press_jump(1000.0);
+        crash(&mut game, 1000.0, 12.75);
+        game
+    }
+
+    #[test]
+    fn ready_running_paused_running_over_ready_running() {
+        let mut game = Game::with_seed(31);
+        assert_eq!(game.mode(), "ready");
+        assert!(!game.frame(900.0));
+        game.pause();
+        assert_eq!(game.mode(), "ready");
+        game.press_jump(1000.0);
+        assert_eq!(game.mode(), "running");
+        game.pause();
+        assert_eq!(game.mode(), "paused");
+        assert!(!game.frame(1100.0));
+        game.press_jump(1200.0);
+        assert_eq!(game.mode(), "running");
+        crash(&mut game, 1200.0, 5.0);
+        game.pause();
+        assert_eq!(game.mode(), "over");
+        game.pick_step(1, 1650.0);
+        assert_eq!(game.mode(), "ready");
+        assert_eq!(game.selected(), 1);
+        game.press_jump(2100.0);
+        assert_eq!(game.mode(), "running");
+    }
+
+    #[test]
+    fn crash_lock_ignores_each_route_until_exact_deadline() {
+        for now in [1000.0, 1449.999] {
+            let mut game = crashed();
+            let button = game.friends_button();
+            game.press_jump(now);
+            game.tap(0.0, 0.0, now);
+            game.tap(button.x + 1.0, button.y + 1.0, now);
+            game.pick_step(1, now);
+            game.pick_step(-1, now);
+            game.use_special(now);
+            assert_eq!(game.mode(), "over");
+            assert_eq!(game.selected(), 0);
+            assert_eq!(game.last_score(), 12.0);
+            assert_eq!(game.bumped_into(), "review collision");
+        }
+        let mut game = crashed();
+        game.press_jump(1450.0);
+        assert_eq!(game.mode(), "running");
+        let mut game = crashed();
+        game.tap(0.0, 0.0, 1450.0);
+        assert_eq!(game.mode(), "running");
+    }
+
+    #[test]
+    fn returning_to_intro_has_independent_start_lock() {
+        let mut game = crashed();
+        let button = game.friends_button();
+        game.tap(button.x + 1.0, button.y + 1.0, 1450.0);
+        assert_eq!(game.mode(), "ready");
+        let other = game.chip_rect(1);
+        game.tap(other.x + 1.0, other.y + 1.0, 1500.0);
+        assert_eq!(game.selected(), 1);
+        let selected = game.chip_rect(1);
+        game.tap(selected.x + 1.0, selected.y + 1.0, 1899.999);
+        game.press_jump(1899.999);
+        game.tap(0.0, 0.0, 1899.999);
+        assert_eq!(game.mode(), "ready");
+        game.tap(selected.x + 1.0, selected.y + 1.0, 1900.0);
+        assert_eq!(game.mode(), "running");
+    }
+
+    #[test]
+    fn equal_displayed_score_is_not_a_new_record() {
+        let mut game = Game::with_seed(31);
+        game.set_hi_score(12.0);
+        game.press_jump(1000.0);
+        crash(&mut game, 1000.0, 12.99);
+        assert_eq!(game.last_score(), 12.0);
+        assert_eq!(game.hi_score(), 12.0);
+        assert!(!game.last_is_best());
+        game.press_jump(1450.0);
+        crash(&mut game, 1450.0, 13.01);
+        assert_eq!(game.last_score(), 13.0);
+        assert_eq!(game.hi_score(), 13.0);
+        assert!(game.last_is_best());
+    }
+
+    #[test]
+    fn only_crosby_gets_two_airborne_jumps() {
+        for (character, maximum) in [(0, 2), (1, 1), (2, 1)] {
+            let mut game = Game::with_seed(31);
+            game.pick_step(character, 900.0);
+            game.press_jump(1000.0);
+            game.press_jump(1001.0);
+            assert_eq!(game.player.jumps_used, 1);
+            assert!(!game.player.on_ground);
+            assert!(game.player.vy < 0.0);
+            game.release_jump();
+            game.press_jump(1002.0);
+            assert_eq!(game.player.jumps_used, maximum);
+            let vy = game.player.vy;
+            game.release_jump();
+            game.press_jump(1003.0);
+            assert_eq!(game.player.jumps_used, maximum);
+            assert_eq!(game.player.vy, vy);
+        }
+    }
+
+    #[test]
+    fn pause_drops_held_jump_and_crouch() {
+        let mut game = Game::with_seed(31);
+        game.press_jump(1000.0);
+        game.set_duck(true);
+        game.press_jump(1001.0);
+        assert!(game.player.held);
+        assert!(game.player.ducking);
+        game.pause();
+        assert!(!game.player.held);
+        assert!(!game.player.ducking);
+        game.set_duck(true);
+        assert!(!game.player.ducking);
+        game.release_jump();
+        game.press_jump(1100.0);
+        assert_eq!(game.mode(), "running");
+        game.press_jump(1101.0);
+        assert_eq!(game.player.jumps_used, 1);
+    }
+
+    #[test]
+    fn special_requires_each_characters_exact_charge() {
+        // Set the charge fixture directly; the public input path must enforce
+        // both thresholds and one active special.
+        for (character, cost) in [(0, 6), (1, 9), (2, 9)] {
+            let mut game = Game::with_seed(31);
+            game.pick_step(character, 900.0);
+            game.charge = cost;
+            game.use_special(999.0);
+            assert!(!game.special_active());
+            assert_eq!(game.charge(), cost);
+            game.press_jump(1000.0);
+            game.charge = cost - 1;
+            game.use_special(1001.0);
+            assert!(!game.special_active());
+            assert_eq!(game.charge(), cost - 1);
+            game.charge = cost;
+            game.use_special(1002.0);
+            assert!(game.special_active());
+            assert_eq!(game.charge(), 0);
+            let remaining = game.active.t;
+            game.charge = cost;
+            game.use_special(1003.0);
+            assert_eq!(game.charge(), cost);
+            assert_eq!(game.active.t, remaining);
+            assert!(game.special_active());
+        }
+    }
+}
