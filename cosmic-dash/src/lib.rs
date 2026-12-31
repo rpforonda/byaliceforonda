@@ -88,8 +88,11 @@ const ACCEL: f64 = 9.0;
 const SPAWN_AHEAD: f64 = 260.0;
 const GRACE: f64 = 0.9;
 const ROCKET_Y: f64 = GROUND - 128.0;
-/// After a crash, ignore restart presses this long so a held key doesn't skip the screen.
+/// After a crash, ignore every press this long so one meant for the run doesn't skip the screen.
 const OVER_LOCK_MS: f64 = 450.0;
+/// Back on the intro from a crash, a start is ignored this long, so a double tap on "choose a
+/// friend" doesn't start a run.
+const INTRO_LOCK_MS: f64 = 450.0;
 /// How long the crash burst keeps animating after game over.
 const OVER_TAIL_MS: f64 = 700.0;
 
@@ -438,7 +441,8 @@ pub struct Game {
     clock: f64,
     last_time: f64,
     next_spawn: f64,
-    over_lock_until: f64,
+    /// Presses that would leave the crash screen or start a run are ignored until then.
+    locked_until: f64,
     over_tail_until: f64,
     flash_until: f64,
     last_milestone: i64,
@@ -468,50 +472,7 @@ pub struct Game {
 impl Game {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Game {
-        let seed = (js_sys::Math::random() * (1u64 << 53) as f64) as u64;
-        let mut game = Game {
-            ctx: None,
-            w: 720.0,
-            sel: 0,
-            sprites: [None, None, None],
-            touch: false,
-            rng: Rng::new(seed),
-            mode: Mode::Ready,
-            speed: START_SPEED,
-            score: 0.0,
-            hi_score: 0.0,
-            last_score: 0.0,
-            last_is_best: false,
-            distance: 0.0,
-            clock: 0.0,
-            last_time: 0.0,
-            next_spawn: 0.0,
-            over_lock_until: 0.0,
-            over_tail_until: 0.0,
-            flash_until: 0.0,
-            last_milestone: 0,
-            bumped_into: "",
-            charge: 0,
-            active: INACTIVE,
-            grace: 0.0,
-            zone_index: 0,
-            zone_banner_t: 0.0,
-            neb_a: ZONES[0].a,
-            neb_b: ZONES[0].b,
-            player: Player::new(),
-            obstacles: Vec::new(),
-            pickups: Vec::new(),
-            particles: Vec::new(),
-            popups: Vec::new(),
-            star_layers: Vec::new(),
-            gold_stars: Vec::new(),
-            nebulae: Vec::new(),
-            planets: Vec::new(),
-            shooting: None,
-            next_shoot: 3.0,
-        };
-        game.reset();
-        game
+        Self::with_seed((js_sys::Math::random() * (1u64 << 53) as f64) as u64)
     }
 
     /// Point the engine at a (resized) canvas. `width` is the logical width the world is laid
@@ -626,9 +587,8 @@ impl Game {
 
     pub fn press_jump(&mut self, now: f64) {
         match self.mode {
-            Mode::Ready => return self.start(now),
-            Mode::Over => {
-                if now >= self.over_lock_until {
+            Mode::Ready | Mode::Over => {
+                if !self.locked(now) {
                     self.start(now);
                 }
                 return;
@@ -667,20 +627,20 @@ impl Game {
         match self.mode {
             Mode::Ready => {
                 match (0..CHARACTERS.len()).find(|&i| self.chip_rect(i).contains(x, y)) {
-                    Some(i) if i != self.sel => self.choose(i),
-                    _ => self.start(now),
+                    Some(i) if i != self.sel => self.choose(i, now),
+                    _ => self.press_jump(now),
                 }
             }
-            Mode::Over if self.friends_button().contains(x, y) => self.choose(self.sel),
+            Mode::Over if self.friends_button().contains(x, y) => self.choose(self.sel, now),
             _ => self.press_jump(now),
         }
     }
 
     /// Step through the friends (← / →) on the intro screen, or from the crash screen.
-    pub fn pick_step(&mut self, delta: i32) {
+    pub fn pick_step(&mut self, delta: i32, now: f64) {
         if matches!(self.mode, Mode::Ready | Mode::Over) {
             let n = CHARACTERS.len() as i32;
-            self.choose((self.sel as i32 + delta).rem_euclid(n) as usize);
+            self.choose((self.sel as i32 + delta).rem_euclid(n) as usize, now);
         }
     }
 
@@ -776,12 +736,70 @@ impl Default for Game {
 // ---------- game flow & simulation ----------
 
 impl Game {
+    /// A game whose scenery and obstacles follow from `seed`, so a run can be repeated outside
+    /// the browser.
+    pub fn with_seed(seed: u64) -> Game {
+        let mut game = Game {
+            ctx: None,
+            w: 720.0,
+            sel: 0,
+            sprites: [None, None, None],
+            touch: false,
+            rng: Rng::new(seed),
+            mode: Mode::Ready,
+            speed: START_SPEED,
+            score: 0.0,
+            hi_score: 0.0,
+            last_score: 0.0,
+            last_is_best: false,
+            distance: 0.0,
+            clock: 0.0,
+            last_time: 0.0,
+            next_spawn: 0.0,
+            locked_until: 0.0,
+            over_tail_until: 0.0,
+            flash_until: 0.0,
+            last_milestone: 0,
+            bumped_into: "",
+            charge: 0,
+            active: INACTIVE,
+            grace: 0.0,
+            zone_index: 0,
+            zone_banner_t: 0.0,
+            neb_a: ZONES[0].a,
+            neb_b: ZONES[0].b,
+            player: Player::new(),
+            obstacles: Vec::new(),
+            pickups: Vec::new(),
+            particles: Vec::new(),
+            popups: Vec::new(),
+            star_layers: Vec::new(),
+            gold_stars: Vec::new(),
+            nebulae: Vec::new(),
+            planets: Vec::new(),
+            shooting: None,
+            next_shoot: 3.0,
+        };
+        game.reset();
+        game
+    }
+
     fn chr(&self) -> &'static Character {
         &CHARACTERS[self.sel]
     }
 
+    fn locked(&self, now: f64) -> bool {
+        now < self.locked_until
+    }
+
     /// Switch friend and go (back) to the intro screen.
-    fn choose(&mut self, i: usize) {
+    fn choose(&mut self, i: usize, now: f64) {
+        if self.mode == Mode::Over {
+            if self.locked(now) {
+                return;
+            }
+            self.locked_until = now + INTRO_LOCK_MS;
+        }
         self.sel = i;
         self.reset();
         self.mode = Mode::Ready;
@@ -902,12 +920,13 @@ impl Game {
 
     fn game_over(&mut self, now: f64) {
         self.mode = Mode::Over;
-        self.over_lock_until = now + OVER_LOCK_MS;
+        self.locked_until = now + OVER_LOCK_MS;
         self.over_tail_until = now + OVER_TAIL_MS;
         self.last_score = self.score.floor();
-        self.last_is_best = self.score > self.hi_score;
+        // Whole points, as shown and stored: the same score again isn't a new best.
+        self.last_is_best = self.last_score > self.hi_score.floor();
         if self.last_is_best {
-            self.hi_score = self.score;
+            self.hi_score = self.last_score;
         }
         self.active = INACTIVE;
         self.burst(
@@ -1416,5 +1435,199 @@ impl Game {
             p.life -= dt;
         }
         self.particles.retain(|p| p.life > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod reviewer_state_tests {
+    use super::*;
+
+    // Inject one deterministic overlapping obstacle; the public frame method must
+    // actually detect the collision and enter the crash state.
+    fn crash(game: &mut Game, at: f64, score: f64) {
+        assert_eq!(game.mode(), "running");
+        game.score = score;
+        let player = game.player_box();
+        game.obstacles.push(Obstacle {
+            kind: ObKind::Comet { spin: 0.0 },
+            label: "review collision",
+            x: player.x,
+            y: player.y,
+            w: player.w,
+            h: player.h,
+            hit: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: player.w,
+                h: player.h,
+            },
+            extra: 0.0,
+            smashed: false,
+        });
+        // At the last frame timestamp movement is zero; this tests collision
+        // without relying on a lucky random spawn or a browser clock.
+        assert_eq!(game.last_time, at);
+        game.frame(at);
+        assert_eq!(game.mode(), "over");
+        assert_eq!(game.bumped_into(), "review collision");
+    }
+
+    fn crashed() -> Game {
+        let mut game = Game::with_seed(31);
+        game.press_jump(1000.0);
+        crash(&mut game, 1000.0, 12.75);
+        game
+    }
+
+    #[test]
+    fn ready_running_paused_running_over_ready_running() {
+        let mut game = Game::with_seed(31);
+        assert_eq!(game.mode(), "ready");
+        assert!(!game.frame(900.0));
+        game.pause();
+        assert_eq!(game.mode(), "ready");
+        game.press_jump(1000.0);
+        assert_eq!(game.mode(), "running");
+        game.pause();
+        assert_eq!(game.mode(), "paused");
+        assert!(!game.frame(1100.0));
+        game.press_jump(1200.0);
+        assert_eq!(game.mode(), "running");
+        crash(&mut game, 1200.0, 5.0);
+        game.pause();
+        assert_eq!(game.mode(), "over");
+        game.pick_step(1, 1650.0);
+        assert_eq!(game.mode(), "ready");
+        assert_eq!(game.selected(), 1);
+        game.press_jump(2100.0);
+        assert_eq!(game.mode(), "running");
+    }
+
+    #[test]
+    fn crash_lock_ignores_each_route_until_exact_deadline() {
+        for now in [1000.0, 1449.999] {
+            let mut game = crashed();
+            let button = game.friends_button();
+            game.press_jump(now);
+            game.tap(0.0, 0.0, now);
+            game.tap(button.x + 1.0, button.y + 1.0, now);
+            game.pick_step(1, now);
+            game.pick_step(-1, now);
+            game.use_special(now);
+            assert_eq!(game.mode(), "over");
+            assert_eq!(game.selected(), 0);
+            assert_eq!(game.last_score(), 12.0);
+            assert_eq!(game.bumped_into(), "review collision");
+        }
+        let mut game = crashed();
+        game.press_jump(1450.0);
+        assert_eq!(game.mode(), "running");
+        let mut game = crashed();
+        game.tap(0.0, 0.0, 1450.0);
+        assert_eq!(game.mode(), "running");
+    }
+
+    #[test]
+    fn returning_to_intro_has_independent_start_lock() {
+        let mut game = crashed();
+        let button = game.friends_button();
+        game.tap(button.x + 1.0, button.y + 1.0, 1450.0);
+        assert_eq!(game.mode(), "ready");
+        let other = game.chip_rect(1);
+        game.tap(other.x + 1.0, other.y + 1.0, 1500.0);
+        assert_eq!(game.selected(), 1);
+        let selected = game.chip_rect(1);
+        game.tap(selected.x + 1.0, selected.y + 1.0, 1899.999);
+        game.press_jump(1899.999);
+        game.tap(0.0, 0.0, 1899.999);
+        assert_eq!(game.mode(), "ready");
+        game.tap(selected.x + 1.0, selected.y + 1.0, 1900.0);
+        assert_eq!(game.mode(), "running");
+    }
+
+    #[test]
+    fn equal_displayed_score_is_not_a_new_record() {
+        let mut game = Game::with_seed(31);
+        game.set_hi_score(12.0);
+        game.press_jump(1000.0);
+        crash(&mut game, 1000.0, 12.99);
+        assert_eq!(game.last_score(), 12.0);
+        assert_eq!(game.hi_score(), 12.0);
+        assert!(!game.last_is_best());
+        game.press_jump(1450.0);
+        crash(&mut game, 1450.0, 13.01);
+        assert_eq!(game.last_score(), 13.0);
+        assert_eq!(game.hi_score(), 13.0);
+        assert!(game.last_is_best());
+    }
+
+    #[test]
+    fn only_crosby_gets_two_airborne_jumps() {
+        for (character, maximum) in [(0, 2), (1, 1), (2, 1)] {
+            let mut game = Game::with_seed(31);
+            game.pick_step(character, 900.0);
+            game.press_jump(1000.0);
+            game.press_jump(1001.0);
+            assert_eq!(game.player.jumps_used, 1);
+            assert!(!game.player.on_ground);
+            assert!(game.player.vy < 0.0);
+            game.release_jump();
+            game.press_jump(1002.0);
+            assert_eq!(game.player.jumps_used, maximum);
+            let vy = game.player.vy;
+            game.release_jump();
+            game.press_jump(1003.0);
+            assert_eq!(game.player.jumps_used, maximum);
+            assert_eq!(game.player.vy, vy);
+        }
+    }
+
+    #[test]
+    fn pause_drops_held_jump_and_crouch() {
+        let mut game = Game::with_seed(31);
+        game.press_jump(1000.0);
+        game.set_duck(true);
+        game.press_jump(1001.0);
+        assert!(game.player.held);
+        assert!(game.player.ducking);
+        game.pause();
+        assert!(!game.player.held);
+        assert!(!game.player.ducking);
+        game.set_duck(true);
+        assert!(!game.player.ducking);
+        game.release_jump();
+        game.press_jump(1100.0);
+        assert_eq!(game.mode(), "running");
+        game.press_jump(1101.0);
+        assert_eq!(game.player.jumps_used, 1);
+    }
+
+    #[test]
+    fn special_requires_each_characters_exact_charge() {
+        // Set the charge fixture directly; the public input path must enforce
+        // both thresholds and one active special.
+        for (character, cost) in [(0, 6), (1, 9), (2, 9)] {
+            let mut game = Game::with_seed(31);
+            game.pick_step(character, 900.0);
+            game.charge = cost;
+            game.use_special(999.0);
+            assert!(!game.special_active());
+            assert_eq!(game.charge(), cost);
+            game.press_jump(1000.0);
+            game.charge = cost - 1;
+            game.use_special(1001.0);
+            assert!(!game.special_active());
+            assert_eq!(game.charge(), cost - 1);
+            game.charge = cost;
+            game.use_special(1002.0);
+            assert!(game.special_active());
+            assert_eq!(game.charge(), 0);
+            let remaining = game.active.t;
+            game.charge = cost;
+            game.use_special(1003.0);
+            assert_eq!(game.charge(), cost);
+            assert_eq!(game.active.t, remaining);
+            assert!(game.special_active());
+        }
     }
 }
