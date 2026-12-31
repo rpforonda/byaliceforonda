@@ -3,6 +3,12 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use worker_api::store::*;
 
+#[derive(Clone, Copy)]
+enum ClaimRace {
+    Cancel,
+    Overtake,
+}
+
 struct QuoteRace<'a> {
     inner: &'a MemoryStore,
     order_id: i64,
@@ -13,6 +19,8 @@ struct QuoteRace<'a> {
     rotation_calls: Cell<u32>,
     wipe_proof: Option<i64>,
     wipe_calls: Cell<u32>,
+    claim_race: Option<ClaimRace>,
+    claim_calls: Cell<u32>,
 }
 
 // All operations except apply_feedback are transparent delegation to MemoryStore.
@@ -66,19 +74,51 @@ macro_rules! race_store {
                 self.inner.replace_proof_crypto(proof_id, old_len, note_enc, data_enc).await
             }
 
+            async fn claim_invoice(
+                &self, id: i64, attempt: &str, at: &str, again: bool,
+            ) -> StoreResult<bool> {
+                let claimed = self.inner.claim_invoice(id, attempt, at, again).await?;
+                if claimed && self.claim_calls.get() == 0 {
+                    if let Some(effect) = self.claim_race {
+                        assert_eq!(id, self.order_id);
+                        self.claim_calls.set(1);
+                        match effect {
+                            ClaimRace::Cancel => {
+                                let row = self.inner.list_orders(None).await?
+                                    .into_iter().find(|r| r.id == id).unwrap();
+                                assert!(self.inner.move_order(&StatusMove {
+                                    order_id: id, from: row.order.status,
+                                    to: OrderStatus::Cancelled, needs_free_day: false,
+                                    clear_proof_type: None, now: at,
+                                }).await?);
+                            }
+                            ClaimRace::Overtake => {
+                                assert!(self.inner.claim_invoice(id, "overtaking-attempt", at, true).await?);
+                            }
+                        }
+                    }
+                }
+                Ok(claimed)
+            }
+
             async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
                 assert_eq!(w.order_id, self.order_id);
                 assert_eq!(self.calls.get(), 0);
                 self.calls.set(1);
                 *self.checked.borrow_mut() = w.invoice_enc.map(str::to_owned);
                 let prior_quote = w.invoice_enc.expect("feedback must pass the checked quote");
+                let status = self.inner.list_orders(None).await?.into_iter()
+                    .find(|r| r.id == w.order_id).unwrap().order.status;
                 let price = PriceWrite {
-                    order_id: w.order_id,
+                    order: StatusMove {
+                        order_id: w.order_id, from: status, to: status,
+                        needs_free_day: false, clear_proof_type: None, now: w.now,
+                    },
+                    admin_notes_enc: None,
                     invoice_enc: self.replacement,
                     invoice_was: prior_quote,
                     signature_was: "",
                     sign_again: None,
-                    now: w.now,
                 };
                 assert!(self.inner.save_prices(&price).await?);
                 self.inner.apply_feedback(w).await
@@ -96,8 +136,7 @@ race_store! {
     fn set_admin_notes(&self, order_id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
     fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool>;
-    fn release_invoice(&self, order_id: i64, claimed_at: &str) -> StoreResult<bool>;
-    fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
+    fn release_invoice(&self, order_id: i64, attempt: &str) -> StoreResult<bool>;
     fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     fn blocked_days(&self, from: &str) -> StoreResult<Vec<String>>;
     fn block_day(&self, day: &str, now: &str) -> StoreResult<()>;
@@ -159,12 +198,15 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
     // Restore the first quote so the handler really checks it. The fake store
     // changes it to the valid revised ciphertext immediately before the write.
     let first_quote = PriceWrite {
-        order_id: initial.id,
+        order: StatusMove {
+            order_id: initial.id, from: revised.order.status, to: revised.order.status,
+            needs_free_day: false, clear_proof_type: None, now: &initial.updated_at,
+        },
+        admin_notes_enc: None,
         invoice_enc: &initial.order.pii.invoice_enc,
         invoice_was: &revised.order.pii.invoice_enc,
         signature_was: "",
         sign_again: None,
-        now: &initial.updated_at,
     };
     assert!(env.store.save_prices(&first_quote).await.unwrap());
     let before = order_flow_row(&env, &order).await;
@@ -182,6 +224,8 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
         rotation_calls: Cell::new(0),
         wipe_proof: None,
         wipe_calls: Cell::new(0),
+        claim_race: None,
+        claim_calls: Cell::new(0),
     };
     let req = || {
         ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
@@ -254,6 +298,8 @@ async fn rotation_reports_incomplete_after_a_concurrent_save_then_finishes() {
         rotation_calls: Cell::new(0),
         wipe_proof: None,
         wipe_calls: Cell::new(0),
+        claim_race: None,
+        claim_calls: Cell::new(0),
     };
     let ctx = Ctx {
         store: &race,
@@ -355,6 +401,8 @@ async fn rotation_does_not_restore_model_wiped_during_its_write() {
         rotation_calls: Cell::new(0),
         wipe_proof: Some(model),
         wipe_calls: Cell::new(0),
+        claim_race: None,
+        claim_calls: Cell::new(0),
     };
     let ctx = Ctx {
         store: &race,
@@ -436,11 +484,11 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
     let env = TestEnv::new();
     let order = env.place().await;
     let initial = order_flow_row(&env, &order).await;
-    let a = "2026-12-02T09:00:00.001Z";
-    let b = "2026-12-02T09:00:00.002Z";
-    assert!(env.store.claim_invoice(initial.id, a, false).await.unwrap());
-    assert!(!env.store.claim_invoice(initial.id, a, true).await.unwrap());
-    assert!(env.store.claim_invoice(initial.id, b, true).await.unwrap());
+    let (a, b, at) = ("attempt-a", "attempt-b", "2026-12-02T09:00:00Z");
+    assert!(env.store.claim_invoice(initial.id, a, at, false).await.unwrap());
+    assert!(!env.store.claim_invoice(initial.id, b, at, false).await.unwrap());
+    assert!(env.store.release_invoice(initial.id, a).await.unwrap());
+    assert!(env.store.claim_invoice(initial.id, b, at, false).await.unwrap());
     let notices_before = env.notices.0.borrow().len();
     let ctx = Ctx {
         store: &env.store,
@@ -455,13 +503,13 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
         http: &env.http,
         origin: "https://site.test",
     };
-    let failed = |claimed_at: &str| handlers::Job::InvoiceFailed {
+    let failed = |attempt: &str| handlers::Job::InvoiceFailed {
         order_number: order.order_number.clone(),
-        claimed_at: claimed_at.into(),
+        attempt: attempt.into(),
     };
-    let unknown = |claimed_at: &str| handlers::Job::InvoiceUnconfirmed {
+    let unknown = |attempt: &str| handlers::Job::InvoiceUnconfirmed {
         order_number: order.order_number.clone(),
-        claimed_at: claimed_at.into(),
+        attempt: attempt.into(),
     };
 
     for job in [failed(a), unknown(a)] {
@@ -469,7 +517,7 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
         assert_eq!(
             order_flow_row(&env, &order)
                 .await
-                .invoice_sent_at
+                .invoice_attempt
                 .as_deref(),
             Some(b)
         );
@@ -480,7 +528,7 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
     assert_eq!(
         order_flow_row(&env, &order)
             .await
-            .invoice_sent_at
+            .invoice_attempt
             .as_deref(),
         Some(b)
     );
@@ -500,4 +548,93 @@ async fn invoice_old_callbacks_cannot_release_or_report_newer_claim() {
     handlers::run_job(&ctx, failed(b)).await.unwrap();
     handlers::run_job(&ctx, unknown(b)).await.unwrap();
     assert_eq!(env.notices.0.borrow().len(), notices_before + 2);
+}
+
+#[test]
+fn invoice_retry_cannot_erase_unknown_acceptance() {
+    use worker_api::confirm::Handover::{Accepted, Refused, Unknown};
+    for (first, retry, expected) in [
+        (Accepted, Accepted, Accepted),
+        (Accepted, Refused, Accepted),
+        (Accepted, Unknown, Accepted),
+        (Refused, Accepted, Refused),
+        (Refused, Refused, Refused),
+        (Refused, Unknown, Refused),
+        (Unknown, Accepted, Accepted),
+        (Unknown, Refused, Unknown),
+        (Unknown, Unknown, Unknown),
+    ] {
+        assert_eq!(first.then(retry), expected);
+    }
+    assert_eq!(Unknown.then(Refused).then(Accepted), Accepted);
+    assert_eq!(Unknown.then(Refused).then(Refused), Unknown);
+}
+
+#[tokio::test]
+async fn invoice_does_not_queue_after_claim_is_cancelled_or_overtaken() {
+    for (effect, button) in [
+        (ClaimRace::Cancel, false),
+        (ClaimRace::Cancel, true),
+        (ClaimRace::Overtake, false),
+        (ClaimRace::Overtake, true),
+    ] {
+        let mut env = TestEnv::new();
+        env.config.seller = Some(order_flow_seller());
+        let order = env.place().await;
+        let row = order_flow_row(&env, &order).await;
+        let request = if button {
+            assert_eq!(env.admin(update_mail_quote(&order, "Synthetic banner", None)).await.status, 200);
+            ApiRequest::new("POST", &format!("/api/admin/orders/{}/invoice", order.order_number))
+        } else {
+            update_mail_quote(&order, "Synthetic banner", Some(OrderStatus::InProgress))
+        };
+        env.mails.0.borrow_mut().clear();
+        let race = QuoteRace {
+            inner: &env.store,
+            order_id: row.id,
+            replacement: "",
+            calls: Cell::new(0),
+            checked: RefCell::new(None),
+            rotation_note: None,
+            rotation_calls: Cell::new(0),
+            wipe_proof: None,
+            wipe_calls: Cell::new(0),
+            claim_race: Some(effect),
+            claim_calls: Cell::new(0),
+        };
+        let ctx = Ctx {
+            store: &race,
+            turnstile: &env.turnstile,
+            jwks: &env.jwks,
+            jwks_cache: &env.cache,
+            clock: &env.clock,
+            config: &env.config,
+            notifier: &env.notices,
+            mailer: &env.mails,
+            analytics: Some(&env.store),
+            http: &env.http,
+            origin: "https://site.test",
+        };
+        let r = handlers::handle(
+            &ctx,
+            &request.header("cf-access-jwt-assertion", &good_jwt())
+                .header("sec-fetch-site", "same-origin")
+                .header("cf-connecting-ip", "203.0.113.7"),
+        ).await;
+        assert_eq!(race.claim_calls.get(), 1, "reached the race boundary");
+        assert_eq!(sequence_invoice_events(&env).1, 0);
+        let after = order_flow_row(&env, &order).await;
+        match effect {
+            ClaimRace::Cancel => {
+                assert_eq!(r.status, if button { 409 } else { 200 });
+                assert_eq!(after.order.status, OrderStatus::Cancelled);
+                assert!(after.invoice_sent_at.is_none());
+            }
+            ClaimRace::Overtake => {
+                assert_eq!(r.status, 200);
+                assert_eq!(after.invoice_attempt.as_deref(), Some("overtaking-attempt"));
+                assert!(after.invoice_sent_at.is_some());
+            }
+        }
+    }
 }
