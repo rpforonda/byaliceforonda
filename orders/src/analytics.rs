@@ -245,7 +245,7 @@ pub struct Stat {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PublicStats {
-    /// The latest day any figure is from (YYYY-MM-DD).
+    /// The day the oldest of the figures is from (YYYY-MM-DD).
     pub as_of: Option<String>,
     pub platforms: Vec<PublicPlatform>,
 }
