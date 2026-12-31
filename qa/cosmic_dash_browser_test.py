@@ -178,7 +178,7 @@ class Browser:
 def prove_gesture(browser, pointer, kinds):
     events = browser.events()
     seen = [e["kind"] for e in events if e["trusted"] and e["pointer"] == pointer]
-    require(all(k in seen for k in kinds), f"missing trusted {pointer} events: {kinds}; got {seen}")
+    require(all(k in seen for k in kinds), f"missing trusted {pointer} events: {kinds}; got {seen}; all events: {events}")
     return events
 
 
