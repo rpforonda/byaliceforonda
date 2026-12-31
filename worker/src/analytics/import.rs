@@ -6,8 +6,8 @@
 //! follower history, per-video content). A header the reader doesn't know is left out and named
 //! in the summary, never guessed.
 
-use super::store::{AccountRow, AnalyticsStore, PostRow};
-use super::{DAY_MS, admin_view, db};
+use super::store::{AccountRow, AnalyticsStore, Change, ConnectionChange, PostRow};
+use super::{CHANGE_TRIES, DAY_MS, admin_view, db, new_id};
 use crate::handlers::{Ctx, MAX_JSON_BYTES, R, error, json, store_err};
 use crate::http::{ApiRequest, ApiResponse};
 pub use crate::time::days_from_civil;
@@ -648,40 +648,81 @@ fn tiktok_id(link: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
-/// Makes sure the platform shows on the dashboard with its figures marked as imported. An
-/// account connected through the API stays as it is.
-async fn note_import(
+/// Figures the admin brings, for [`store_import`].
+enum Import<'a> {
+    Daily(&'a [(String, String, f64)]),
+    Posts(&'a [PostRow]),
+    /// Typed in: one day's values.
+    Manual(&'a str, &'a [(String, f64)]),
+}
+
+/// Stores what the admin brings, together with what it says about the platform: it shows on the
+/// dashboard with its figures marked as imported, or stays as it is when an account is connected
+/// through the API. Returns the names of figures removed because they covered another period.
+async fn store_import(
     store: &dyn AnalyticsStore,
     p: Platform,
     username: &str,
+    import: Import<'_>,
     stamp: &str,
-) -> R<()> {
-    let accounts = store.analytics_accounts().await.map_err(store_err)?;
-    match accounts.into_iter().find(|a| a.platform == p) {
-        Some(a) if a.source == "api" => Ok(()),
-        existing => {
-            let mut row = existing.unwrap_or(AccountRow {
-                platform: p,
-                account_id: String::new(),
-                username: String::new(),
-                source: "import".into(),
-                connected_at: stamp.into(),
-                last_sync_at: None,
-                last_error: String::new(),
-            });
-            if !username.trim().is_empty() {
-                row.username = username
-                    .trim()
-                    .trim_start_matches('@')
-                    .chars()
-                    .take(100)
-                    .collect();
-            }
-            row.last_sync_at = Some(stamp.into());
-            row.last_error.clear();
-            store.put_analytics_account(&row).await.map_err(store_err)
+) -> R<Vec<String>> {
+    for _ in 0..CHANGE_TRIES {
+        let stored = store.connection(p).await.map_err(store_err)?;
+        let revision = new_id()?;
+        let row = imported_account(stored.account, p, username, stamp);
+        let c = ConnectionChange {
+            account: row.as_ref().map_or(Change::Keep, Change::Set),
+            ..ConnectionChange::new(p, &stored.revision, &revision, stamp)
+        };
+        let removed = match import {
+            Import::Daily(rows) => store.put_daily_rows(rows, "import", &c).await,
+            Import::Posts(rows) => store
+                .put_posts(rows, &c)
+                .await
+                .map(|stored| stored.then(Vec::new)),
+            Import::Manual(day, values) => store.put_daily(day, values, "manual", &c).await,
+        };
+        if let Some(removed) = removed.map_err(store_err)? {
+            return Ok(removed);
         }
     }
+    Err(error(
+        409,
+        "The platform's connection changed in the meantime, so nothing was stored. Reload the \
+         page, check whose figures it shows, and try again.",
+    ))
+}
+
+/// The account row once figures were imported, or `None` when one is connected through the API.
+fn imported_account(
+    existing: Option<AccountRow>,
+    p: Platform,
+    username: &str,
+    stamp: &str,
+) -> Option<AccountRow> {
+    if existing.as_ref().is_some_and(|a| a.source == "api") {
+        return None;
+    }
+    let mut row = existing.unwrap_or(AccountRow {
+        platform: p,
+        account_id: String::new(),
+        username: String::new(),
+        source: "import".into(),
+        connected_at: stamp.into(),
+        last_sync_at: None,
+        last_error: String::new(),
+    });
+    if !username.trim().is_empty() {
+        row.username = username
+            .trim()
+            .trim_start_matches('@')
+            .chars()
+            .take(100)
+            .collect();
+    }
+    row.last_sync_at = Some(stamp.into());
+    row.last_error.clear();
+    Some(row)
 }
 
 fn labels<'a>(names: impl Iterator<Item = &'a str>, post: bool) -> Vec<String> {
@@ -752,10 +793,8 @@ pub async fn upload(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
             }
             let mut all = rows;
             all.extend(derived);
-            let removed = store
-                .put_daily_rows(p, &all, "import", &stamp)
-                .await
-                .map_err(store_err)?;
+            let removed =
+                store_import(store, p, &reading.username, Import::Daily(&all), &stamp).await?;
             result.notes.extend(removed_note(&removed));
         }
         Parsed::Posts(posts) => {
@@ -807,10 +846,9 @@ pub async fn upload(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
                     .flat_map(|r| r.metrics.iter().map(|m| m.0.as_str())),
                 true,
             );
-            store.put_posts(p, &rows, &stamp).await.map_err(store_err)?;
+            store_import(store, p, &reading.username, Import::Posts(&rows), &stamp).await?;
         }
     }
-    note_import(store, p, &reading.username, &stamp).await?;
     result.analytics = admin_view(ctx).await?;
     Ok(json(200, &result))
 }
@@ -874,11 +912,7 @@ pub async fn manual(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> R<ApiRespon
         .iter()
         .map(|(k, v)| (k.to_string(), v.round()))
         .collect();
-    let removed = store
-        .put_daily(p, &day, &rows, "manual", &stamp)
-        .await
-        .map_err(store_err)?;
-    note_import(store, p, &f.username, &stamp).await?;
+    let removed = store_import(store, p, &f.username, Import::Manual(&day, &rows), &stamp).await?;
     let result = ImportResult {
         notes: removed_note(&removed).into_iter().collect(),
         kind: "manual".into(),

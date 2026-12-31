@@ -17,7 +17,6 @@ pub mod tiktok;
 use crate::crypto;
 use crate::handlers::{Ctx, R, error, internal, json, log, store_err};
 use crate::http::{ApiRequest, ApiResponse};
-use crate::store::StoreResult;
 use crate::time::{rfc3339, utc_date};
 use async_trait::async_trait;
 use orders::analytics::*;
@@ -179,11 +178,6 @@ pub async fn public(ctx: &Ctx<'_>) -> R<ApiResponse> {
     Ok(res)
 }
 
-/// Settings key for one platform's connection state: "instagram_token", "tiktok_oauth_state"...
-fn key(p: Platform, what: &str) -> String {
-    format!("{}_{what}", p.key())
-}
-
 pub fn callback_path(p: Platform) -> String {
     format!("/api/admin/analytics/{}/callback", p.key())
 }
@@ -204,7 +198,7 @@ async fn connect(ctx: &Ctx<'_>, p: Platform) -> R<ApiResponse> {
     let now = ctx.clock.now_ms();
     store
         .set_analytics_setting(
-            &key(p, "oauth_state"),
+            &setting_key(p, "oauth_state"),
             &format!("{state}|{now}"),
             &rfc3339(now),
         )
@@ -237,7 +231,9 @@ async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
     match finish_connect(ctx, req, p).await {
         Ok(connected) => {
             if let Some(s) = ctx.analytics {
-                let _ = s.delete_analytics_setting(&key(p, "connect_error")).await;
+                let _ = s
+                    .delete_analytics_setting(&setting_key(p, "connect_error"))
+                    .await;
             }
             redirect(&match connected {
                 Connected::Yes => format!("{done}&connected={}", p.key()),
@@ -248,7 +244,7 @@ async fn callback(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> ApiResponse {
             log(&format!("{} connect: {msg}", p.key()));
             if let Some(s) = ctx.analytics {
                 let _ = s
-                    .set_analytics_setting(&key(p, "connect_error"), &msg, &ctx.now())
+                    .set_analytics_setting(&setting_key(p, "connect_error"), &msg, &ctx.now())
                     .await;
             }
             redirect(&format!("{done}&connected=failed&platform={}", p.key()))
@@ -263,7 +259,7 @@ async fn consume_oauth_state(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Re
     if !can_connect(ctx, p) {
         return Err(missing_app(p).into());
     }
-    let state_key = key(p, "oauth_state");
+    let state_key = setting_key(p, "oauth_state");
     let saved = store
         .analytics_setting(&state_key)
         .await
@@ -348,14 +344,7 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         }
         _ => return Err(missing_app(p).into()),
     };
-    let anothers = switch::figures_are_anothers(store, p, &account)
-        .await
-        .map_err(|e| e.to_string())?;
-    if anothers {
-        switch::hold(ctx, store, p, account, token).await?;
-        return Ok(Connected::Held);
-    }
-    save_secret(ctx, store, p, &token).await?;
+    let token = encrypt_secret(ctx, &token)?;
     let account = AccountRow {
         platform: p,
         account_id: account.id,
@@ -365,19 +354,54 @@ async fn finish_connect(ctx: &Ctx<'_>, req: &ApiRequest, p: Platform) -> Result<
         last_sync_at: None,
         last_error: String::new(),
     };
-    store
-        .put_analytics_account(&account)
-        .await
-        .map_err(|e| e.to_string())?;
-    // The account row says whose the figures are now, and an earlier question is settled.
-    for what in ["figures_of", "pending"] {
-        store
-            .delete_analytics_setting(&key(p, what))
+    for _ in 0..CHANGE_TRIES {
+        let stored = store.connection(p).await.map_err(|e| e.to_string())?;
+        if switch::figures_are_anothers(&stored, &account) {
+            if switch::hold(ctx, store, &stored, &account, &token).await? {
+                return Ok(Connected::Held);
+            }
+            continue;
+        }
+        let (revision, sign_in_id) = (random_id()?, random_id()?);
+        let now = ctx.now();
+        let connected = store
+            .change_connection(&ConnectionChange {
+                account: Change::Set(&account),
+                sign_in: Change::Set(SignIn {
+                    id: &sign_in_id,
+                    token: &token,
+                }),
+                // The account row says whose the figures are now, and an earlier question is
+                // settled.
+                pending: Change::Remove,
+                figures_of: Change::Remove,
+                ..ConnectionChange::new(p, &stored.revision, &revision, &now)
+            })
             .await
             .map_err(|e| e.to_string())?;
+        if connected {
+            sync_platform(ctx, store, p).await;
+            return Ok(Connected::Yes);
+        }
     }
-    sync_account(ctx, store, &account).await;
-    Ok(Connected::Yes)
+    Err(format!(
+        "{}'s connection kept changing meanwhile. Connect again.",
+        p.label()
+    ))
+}
+
+/// How often a step is decided again when the connection changed since it was read.
+const CHANGE_TRIES: usize = 3;
+
+/// A name that nothing had before: for a revision, a sign-in or a proposal.
+fn random_id() -> Result<String, String> {
+    let bytes = crypto::random_bytes::<16>().map_err(|e| e.to_string())?;
+    Ok(crypto::hex(&bytes))
+}
+
+/// [`random_id`] for an endpoint.
+fn new_id() -> R<String> {
+    random_id().map_err(|e| internal("random", e))
 }
 
 // ---- tokens: stored encrypted with the personal-data key ---------------------------------------
@@ -391,19 +415,6 @@ fn encrypt_secret(ctx: &Ctx<'_>, v: &serde_json::Value) -> Result<String, String
     keyring.encrypt(&v.to_string()).map_err(|e| e.to_string())
 }
 
-/// Stores a new sign-in, replacing any earlier one.
-async fn save_secret(
-    ctx: &Ctx<'_>,
-    store: &dyn AnalyticsStore,
-    p: Platform,
-    v: &serde_json::Value,
-) -> Result<(), String> {
-    store
-        .set_analytics_setting(&key(p, "token"), &encrypt_secret(ctx, v)?, &ctx.now())
-        .await
-        .map_err(|e| e.to_string())
-}
-
 /// Stores a renewed sign-in over the one it renews. Fails, storing nothing, when the platform
 /// was disconnected or connected again meanwhile.
 async fn renew_secret(
@@ -415,7 +426,7 @@ async fn renew_secret(
 ) -> Result<(), String> {
     let renewed = store
         .replace_analytics_setting(
-            &key(p, "token"),
+            &setting_key(p, "token"),
             stored,
             &encrypt_secret(ctx, v)?,
             &ctx.now(),
@@ -432,27 +443,14 @@ async fn renew_secret(
     }
 }
 
-/// A stored sign-in: as stored (for [`renew_secret`]) and decrypted.
-async fn load_secret(
-    ctx: &Ctx<'_>,
-    store: &dyn AnalyticsStore,
-    key: &str,
-) -> Result<Option<(String, serde_json::Value)>, String> {
-    let Some(enc) = store
-        .analytics_setting(key)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
+fn decrypt_secret(ctx: &Ctx<'_>, stored: &str) -> Result<serde_json::Value, String> {
     let keyring = ctx
         .config
         .keyring
         .as_ref()
         .ok_or("PII_ENC_KEY is missing.")?;
-    let plain = keyring.decrypt(&enc).map_err(|e| e.to_string())?;
-    let value = serde_json::from_str(&plain).map_err(|e| e.to_string())?;
-    Ok(Some((enc, value)))
+    let plain = keyring.decrypt(stored).map_err(|e| e.to_string())?;
+    serde_json::from_str(&plain).map_err(|e| e.to_string())
 }
 
 /// Re-encrypts the stored sign-ins that aren't on the current key (key rotation). `false` when
@@ -464,7 +462,7 @@ pub(crate) async fn rotate_tokens(ctx: &Ctx<'_>, keyring: &crypto::Keyring) -> R
     let mut all = true;
     let keys = Platform::ALL
         .into_iter()
-        .flat_map(|p| [key(p, "token"), key(p, "pending")]);
+        .flat_map(|p| [setting_key(p, "token"), setting_key(p, "pending")]);
     for key in keys {
         let Some(old) = store.analytics_setting(&key).await.map_err(store_err)? else {
             continue;
@@ -520,24 +518,39 @@ pub async fn sync_all(ctx: &Ctx<'_>) -> R<()> {
     let store = db(ctx)?;
     for acct in store.analytics_accounts().await.map_err(store_err)? {
         if acct.source == "api" {
-            sync_account(ctx, store, &acct).await;
+            sync_platform(ctx, store, acct.platform).await;
         }
     }
     Ok(())
 }
 
-/// Collects a connected account's snapshot. `account` is its row as read before the sign-in is:
-/// if another account takes over meanwhile, what was collected is dropped.
-async fn sync_account(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, account: &AccountRow) {
-    let p = account.platform;
+/// Collects a platform's snapshot, if an account is connected. The account and its sign-in are
+/// read at one moment: if another takes over meanwhile, what was collected is dropped.
+async fn sync_platform(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, p: Platform) {
+    let connection = match store.connection(p).await {
+        Ok(c) => c,
+        Err(e) => return log(&format!("analytics {}: {e}", p.key())),
+    };
+    let Some(account) = connection.account.as_ref().filter(|a| a.source == "api") else {
+        return;
+    };
+    let by = Collected {
+        platform: p,
+        account_id: &account.account_id,
+        sign_in_id: &connection.sign_in_id,
+    };
     let now = ctx.clock.now_ms();
-    let collected = match p {
-        Platform::Instagram => collect_instagram(ctx, store, now).await,
-        Platform::Tiktok => collect_tiktok(ctx, store, now).await,
+    let collected = match (p, &connection.token) {
+        (_, None) => Err(format!(
+            "{0} isn't connected. Connect it on the admin page.",
+            p.label()
+        )),
+        (Platform::Instagram, Some(token)) => collect_instagram(ctx, store, by, token, now).await,
+        (Platform::Tiktok, Some(token)) => collect_tiktok(ctx, store, by, token, now).await,
     };
     let stored = match collected {
         Ok((figures, warnings)) => store
-            .store_figures(account, &figures, &utc_date(now), &rfc3339(now))
+            .store_figures(by, &figures, &utc_date(now), &rfc3339(now))
             .await
             .map(|stored| (stored, warnings))
             .map_err(|e| e.to_string()),
@@ -559,11 +572,22 @@ async fn sync_account(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, account: &Accou
     }
     let problem: String = problem.chars().take(500).collect();
     if let Err(e) = store
-        .set_analytics_sync(account, collected.as_deref(), &problem)
+        .set_analytics_sync(by, collected.as_deref(), &problem)
         .await
     {
         log(&format!("analytics {}: {e}", p.key()));
     }
+}
+
+/// Fails when the platform answers for another account than the connected one.
+fn check_account(by: Collected<'_>, id: &str) -> Result<(), String> {
+    if id.is_empty() || by.account_id.is_empty() || id == by.account_id {
+        return Ok(());
+    }
+    Err(format!(
+        "{0} answered for another account. Connect {0} again.",
+        by.platform.label()
+    ))
 }
 
 /// Fails on what makes the snapshot useless (no token, no profile); anything else becomes a
@@ -571,20 +595,19 @@ async fn sync_account(ctx: &Ctx<'_>, store: &dyn AnalyticsStore, account: &Accou
 async fn collect_instagram(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
+    by: Collected<'_>,
+    stored: &str,
     now: i64,
 ) -> Result<(Figures, Vec<String>), String> {
     let mut warnings = Vec::new();
-    let (stored, value) = load_secret(ctx, store, &key(Platform::Instagram, "token"))
-        .await?
-        .ok_or("Instagram isn't connected. Connect it on the admin page.")?;
-    let mut token = ig_token(&value);
+    let mut token = ig_token(&decrypt_secret(ctx, stored)?);
     if token.expires_at <= now {
         return Err("Instagram's sign-in expired. Connect Instagram again.".into());
     }
     if instagram::wants_refresh(&token, now) {
         match instagram::refresh(ctx.http, &token, now).await {
             Ok(t) => {
-                renew_secret(ctx, store, Platform::Instagram, &stored, &ig_token_json(&t)).await?;
+                renew_secret(ctx, store, Platform::Instagram, stored, &ig_token_json(&t)).await?;
                 token = t;
             }
             Err(e) => warnings.push(format!("Couldn't renew Instagram's sign-in: {e}")),
@@ -593,6 +616,7 @@ async fn collect_instagram(
     let t = token.access_token.as_str();
     let http = ctx.http;
     let profile = instagram::profile(http, t).await?;
+    check_account(by, &profile.user_id)?;
     let user = profile.user_id.clone();
 
     let mut vals: Vec<(String, f64)> = [
@@ -711,6 +735,8 @@ async fn collect_instagram(
 async fn collect_tiktok(
     ctx: &Ctx<'_>,
     store: &dyn AnalyticsStore,
+    by: Collected<'_>,
+    stored: &str,
     now: i64,
 ) -> Result<(Figures, Vec<String>), String> {
     let mut warnings = Vec::new();
@@ -719,25 +745,16 @@ async fn collect_tiktok(
         .tiktok
         .as_ref()
         .ok_or("Set TIKTOK_CLIENT_KEY and the TIKTOK_CLIENT_SECRET secret first.")?;
-    let (stored, value) = load_secret(ctx, store, &key(Platform::Tiktok, "token"))
-        .await?
-        .ok_or("TikTok isn't connected. Connect it on the admin page.")?;
-    let mut token = tt_token(&value);
+    let mut token = tt_token(&decrypt_secret(ctx, stored)?);
     // Access tokens last a day, so the daily collection nearly always renews first.
     if token.expires_at - now < 3_600_000 {
         if token.refresh_expires_at <= now {
             return Err("TikTok's sign-in expired. Connect TikTok again.".into());
         }
         token = tiktok::refresh(ctx.http, app, &token, now).await?;
-        renew_secret(
-            ctx,
-            store,
-            Platform::Tiktok,
-            &stored,
-            &tt_token_json(&token),
-        )
-        .await?;
+        renew_secret(ctx, store, Platform::Tiktok, stored, &tt_token_json(&token)).await?;
     }
+    check_account(by, &token.open_id)?;
     let t = token.access_token.as_str();
     let http = ctx.http;
     let profile = tiktok::profile(http, t).await?;
@@ -940,7 +957,7 @@ pub async fn admin_view(ctx: &Ctx<'_>) -> R<AdminAnalytics> {
         let audience = audience_view(store.audience(p).await.map_err(store_err)?);
         // Why the last connect failed, also when an earlier connection or upload is still shown.
         let connect_error = store
-            .analytics_setting(&key(p, "connect_error"))
+            .analytics_setting(&setting_key(p, "connect_error"))
             .await
             .map_err(store_err)?;
         let last_error = [connect_error, acct.map(|a| a.last_error.clone())]
