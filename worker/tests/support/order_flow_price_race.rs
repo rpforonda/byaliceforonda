@@ -9,6 +9,10 @@ struct QuoteRace<'a> {
     replacement: &'a str,
     calls: Cell<u32>,
     checked: RefCell<Option<String>>,
+    rotation_note: Option<&'a str>,
+    rotation_calls: Cell<u32>,
+    wipe_proof: Option<i64>,
+    wipe_calls: Cell<u32>,
 }
 
 // All operations except apply_feedback are transparent delegation to MemoryStore.
@@ -20,6 +24,47 @@ macro_rules! race_store {
             $(async fn $name(&self, $($arg: $ty),*) -> $ret {
                 self.inner.$name($($arg),*).await
             })*
+
+            async fn replace_order_pii(
+                &self,
+                order_id: i64,
+                old: &OrderPii,
+                new: &OrderPii,
+            ) -> StoreResult<bool> {
+                if let Some(note) = self.rotation_note {
+                    assert_eq!(order_id, self.order_id);
+                    assert_eq!(self.rotation_calls.get(), 0);
+                    self.rotation_calls.set(1);
+                    self.inner.set_admin_notes(order_id, note, "2026-12-31T00:00:00Z").await?;
+                }
+                self.inner.replace_order_pii(order_id, old, new).await
+            }
+
+            async fn replace_proof_crypto(
+                &self,
+                proof_id: i64,
+                old_len: usize,
+                note_enc: &str,
+                data_enc: &[u8],
+            ) -> StoreResult<bool> {
+                if self.wipe_proof == Some(proof_id) {
+                    assert_eq!(self.wipe_calls.get(), 0);
+                    self.wipe_calls.set(1);
+                    let row = self.inner.list_orders(None).await?
+                        .into_iter().find(|row| row.id == self.order_id).unwrap();
+                    let meta = self.inner.proof_meta(proof_id).await?.unwrap();
+                    assert!(self.inner.move_order(&StatusMove {
+                        order_id: row.id,
+                        from: row.order.status,
+                        to: OrderStatus::Cancelled,
+                        needs_free_day: false,
+                        clear_proof_type: Some(&meta.content_type),
+                        now: "2026-12-31T00:00:00Z",
+                    }).await?);
+                    assert_eq!(self.inner.proof_data(proof_id).await?.unwrap(), Vec::<u8>::new());
+                }
+                self.inner.replace_proof_crypto(proof_id, old_len, note_enc, data_enc).await
+            }
 
             async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
                 assert_eq!(w.order_id, self.order_id);
@@ -40,7 +85,6 @@ race_store! {
     fn list_orders(&self, status: Option<OrderStatus>) -> StoreResult<Vec<OrderRow>>;
     fn move_order(&self, m: &StatusMove<'_>) -> StoreResult<bool>;
     fn set_admin_notes(&self, order_id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
-    fn set_order_pii(&self, order_id: i64, pii: &OrderPii) -> StoreResult<()>;
     fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
     fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
@@ -62,7 +106,6 @@ race_store! {
     fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
     fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
     fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
-    fn set_proof_crypto(&self, proof_id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()>;
     fn insert_message(&self, msg: &MessageRow) -> StoreResult<i64>;
     fn messages_for_order(&self, order_id: i64) -> StoreResult<Vec<MessageRow>>;
     fn all_messages(&self) -> StoreResult<Vec<MessageRow>>;
@@ -72,7 +115,7 @@ race_store! {
     fn list_inquiries(&self, status: Option<InquiryStatus>) -> StoreResult<Vec<InquiryRow>>;
     fn set_inquiry_status(&self, id: i64, status: InquiryStatus, now: &str) -> StoreResult<()>;
     fn set_inquiry_admin_notes(&self, id: i64, admin_notes_enc: &str, now: &str) -> StoreResult<()>;
-    fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()>;
+    fn replace_inquiry_pii(&self, id: i64, old: &InquiryPii, new: &InquiryPii) -> StoreResult<bool>;
     fn delete_order(&self, order_id: i64) -> StoreResult<()>;
     fn delete_inquiry(&self, id: i64) -> StoreResult<()>;
     fn purge(&self, before: &PurgeBefore) -> StoreResult<PurgeReport>;
@@ -124,6 +167,10 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
         replacement: &revised.order.pii.invoice_enc,
         calls: Cell::new(0),
         checked: RefCell::new(None),
+        rotation_note: None,
+        rotation_calls: Cell::new(0),
+        wipe_proof: None,
+        wipe_calls: Cell::new(0),
     };
     let req = || {
         ApiRequest::new("POST", "/api/orders/feedback").json(&FeedbackRequest {
@@ -176,4 +223,182 @@ async fn feedback_handler_passes_checked_quote_and_refuses_a_concurrent_price_ch
     assert!(after.signed_at.is_some());
     assert!(after.invoice_sent_at.is_some());
     assert_eq!(sequence_invoice_events(&env), (0, 1));
+}
+
+#[tokio::test]
+async fn rotation_reports_incomplete_after_a_concurrent_save_then_finishes() {
+    let mut env = TestEnv::new();
+    let order = env.place().await;
+    let initial = order_flow_row(&env, &order).await;
+    let concurrent = ring("1", 1).encrypt("Another admin's saved notes").unwrap();
+    env.config.keyring = Some(ring("2", 9).with_previous("1", &test_key(1)).unwrap());
+    env.config.hmac_key = Some(test_key(3).to_vec());
+    let race = QuoteRace {
+        inner: &env.store,
+        order_id: initial.id,
+        replacement: "",
+        calls: Cell::new(0),
+        checked: RefCell::new(None),
+        rotation_note: Some(&concurrent),
+        rotation_calls: Cell::new(0),
+        wipe_proof: None,
+        wipe_calls: Cell::new(0),
+    };
+    let ctx = Ctx {
+        store: &race,
+        turnstile: &env.turnstile,
+        jwks: &env.jwks,
+        jwks_cache: &env.cache,
+        clock: &env.clock,
+        config: &env.config,
+        notifier: &env.notices,
+        mailer: &env.mails,
+        analytics: Some(&env.store),
+        http: &env.http,
+        origin: "https://site.test",
+    };
+    let rotate = || ApiRequest::new("POST", "/api/admin/rotate-keys");
+    let r = handlers::handle(
+        &ctx,
+        &rotate()
+            .header("cf-access-jwt-assertion", &good_jwt())
+            .header("sec-fetch-site", "same-origin")
+            .header("cf-connecting-ip", "203.0.113.7"),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(race.rotation_calls.get(), 1);
+    assert_eq!(report.orders, 0);
+    assert!(!report.done);
+    let after = order_flow_row(&env, &order).await;
+    let mut expected = initial.order.pii.clone();
+    expected.admin_notes_enc = concurrent.clone();
+    assert_eq!(after.order.pii, expected);
+    assert_eq!(after.order.status, initial.order.status);
+    assert_eq!(after.signed_at, initial.signed_at);
+    assert_eq!(after.invoice_sent_at, initial.invoice_sent_at);
+
+    let r = env.admin(rotate()).await;
+    assert_eq!(r.status, 200);
+    let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(report.orders, 1);
+    assert!(report.done);
+    let after = order_flow_row(&env, &order).await;
+    let new_key = ring("2", 9);
+    assert_eq!(
+        new_key.decrypt(&after.order.pii.admin_notes_enc).unwrap(),
+        "Another admin's saved notes"
+    );
+    assert_eq!(after.order.status, initial.order.status);
+    assert_eq!(after.signed_at, initial.signed_at);
+    assert_eq!(after.invoice_sent_at, initial.invoice_sent_at);
+}
+
+#[tokio::test]
+async fn rotation_reencrypts_both_platform_signins() {
+    use worker_api::analytics::store::AnalyticsStore;
+
+    let mut env = TestEnv::new();
+    let old_key = ring("1", 1);
+    let ig = r#"{"t":"synthetic-ig","exp":123,"got":1}"#;
+    let tt =
+        r#"{"t":"synthetic-tt","exp":123,"r":"synthetic-refresh","rexp":321,"id":"synthetic-id"}"#;
+    for (key, plain) in [("instagram_token", ig), ("tiktok_token", tt)] {
+        env.store
+            .set_analytics_setting(key, &old_key.encrypt(plain).unwrap(), "old")
+            .await
+            .unwrap();
+    }
+    env.config.keyring = Some(ring("2", 9).with_previous("1", &test_key(1)).unwrap());
+    let r = env
+        .admin(ApiRequest::new("POST", "/api/admin/rotate-keys"))
+        .await;
+    assert_eq!(r.status, 200);
+    let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
+    assert!(report.done);
+    let new_key = ring("2", 9);
+    for (key, plain) in [("instagram_token", ig), ("tiktok_token", tt)] {
+        let encrypted = env.store.analytics_setting(key).await.unwrap().unwrap();
+        assert_eq!(new_key.decrypt(&encrypted).unwrap(), plain);
+        assert!(!new_key.needs_rotation(&encrypted));
+    }
+}
+
+#[tokio::test]
+async fn rotation_does_not_restore_model_wiped_during_its_write() {
+    let mut env = TestEnv::new();
+    let order = place_custom_print(&env).await;
+    let model = put_sequence_model(&env, &order).await;
+    let initial = order_flow_row(&env, &order).await;
+    let data = env.store.proof_data(model).await.unwrap().unwrap();
+    assert!(!data.is_empty());
+    env.config.keyring = Some(ring("2", 9).with_previous("1", &test_key(1)).unwrap());
+    let race = QuoteRace {
+        inner: &env.store,
+        order_id: initial.id,
+        replacement: "",
+        calls: Cell::new(0),
+        checked: RefCell::new(None),
+        rotation_note: None,
+        rotation_calls: Cell::new(0),
+        wipe_proof: Some(model),
+        wipe_calls: Cell::new(0),
+    };
+    let ctx = Ctx {
+        store: &race,
+        turnstile: &env.turnstile,
+        jwks: &env.jwks,
+        jwks_cache: &env.cache,
+        clock: &env.clock,
+        config: &env.config,
+        notifier: &env.notices,
+        mailer: &env.mails,
+        analytics: Some(&env.store),
+        http: &env.http,
+        origin: "https://site.test",
+    };
+    let rotate = || ApiRequest::new("POST", "/api/admin/rotate-keys");
+    let r = handlers::handle(
+        &ctx,
+        &rotate()
+            .header("cf-access-jwt-assertion", &good_jwt())
+            .header("sec-fetch-site", "same-origin")
+            .header("cf-connecting-ip", "203.0.113.7"),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(race.wipe_calls.get(), 1);
+    assert_eq!(report.proofs, 0);
+    assert!(!report.done);
+    assert!(
+        env.store
+            .proof_data(model)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::Cancelled
+    );
+
+    let r = env.admin(rotate()).await;
+    assert_eq!(r.status, 200);
+    let report: RotateReport = serde_json::from_slice(&r.body).unwrap();
+    assert!(report.done);
+    assert!(
+        env.store
+            .proof_data(model)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        order_flow_row(&env, &order).await.order.status,
+        OrderStatus::Cancelled
+    );
 }

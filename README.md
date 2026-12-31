@@ -261,7 +261,7 @@ account is already set up.
    with its id.
 2. Set a new `PII_ENC_KEY` and a new `PII_ENC_KEY_ID`.
 3. In `/admin`, run the encryption key rotation (it calls `POST /api/admin/rotate-keys` until
-   every count is 0).
+   the answer says `done`; TikTok and Instagram sign-ins are included).
 4. Delete `PII_ENC_KEY_PREV` and `PII_ENC_KEY_PREV_ID`.
 
 Don't rotate `PII_HMAC_KEY`: email lookups for existing orders would stop matching.

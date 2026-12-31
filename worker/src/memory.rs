@@ -182,8 +182,19 @@ impl Store for MemoryStore {
             o.updated_at = now.into();
         })
     }
-    async fn set_order_pii(&self, id: i64, pii: &OrderPii) -> StoreResult<()> {
-        self.with_order(id, |o| o.order.pii = pii.clone())
+    async fn replace_order_pii(
+        &self,
+        id: i64,
+        old: &OrderPii,
+        new: &OrderPii,
+    ) -> StoreResult<bool> {
+        let mut state = self.state.borrow_mut();
+        let mut orders = state.orders.iter_mut();
+        let Some(o) = orders.find(|o| o.id == id && o.order.pii == *old) else {
+            return Ok(false);
+        };
+        o.order.pii = new.clone();
+        Ok(true)
     }
     async fn orders_by_email_hmac(&self, h: &str) -> StoreResult<Vec<OrderRow>> {
         let mut v = self.list_orders(None).await?;
@@ -378,18 +389,24 @@ impl Store for MemoryStore {
         }
         Ok(())
     }
-    async fn set_proof_crypto(&self, id: i64, note_enc: &str, data_enc: &[u8]) -> StoreResult<()> {
-        if let Some((m, d)) = self
-            .state
-            .borrow_mut()
+    async fn replace_proof_crypto(
+        &self,
+        id: i64,
+        old_len: usize,
+        note_enc: &str,
+        data_enc: &[u8],
+    ) -> StoreResult<bool> {
+        let mut state = self.state.borrow_mut();
+        let Some((m, d)) = state
             .proofs
             .iter_mut()
-            .find(|(m, _)| m.id == id)
-        {
-            m.note = note_enc.into();
-            *d = data_enc.to_vec();
-        }
-        Ok(())
+            .find(|(m, d)| m.id == id && d.len() == old_len)
+        else {
+            return Ok(false);
+        };
+        m.note = note_enc.into();
+        *d = data_enc.to_vec();
+        Ok(true)
     }
     async fn apply_feedback(&self, w: &FeedbackWrite<'_>) -> StoreResult<bool> {
         let open = {
@@ -532,8 +549,19 @@ impl Store for MemoryStore {
             q.updated_at = now.into();
         })
     }
-    async fn set_inquiry_pii(&self, id: i64, pii: &InquiryPii) -> StoreResult<()> {
-        self.with_inquiry(id, |q| q.inquiry.pii = pii.clone())
+    async fn replace_inquiry_pii(
+        &self,
+        id: i64,
+        old: &InquiryPii,
+        new: &InquiryPii,
+    ) -> StoreResult<bool> {
+        let mut state = self.state.borrow_mut();
+        let mut inquiries = state.inquiries.iter_mut();
+        let Some(q) = inquiries.find(|q| q.id == id && q.inquiry.pii == *old) else {
+            return Ok(false);
+        };
+        q.inquiry.pii = new.clone();
+        Ok(true)
     }
     async fn delete_order(&self, order_id: i64) -> StoreResult<()> {
         let mut s = self.state.borrow_mut();
@@ -734,6 +762,22 @@ impl AnalyticsStore for MemoryStore {
             .settings
             .insert(key.into(), value.into());
         Ok(())
+    }
+    async fn replace_analytics_setting(
+        &self,
+        key: &str,
+        old: &str,
+        new: &str,
+        _now: &str,
+    ) -> StoreResult<bool> {
+        let mut state = self.state.borrow_mut();
+        match state.analytics.settings.get_mut(key) {
+            Some(v) if v == old => {
+                *v = new.into();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
     async fn consume_analytics_setting(&self, key: &str, value: &str) -> StoreResult<bool> {
         let mut s = self.state.borrow_mut();

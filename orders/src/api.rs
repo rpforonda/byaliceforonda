@@ -43,7 +43,7 @@
 //! - `PUT   /api/admin/gallery` `Vec<`[`GalleryPhoto`]`>` → `Vec<`[`GalleryPhoto`]`>`
 //! - `POST  /api/admin/gallery/images` [`GalleryUpload`] → [`GalleryImageCreated`]
 //! - `POST  /api/admin/rotate-keys` → [`RotateReport`] (re-encrypts at most a batch of rows per
-//!   call; the JSON also has an `inquiries` count. Call again until every count is 0.)
+//!   call; the JSON also has an `inquiries` count. Call again until `done`.)
 //! - `/api/admin/analytics/...`: see [`crate::analytics`]
 //!
 //! Collaboration inquiries (companies asking about social media content):
@@ -962,7 +962,8 @@ pub struct RotateReport {
     pub messages: u32,
     pub proofs: u32,
     pub inquiries: u32,
-    /// False while rows under the previous key remain: call again.
+    /// False while anything under the previous key may remain, the analytics sign-ins included:
+    /// call again.
     pub done: bool,
 }
 
