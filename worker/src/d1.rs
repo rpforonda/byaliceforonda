@@ -503,7 +503,7 @@ impl Store for D1Store {
                 "UPDATE orders SET (invoice_sent_at, invoice_attempt) = \
                  (SELECT sent_at, attempt FROM earlier_invoices WHERE order_id = ?1 \
                   ORDER BY id DESC LIMIT 1) \
-                 WHERE id = ?1 AND invoice_attempt = ?2 AND invoice_sent_at IS NOT NULL",
+                 WHERE id = ?1 AND invoice_attempt = ?2 AND invoice_sent_at IS NOT NULL RETURNING id",
                 &args,
             )?,
             // The one that took its place back, or `attempt` itself if a newer one had replaced it.

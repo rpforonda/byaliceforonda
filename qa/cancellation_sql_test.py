@@ -91,6 +91,8 @@ MOVE = section("fn move_statements(", "async fn insert_returning_id(")
 GUARD_SOURCE = section("fn move_guard(", "const PROOF_COLS")
 ADD = section("async fn add_proof(", "async fn proofs_for_order(")
 CLAIM = section("async fn claim_invoice(", "async fn held_days(")
+RELEASE = section("async fn release_invoice(", "async fn claim_invoice(")
+PRICE = section("async fn save_prices(", "async fn release_invoice(")
 FEEDBACK = section("async fn apply_feedback(", "async fn insert_message(")
 MOVE_STATUS = one_sql(MOVE, r'"(UPDATE orders SET status = [^"]+)"')
 MOVE_CLEAR = one_sql(MOVE, r'"(UPDATE proofs SET data = [^"]+)"')
@@ -99,6 +101,15 @@ ADD_DOOMED = one_sql(ADD, r'"(SELECT id FROM proofs WHERE order_id[^"]+)"')
 ADD_DETACH = one_sql(ADD, r'"(UPDATE messages SET proof_id = NULL[^"]+)"')
 ADD_REMOVE = one_sql(ADD, r'"(DELETE FROM proofs WHERE id IN[^"]+)"')
 CLAIM_SQL = one_sql(CLAIM, r'"(UPDATE orders SET invoice_sent_at[^"]+)"')
+CLAIM_CLEAR = one_sql(CLAIM, r'"(DELETE FROM earlier_invoices[^"]+)"')
+CLAIM_KEEP = one_sql(CLAIM, r'"(INSERT INTO earlier_invoices[^"]+)"')
+RELEASE_SQL = one_sql(RELEASE, r'"(UPDATE orders SET \(invoice_sent_at[^"]+)"')
+RELEASE_CLEAR = one_sql(RELEASE, r'"(DELETE FROM earlier_invoices[^"]+)"')
+PRICE_GUARD = one_sql(PRICE, r'"(\{\} AND EXISTS \(SELECT 1 FROM orders WHERE id[^"]+)"')
+PRICE_CLEAR = one_sql(PRICE, r'"(UPDATE proofs SET data[^"]+)"')
+PRICE_PENDING = one_sql(PRICE, r'"(UPDATE proofs SET state = \'pending\'[^"]+)"')
+PRICE_WRITE = one_sql(PRICE, r'"(UPDATE orders SET invoice_enc[^"]+)"')
+PRICE_REVOKE = one_sql(PRICE, r'"(, signature_enc = \'\'[^"]+)"')
 HOLDING = re.findall(
     r"OrderStatus::(\w+)",
     STORE.split("pub const DATE_HOLDING", 1)[1].split("];", 1)[0],
@@ -137,6 +148,9 @@ class OrderFlowStatements(unittest.TestCase):
                 id INTEGER PRIMARY KEY, order_id INTEGER, created_at TEXT, author TEXT,
                 proof_id INTEGER, body_enc TEXT
             );
+            CREATE TABLE earlier_invoices (
+                id INTEGER PRIMARY KEY, order_id INTEGER, attempt TEXT, sent_at TEXT
+            );
             CREATE TABLE blocked_days (day TEXT PRIMARY KEY);
             INSERT INTO orders VALUES
                 (1,'received','2027-01-20','old','quote',NULL,'',NULL),
@@ -150,6 +164,8 @@ class OrderFlowStatements(unittest.TestCase):
                 (1,1,'old','customer',1,'old body'),
                 (2,1,'old','customer',2,'approved body'),
                 (3,2,'old','customer',3,'other body');
+            ALTER TABLE orders ADD COLUMN invoice_attempt TEXT;
+            ALTER TABLE orders ADD COLUMN admin_notes_enc TEXT NOT NULL DEFAULT 'old notes';
         """)
 
     def snapshot(self):
@@ -277,7 +293,7 @@ class OrderFlowStatements(unittest.TestCase):
 
     def test_invoice_first_claim_and_explicit_resend(self):
         def claim(at, again, order=1):
-            return self.db.execute(CLAIM_SQL, (at, order, again)).fetchall()
+            return self.db.execute(CLAIM_SQL, (at, order, again, 'id-' + at)).fetchall()
 
         self.assertEqual(claim("first", False), [(1,)])
         self.assertEqual(claim("second", False), [])
@@ -291,6 +307,79 @@ class OrderFlowStatements(unittest.TestCase):
             self.db.execute("SELECT invoice_sent_at FROM orders ORDER BY id").fetchall(),
             [("third",),("first",),(None,)],
         )
+
+
+    def test_same_second_attempts_and_late_release(self):
+        def claim(attempt, again=False):
+            self.db.execute(CLAIM_CLEAR, (1,))
+            self.db.execute(CLAIM_KEEP, (1, again))
+            return self.db.execute(CLAIM_SQL, (STAMP, 1, again, attempt)).fetchall()
+
+        def release(attempt):
+            released = self.db.execute(RELEASE_SQL, (1, attempt)).fetchall()
+            self.db.execute(RELEASE_CLEAR, (1, attempt))
+            return released
+
+        self.assertEqual(claim("a"), [(1,)])
+        self.assertEqual(claim("b"), [])
+        self.assertEqual(release("a"), [(1,)])
+        self.assertEqual(claim("b"), [(1,)])
+        before = self.snapshot()
+        self.assertEqual(release("a"), [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.db.execute(
+            "SELECT invoice_sent_at,invoice_attempt FROM orders WHERE id=1"
+        ).fetchone(), (STAMP, "b"))
+        self.assertEqual(release("b"), [(1,)])
+        self.assertEqual(release("b"), [])
+
+    def save_price(self, status, quote, signature, free=False, reopen=True):
+        guard = PRICE_GUARD.replace("{}", move_guard(free), 1)
+        def sql(statement):
+            return statement.replace("{guard}", guard)
+        read = (1, status, quote, signature)
+        with self.db:
+            self.db.execute(sql(PRICE_CLEAR), (*read, MODEL))
+            if reopen:
+                self.db.execute(sql(PRICE_PENDING), (*read, 2))
+            return self.db.execute(
+                sql(PRICE_WRITE).replace("{signature}", PRICE_REVOKE if reopen else ""),
+                (*read, "new quote", "awaiting_feedback", STAMP, "new notes"),
+            ).rowcount
+
+    def test_combined_price_edit_compares_all_fields_before_any_write(self):
+        self.db.execute("UPDATE orders SET signature_enc='original sig', signed_at='signed', invoice_sent_at='sent' WHERE id=1")
+        for status, quote, signature, free in [
+            ("confirmed", "quote", "original sig", False),
+            ("received", "stale quote", "original sig", False),
+            ("received", "quote", "stale signature", False),
+        ]:
+            before = self.snapshot()
+            self.assertEqual(self.save_price(status, quote, signature, free), 0)
+            self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.move(2, "received", "ready"), 1)
+        before = self.snapshot()
+        self.assertEqual(self.save_price("received", "quote", "original sig", True), 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.move(2, "ready", "cancelled", free=False), 1)
+        self.assertEqual(self.save_price("received", "quote", "original sig", True), 1)
+        self.assertEqual(self.db.execute(
+            "SELECT status,invoice_enc,admin_notes_enc,signature_enc,signed_at,invoice_sent_at FROM orders WHERE id=1"
+        ).fetchone(), ("awaiting_feedback", "new quote", "new notes", "", None, None))
+        self.assertEqual(self.db.execute("SELECT id,state,size FROM proofs ORDER BY id").fetchall(),
+                         [(1,"pending",0),(2,"pending",0),(3,"pending",2)])
+
+    def test_failed_final_price_statement_rolls_back_proof_changes(self):
+        self.db.execute("UPDATE orders SET signature_enc='original sig' WHERE id=1")
+        self.db.commit()
+        self.db.execute("""
+            CREATE TRIGGER refuse_price BEFORE UPDATE OF invoice_enc ON orders
+            BEGIN SELECT RAISE(ABORT, 'synthetic final price failure'); END
+        """)
+        before = self.snapshot()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic final price failure"):
+            self.save_price("received", "quote", "original sig")
+        self.assertEqual(self.snapshot(), before)
 
     def approve(self, before, invoice, proof=1):
         # Binds the same six placeholders that the D1 adapter uses. The last
