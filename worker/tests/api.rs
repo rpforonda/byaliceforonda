@@ -5846,3 +5846,90 @@ async fn overlapping_same_status_proofs_leave_only_one_pending_version() {
 
 #[path = "support/order_flow_price_race.rs"]
 mod order_flow_price_race;
+
+#[tokio::test]
+async fn public_as_of_includes_the_day_of_the_displayed_engagement_rate() {
+    let env = TestEnv::new();
+    for body in [
+        r#"{"day":"2026-11-22","followers":1000,"reach_28d":2000,"interactions_28d":100}"#,
+        r#"{"day":"2026-12-01","followers":1200,"reach_28d":3000}"#,
+    ] {
+        assert_eq!(env.manual("instagram", body).await.status, 200);
+    }
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    let stats: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    let ig = &stats.platforms[0];
+    let figure = |key| ig.stats.iter().find(|s| s.key == key).unwrap().value;
+    assert_eq!(figure("followers"), 1200.0);
+    assert_eq!(figure("reach_28d"), 3000.0);
+    assert_eq!(figure("engagement_rate"), 0.05);
+    assert_eq!(stats.as_of.as_deref(), Some("2026-11-22"));
+}
+
+#[tokio::test]
+async fn public_window_includes_14_day_boundary_but_not_older_figures() {
+    let env = TestEnv::new();
+    assert_eq!(env.manual("instagram", r#"{"day":"2026-11-17","followers":111}"#).await.status, 200);
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json_value()["platforms"], json!([]));
+    assert_eq!(env.manual("instagram", r#"{"day":"2026-11-18","followers":222}"#).await.status, 200);
+    let r = env.call(ApiRequest::new("GET", "/api/stats")).await;
+    let stats: orders::analytics::PublicStats = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(stats.as_of.as_deref(), Some("2026-11-18"));
+    assert_eq!(stats.platforms[0].stats[0].value, 222.0);
+}
+
+#[tokio::test]
+async fn manual_figures_refuse_impossible_and_future_days_without_writes() {
+    use worker_api::analytics::store::AnalyticsStore;
+    let env = TestEnv::new();
+    for day in ["2026-02-31", "2026-11-31", "2026-12-03"] {
+        let data = json!({"day":day,"followers":500}).to_string();
+        assert_eq!(env.manual("instagram", &data).await.status, 400, "{day}");
+        assert!(env.store.daily_since(orders::analytics::Platform::Instagram, "").await.unwrap().is_empty());
+    }
+    assert_eq!(env.manual("instagram", r#"{"day":"2026-12-02","followers":500}"#).await.status, 200);
+}
+
+#[tokio::test]
+async fn expired_instagram_token_does_not_collect_or_advance_last_sync() {
+    use worker_api::analytics::store::AnalyticsStore;
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    fake_instagram(&env.http);
+    let state = env.connect().await;
+    let r = env.callback(&format!("code=abc&state={state}")).await;
+    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=instagram"));
+    let old = env.analytics().await.platforms[0].last_sync_at.clone();
+    assert!(old.is_some());
+    let expired = json!({"t":"expired-synthetic","exp":NOW_MS,"got":NOW_MS-1000});
+    let encrypted = env.config.keyring.as_ref().unwrap().encrypt(&expired.to_string()).unwrap();
+    env.store.set_analytics_setting("instagram_token", &encrypted, "test").await.unwrap();
+    env.http.seen.borrow_mut().clear();
+    env.clock.advance_secs(1);
+    let r = env.admin(ApiRequest::new("POST", "/api/admin/analytics/sync")).await;
+    assert_eq!(r.status, 200);
+    assert!(env.http.seen.borrow().is_empty());
+    let account = &env.analytics().await.platforms[0];
+    assert_eq!(account.last_sync_at, old);
+    assert!(account.last_error.contains("expired"));
+}
+
+#[tokio::test]
+async fn profile_failure_during_connect_never_persists_token() {
+    use worker_api::analytics::store::AnalyticsStore;
+    let mut env = TestEnv::new();
+    env.config.instagram = instagram_app();
+    env.http.on(&["/v26.0/me?", "fields=user_id"], 500, json!({"error":{"message":"synthetic profile failure"}}));
+    fake_instagram(&env.http);
+    let state = env.connect().await;
+    let r = env.callback(&format!("code=abc&state={state}")).await;
+    assert_eq!(r.get_header("location"), Some("/admin/?view=analytics&connected=failed&platform=instagram"));
+    assert!(env.store.analytics_setting("instagram_token").await.unwrap().is_none());
+    assert!(env.store.analytics_accounts().await.unwrap().is_empty());
+    let view = env.analytics().await;
+    assert!(!view.platforms[0].connected);
+    assert!(!view.platforms[0].last_error.is_empty());
+}
