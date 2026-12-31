@@ -58,6 +58,35 @@ pub enum UpdateKind {
 pub trait Mailer {
     /// Queue a confirmation to `to`. Must not block the response or report failure.
     fn confirm(&self, to: &str, confirmation: Confirmation);
+    /// Queue the invoice email. `claimed_at` names this sending of it (see
+    /// [`crate::store::Store::claim_invoice`]): a mailer that can retry or report back uses it to
+    /// send that one no more than once, and to follow up on it alone.
+    fn invoice(&self, to: &str, order_number: String, pdf: Vec<u8>, _claimed_at: &str) {
+        self.confirm(to, Confirmation::Invoice { order_number, pdf });
+    }
+}
+
+/// What became of an email given to Resend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handover {
+    Accepted,
+    /// Resend won't send it.
+    Refused,
+    /// No clear answer: it may or may not be sent.
+    Unknown,
+}
+
+impl Handover {
+    /// `status` is the HTTP status of Resend's answer, `None` if none arrived. 408 and 409 (the
+    /// same email is still being worked on) don't rule out that it was taken.
+    pub fn from_answer(status: Option<u16>) -> Self {
+        match status {
+            Some(200..=299) => Handover::Accepted,
+            Some(408 | 409) => Handover::Unknown,
+            Some(400..=499) => Handover::Refused,
+            _ => Handover::Unknown,
+        }
+    }
 }
 
 /// Used when confirmation emails aren't configured.

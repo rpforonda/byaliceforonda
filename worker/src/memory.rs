@@ -226,7 +226,8 @@ impl Store for MemoryStore {
     async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool> {
         let mut saved = false;
         self.with_order(w.order_id, |o| {
-            saved = o.order.pii.signature_enc == w.signature_was
+            saved = o.order.pii.invoice_enc == w.invoice_was
+                && o.order.pii.signature_enc == w.signature_was
                 && w.sign_again.is_none_or(|a| a.from == o.order.status);
             if !saved {
                 return;
@@ -256,16 +257,19 @@ impl Store for MemoryStore {
     async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
         let mut claimed = false;
         self.with_order(id, |o| {
-            claimed = again || o.invoice_sent_at.is_none();
+            claimed = match &o.invoice_sent_at {
+                Some(last) => again && last != at,
+                None => true,
+            };
             if claimed {
                 o.invoice_sent_at = Some(at.into());
             }
         })?;
         Ok(claimed)
     }
-    async fn release_invoice(&self, id: i64, sent_by: &str) -> StoreResult<()> {
+    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<()> {
         self.with_order(id, |o| {
-            if o.invoice_sent_at.as_deref().is_some_and(|at| at <= sent_by) {
+            if o.invoice_sent_at.as_deref() == Some(claimed_at) {
                 o.invoice_sent_at = None;
             }
         })

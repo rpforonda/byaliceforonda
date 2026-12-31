@@ -32,6 +32,10 @@ pub enum Notice {
     InvoiceFailed {
         order_number: String,
     },
+    /// The email service didn't say whether it took the invoice email.
+    InvoiceUnconfirmed {
+        order_number: String,
+    },
     /// The customer cancelled the order on the status page.
     Cancelled {
         order_number: String,
@@ -65,6 +69,9 @@ impl Notice {
             Notice::InvoiceFailed { order_number } => {
                 format!("Invoice email failed on order {order_number}")
             }
+            Notice::InvoiceUnconfirmed { order_number } => {
+                format!("Invoice email not confirmed on order {order_number}")
+            }
             Notice::Cancelled { order_number } => {
                 format!("Order {order_number} cancelled by the customer")
             }
@@ -92,6 +99,12 @@ impl Notice {
             Notice::InvoiceFailed { .. } => (
                 "The invoice email to the customer couldn't be sent, so the customer doesn't have \
                  it. Open the order and choose \"send invoice now\" to try again.",
+                format!("{origin}/admin"),
+            ),
+            Notice::InvoiceUnconfirmed { .. } => (
+                "The email service didn't confirm the invoice email, so the customer may or may \
+                 not have it. The order still shows it as emailed. If your own copy of the \
+                 invoice hasn't arrived either, open the order and choose \"send invoice now\".",
                 format!("{origin}/admin"),
             ),
             Notice::Cancelled { .. } => (

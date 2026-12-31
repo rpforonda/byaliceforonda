@@ -157,8 +157,9 @@ pub struct PriceWrite<'a> {
     pub order_id: i64,
     /// The new prices (encrypted), empty for none.
     pub invoice_enc: &'a str,
-    /// The signed agreement (encrypted) as read, empty if there was none: the write only goes
-    /// through while it's still the one on the order.
+    /// The prices and the signed agreement (both encrypted) as read, empty if there were none: the
+    /// write only goes through while they're still the ones on the order.
+    pub invoice_was: &'a str,
     pub signature_was: &'a str,
     /// The customer signed for another price and has to sign again.
     pub sign_again: Option<SignAgain>,
@@ -270,15 +271,15 @@ pub trait Store {
     /// Every order whose email has this keyed hash, newest first.
     async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
     /// Saves an order's prices, and with [`PriceWrite::sign_again`] takes its signature back, all
-    /// together or not at all. `false`, having written nothing, when the customer signed, or the
-    /// order moved, in the meantime.
+    /// together or not at all. `false`, having written nothing, when the prices changed, the
+    /// customer signed, or the order moved, in the meantime.
     async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool>;
     /// Records that the invoice goes out now. Unless `again`, only the first caller gets `true`;
-    /// `false` means it already went out, so whoever asked must not send it.
+    /// `false` means it already went out, so whoever asked must not send it. `at` names the claim,
+    /// so a second one at the same `at` is refused as well.
     async fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
-    /// Forgets that the invoice went out, because its email failed. Leaves an invoice alone that
-    /// was sent again after `sent_by`.
-    async fn release_invoice(&self, order_id: i64, sent_by: &str) -> StoreResult<()>;
+    /// Forgets the claim made at `claimed_at`, because its email failed. Leaves any other alone.
+    async fn release_invoice(&self, order_id: i64, claimed_at: &str) -> StoreResult<()>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     /// Days blocked by hand, on or after `from`, sorted.

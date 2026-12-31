@@ -127,6 +127,14 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
                 .map(|o| (o.invoice_items.clone(), o.suggested_items.clone()))
         })
         .unwrap_or_default();
+    // The lines stay as typed when the rest of the page is refreshed, so what they were edited from
+    // is kept with them: a save is refused if the prices or the signature changed since.
+    #[cfg(feature = "hydrate")]
+    let based_on = StoredValue::new(
+        d.detail
+            .with_untracked(|o| o.as_ref().map(|o| o.agreement.clone()))
+            .unwrap_or_default(),
+    );
     // Nothing saved yet: start from the price list (banner size, rush fee) for the admin to check.
     let from_list = start.is_empty() && !suggested.is_empty();
     let lines = RwSignal::new(if !start.is_empty() {
@@ -250,7 +258,7 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
             Ok(items) => {
                 #[cfg(feature = "hydrate")]
                 if !undoes_signature(d, &items) || confirm(SIGN_AGAIN) {
-                    net::save_prices(d, items, message);
+                    net::save_prices(d, items, based_on, message);
                 } else {
                     message.set("Not saved.".into());
                 }

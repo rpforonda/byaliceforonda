@@ -442,12 +442,13 @@ impl Store for D1Store {
         match w.sign_again {
             None => stmts.push(self.stmt(
                 "UPDATE orders SET invoice_enc = ?3, updated_at = ?4 \
-                 WHERE id = ?1 AND signature_enc = ?2",
+                 WHERE id = ?1 AND signature_enc = ?2 AND invoice_enc = ?5",
                 &[
                     n(w.order_id),
                     s(w.signature_was),
                     s(w.invoice_enc),
                     s(w.now),
+                    s(w.invoice_was),
                 ],
             )?),
             Some(again) => {
@@ -456,15 +457,22 @@ impl Store for D1Store {
                     stmts.push(self.stmt(
                         "UPDATE proofs SET state = 'pending' \
                          WHERE id = ?4 AND order_id = ?1 AND state = 'approved' \
-                         AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND signature_enc = ?2 AND status = ?3)",
-                        &[n(w.order_id), s(w.signature_was), from.clone(), n(pid)],
+                         AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND signature_enc = ?2 \
+                             AND status = ?3 AND invoice_enc = ?5)",
+                        &[
+                            n(w.order_id),
+                            s(w.signature_was),
+                            from.clone(),
+                            n(pid),
+                            s(w.invoice_was),
+                        ],
                     )?);
                 }
                 // Last: it changes what the proof's update checks.
                 stmts.push(self.stmt(
                     "UPDATE orders SET invoice_enc = ?4, signature_enc = '', signed_at = NULL, \
                      invoice_sent_at = NULL, status = ?5, updated_at = ?6 \
-                     WHERE id = ?1 AND signature_enc = ?2 AND status = ?3",
+                     WHERE id = ?1 AND signature_enc = ?2 AND status = ?3 AND invoice_enc = ?7",
                     &[
                         n(w.order_id),
                         s(w.signature_was),
@@ -472,6 +480,7 @@ impl Store for D1Store {
                         s(w.invoice_enc),
                         s(again.to.as_str()),
                         s(w.now),
+                        s(w.invoice_was),
                     ],
                 )?);
             }
@@ -479,10 +488,10 @@ impl Store for D1Store {
         let results = self.db.batch(stmts).await.map_err(err)?;
         Ok(last_changed(&results))
     }
-    async fn release_invoice(&self, id: i64, sent_by: &str) -> StoreResult<()> {
+    async fn release_invoice(&self, id: i64, claimed_at: &str) -> StoreResult<()> {
         self.run(
-            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at <= ?2",
-            &[n(id), s(sent_by)],
+            "UPDATE orders SET invoice_sent_at = NULL WHERE id = ?1 AND invoice_sent_at = ?2",
+            &[n(id), s(claimed_at)],
         )
         .await
     }
@@ -490,7 +499,8 @@ impl Store for D1Store {
         let claimed = self
             .stmt(
                 "UPDATE orders SET invoice_sent_at = ?1 \
-                 WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
+                 WHERE id = ?2 AND (invoice_sent_at IS NULL OR (?3 AND invoice_sent_at <> ?1)) \
+                 RETURNING id",
                 &[s(at), n(id), b(again)],
             )?
             .first::<i64>(Some("id"))

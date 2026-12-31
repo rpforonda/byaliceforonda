@@ -197,9 +197,16 @@ pub(super) fn patch(
     });
 }
 
-pub(super) fn save_prices(d: DetailCtx, items: Vec<InvoiceItem>, message: RwSignal<String>) {
+/// `based_on` is the agreement that the form's prices were edited from.
+pub(super) fn save_prices(
+    d: DetailCtx,
+    items: Vec<InvoiceItem>,
+    based_on: StoredValue<String>,
+    message: RwSignal<String>,
+) {
     let request = Request::patch(&order_url(d, "")).json(&AdminUpdate {
         invoice_items: Some(items),
+        agreement_was: Some(based_on.get_value()),
         status_was: d
             .detail
             .with_untracked(|o| o.as_ref().map(|o| o.view.status)),
@@ -211,7 +218,7 @@ pub(super) fn save_prices(d: DetailCtx, items: Vec<InvoiceItem>, message: RwSign
         message,
         "Saving…",
         "Prices saved.".into(),
-        |_| {},
+        move |o| based_on.set_value(o.agreement.clone()),
     );
 }
 

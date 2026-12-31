@@ -910,6 +910,10 @@ pub struct AdminOrderDetail {
     pub invoice_sent_at: Option<String>,
     #[serde(default)]
     pub signature: Option<SignatureRecord>,
+    /// Names the saved prices and signature as they stand; another one means that either changed.
+    /// See [`AdminUpdate::agreement_was`].
+    #[serde(default)]
+    pub agreement: String,
     /// Another order already holds this order's date (only while this one isn't confirmed).
     #[serde(default)]
     pub date_taken_by: Option<String>,
@@ -931,6 +935,11 @@ pub struct AdminUpdate {
     /// is refused with 412 if the order has moved since; `None` skips the check.
     #[serde(default)]
     pub status_was: Option<OrderStatus>,
+    /// The [`AdminOrderDetail::agreement`] that `invoice_items` were edited from. The save is
+    /// refused with 412 if the prices or the signature changed since, so an old draft never
+    /// replaces a price the customer signed later. Prices of a signed order need it.
+    #[serde(default)]
+    pub agreement_was: Option<String>,
     /// Confirm the order even though another order already holds its date (or the day is
     /// blocked). Without it, that answers 409.
     #[serde(default)]

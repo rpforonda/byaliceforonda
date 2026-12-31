@@ -254,6 +254,15 @@ fn order_moved(now: OrderStatus) -> ApiResponse {
     )
 }
 
+/// The prices or the signature aren't the ones that the admin edited from.
+fn prices_changed() -> ApiResponse {
+    error(
+        412,
+        "The prices changed, the customer signed, or the order moved since you opened it, so the \
+         prices weren't saved. Open the order again and check it first.",
+    )
+}
+
 pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
     let u: AdminUpdate = parse_json(req)?;
     let row = ctx.reload(n).await?;
@@ -283,6 +292,17 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
         && u.status_was.is_some_and(|was| was != row.order.status)
     {
         return Err(order_moved(row.order.status));
+    }
+    // The prices were edited from ones that were replaced, or before the customer signed.
+    if u.invoice_items.is_some() {
+        let pii = &row.order.pii;
+        let current = match &u.agreement_was {
+            Some(was) => *was == agreement_revision(pii),
+            None => pii.signature_enc.is_empty(),
+        };
+        if !current {
+            return Err(prices_changed());
+        }
     }
     // One order a day: confirming onto a day another order holds (or a blocked day) needs a
     // deliberate second click.
@@ -365,6 +385,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .save_prices(&PriceWrite {
                 order_id: row.id,
                 invoice_enc: &enc,
+                invoice_was: &row.order.pii.invoice_enc,
                 signature_was: &row.order.pii.signature_enc,
                 sign_again,
                 now: &now,
@@ -372,10 +393,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             .await
             .map_err(store_err)?;
         if !saved {
-            return Err(error(
-                412,
-                "The customer signed or the order changed while you were saving, so the prices weren't saved. Open the order again and check it first.",
-            ));
+            return Err(prices_changed());
         }
         if let Some(again) = sign_again {
             status = again.to;

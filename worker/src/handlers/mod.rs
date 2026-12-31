@@ -494,8 +494,7 @@ impl Ctx<'_> {
                 && made.signature_enc == current.signature_enc
             {
                 let order_number = row.order.order_number;
-                self.mailer
-                    .confirm(&to, Confirmation::Invoice { order_number, pdf });
+                self.mailer.invoice(&to, order_number, pdf, &now);
                 return Ok(InvoiceMail::Sent);
             }
             self.store
@@ -765,6 +764,7 @@ impl Ctx<'_> {
             suggested_items,
             invoice_sent_at: row.invoice_sent_at.clone(),
             signature: self.signature(&o.pii)?,
+            agreement: agreement_revision(&o.pii),
             date_taken_by: if DATE_HOLDING.contains(&o.status) {
                 None
             } else {
@@ -780,6 +780,13 @@ impl Ctx<'_> {
             .map_err(store_err)?
             .ok_or_else(|| error(404, "No such order."))
     }
+}
+
+/// See [`AdminOrderDetail::agreement`]. Encrypting uses a new nonce each time, so prices saved again
+/// or an order signed again never have an earlier name, even when they say the same.
+fn agreement_revision(pii: &OrderPii) -> String {
+    let stored = [pii.invoice_enc.as_str(), pii.signature_enc.as_str()].join("\n");
+    crypto::sha256_hex(stored.as_bytes())
 }
 
 // ---- router ------------------------------------------------------------------------------------
@@ -821,13 +828,15 @@ fn is_lookup(req: &ApiRequest) -> bool {
 pub enum Job {
     /// Email additional status links for the orders a lookup matched, if any.
     StatusLinks(LinkRequest),
-    /// The invoice email couldn't be handed over: it no longer counts as sent, and the admin
-    /// hears about it.
+    /// The invoice email was refused: it no longer counts as sent, and the admin hears about it.
     InvoiceFailed {
         order_number: String,
-        /// When it was queued. An invoice sent again after that still counts.
-        queued_at: String,
+        /// The claim it was sent under. An invoice sent again since still counts.
+        claimed_at: String,
     },
+    /// Nobody knows whether the invoice email was taken: it still counts as sent, so that it
+    /// can't go out twice by itself, and the admin hears about it.
+    InvoiceUnconfirmed { order_number: String },
 }
 
 /// A lookup that passed the spam check and the rate limit. Holds the email's HMAC, never the
@@ -844,14 +853,19 @@ pub async fn run_job(ctx: &Ctx<'_>, job: Job) -> R<()> {
         Job::StatusLinks(r) => send_status_links(ctx, r).await,
         Job::InvoiceFailed {
             order_number,
-            queued_at,
+            claimed_at,
         } => {
             let row = ctx.reload(&order_number).await?;
             ctx.store
-                .release_invoice(row.id, &queued_at)
+                .release_invoice(row.id, &claimed_at)
                 .await
                 .map_err(store_err)?;
             ctx.notifier.notify(Notice::InvoiceFailed { order_number });
+            Ok(())
+        }
+        Job::InvoiceUnconfirmed { order_number } => {
+            ctx.notifier
+                .notify(Notice::InvoiceUnconfirmed { order_number });
             Ok(())
         }
     }
