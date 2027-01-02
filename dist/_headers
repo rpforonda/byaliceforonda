@@ -1,0 +1,56 @@
+# Response headers for the static site (Cloudflare Workers static assets). They also apply when
+# the Worker passes a page on to the ASSETS binding (worker/src/glue.rs).
+# /api/* responses come from the Worker, which sets its own (worker/src/handlers/), and the
+# Worker's http -> https redirects carry none.
+#
+# Content-Security-Policy, by directive:
+#   script-src   this site, Turnstile; 'wasm-unsafe-eval' lets the page compile its own wasm
+#   style-src    'unsafe-inline' only for style attributes the pages set
+#   img-src      blob: for proofs and photos picked for upload, data: for small inline images
+#   frame-src    the Turnstile check and the MailerLite newsletter form
+#   frame-ancestors 'none': no other site may put these pages in a frame
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src https://challenges.cloudflare.com https://assets.mailerlite.com; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Strict-Transport-Security: max-age=31536000
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), browsing-topics=()
+  Cross-Origin-Opener-Policy: same-origin
+
+# Built files (/pkg/) may be kept for a year. scripts/build.sh adds that rule for each file by
+# name. Don't write it as /pkg/* here: rules also apply to "not found" answers, so a browser that
+# asks for a new file before it is there would keep the "not found" for a year.
+
+# Images and fonts keep their names when replaced, so browsers keep them a week, then check.
+/assets/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+/fonts/*
+  Cache-Control: public, max-age=2592000
+
+# Pages that carry an order link or show admin data: never send their address to another site.
+/admin*
+  ! Referrer-Policy
+  Referrer-Policy: no-referrer
+  Cache-Control: no-store
+
+/hoksi-haus/order-status*
+  ! Referrer-Policy
+  Referrer-Policy: no-referrer
+
+# Added by scripts/build.sh: the built files of this version.
+/pkg/app-full.7a16bd486939.js
+  Cache-Control: public, max-age=31536000, immutable
+/pkg/app-full_bg.7fafa6498fa9.wasm
+  Cache-Control: public, max-age=31536000, immutable
+/pkg/app.02e5a74a42ec.js
+  Cache-Control: public, max-age=31536000, immutable
+/pkg/app.37e8a59dc372.css
+  Cache-Control: public, max-age=31536000, immutable
+/pkg/app_bg.b18d831fab11.wasm
+  Cache-Control: public, max-age=31536000, immutable
+/pkg/boot.6d8a0dff7926615f.js
+  Cache-Control: public, max-age=31536000, immutable
+/pkg/boot.9dc76d49d3169d71.js
+  Cache-Control: public, max-age=31536000, immutable

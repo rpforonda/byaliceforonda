@@ -1,0 +1,8 @@
+{
+  "name": "catchupwithalice-deploy",
+  "private": true,
+  "description": "Only what Cloudflare Workers Builds needs to deploy the built output: wrangler, pinned. Copied to the root of the cloudflare-deploy branch by .github/workflows/cloudflare-build.yml. The site builds without npm.",
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  }
+}
