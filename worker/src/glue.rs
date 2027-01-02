@@ -20,16 +20,19 @@
 use crate::access::{JwksCache, JwksSource};
 use crate::analytics::HttpClient;
 use crate::analytics::store::AnalyticsStore;
-use crate::confirm::{self, Confirmation, Mailer, NoopMailer};
+use crate::confirm::{self, Confirmation, Handover, Mailer, NoopMailer};
 use crate::crypto::{Keyring, decode_key};
 use crate::d1::{D1Analytics, D1Store};
-use crate::handlers::{self, Config, Ctx};
+use crate::handlers::{self, Config, Ctx, Job};
 use crate::http::{ApiRequest, ApiResponse, https_redirect};
 use crate::notify::{NoopNotifier, Notice, Notifier, raw_message};
 use crate::time::Clock;
 use crate::turnstile::{self, Turnstile};
 use async_trait::async_trait;
+use futures_util::future::{Either, select};
+use std::pin::pin;
 use std::rc::Rc;
+use std::time::Duration;
 use worker::email::{EmailMessage, SendEmail};
 use worker::wasm_bindgen::JsValue;
 use worker::*;
@@ -383,20 +386,23 @@ async fn fetch(mut req: Request, env: Env, wctx: Context) -> Result<Response> {
     if let Some(job) = job {
         // After the response: how long the answer took must not depend on this work.
         let later = Rc::clone(&wctx);
-        wctx.wait_until(async move {
-            let ran = with_ctx(&env, &later, &origin, async |ctx| {
-                handlers::run_job(ctx, job).await
-            })
-            .await;
-            // The status code only, so nothing about the customer reaches the logs.
-            match ran {
-                Ok(Ok(())) => {}
-                Ok(Err(r)) => console_error!("background job failed: {}", r.status),
-                Err(e) => console_error!("background job could not start: {e}"),
-            }
-        });
+        wctx.wait_until(async move { run_job(&env, &later, &origin, job).await });
     }
     to_response(response)
+}
+
+/// Runs a job after the response has gone out, and logs if it failed.
+async fn run_job(env: &Env, wctx: &Rc<Context>, origin: &str, job: Job) {
+    let ran = with_ctx(env, wctx, origin, async |ctx| {
+        handlers::run_job(ctx, job).await
+    })
+    .await;
+    // The status code only, so nothing about the customer reaches the logs.
+    match ran {
+        Ok(Ok(())) => {}
+        Ok(Err(r)) => console_error!("background job failed: {}", r.status),
+        Err(e) => console_error!("background job could not start: {e}"),
+    }
 }
 
 /// Builds the services for one request (or one background job) and runs `f` with them.
@@ -566,6 +572,8 @@ struct Resend {
     notify_to: Option<String>,
     origin: String,
     wctx: Rc<Context>,
+    /// For the job that follows a failed email.
+    env: Env,
 }
 
 impl Resend {
@@ -582,47 +590,94 @@ impl Resend {
                 .and_then(|v| confirm::safe_recipient(&v).map(String::from)),
             origin: origin.to_string(),
             wctx: Rc::clone(wctx),
+            env: env.clone(),
         })
     }
 
-    /// Posts one email after the response has gone out. Logs the outcome, never the address.
+    /// Posts one email after the response has gone out.
     fn send(&self, body: String, what: String) {
         let key = self.api_key.clone();
         self.wctx.wait_until(async move {
-            let result = async {
-                let headers = Headers::new();
-                headers.set("content-type", "application/json")?;
-                headers.set("authorization", &format!("Bearer {key}"))?;
-                let mut init = RequestInit::new();
-                init.with_method(Method::Post)
-                    .with_headers(headers)
-                    .with_body(Some(JsValue::from_str(&body)));
-                let req = Request::new_with_init(confirm::RESEND_URL, &init)?;
-                let resp = Fetch::Request(req).send().await?;
-                let code = resp.status_code();
-                Ok::<_, worker::Error>(code)
-            }
-            .await;
-            // Only the status code: Resend's error text can repeat the recipient's address.
-            match result {
-                Ok(code) if (200..300).contains(&code) => console_log!("email sent: {what}"),
-                Ok(code) => console_error!("email failed: {what}: Resend answered {code}"),
-                Err(e) => console_error!("email failed: {what}: {e}"),
-            }
+            post_email(&key, &body, None, &what).await;
         });
     }
-}
 
-impl Mailer for Resend {
-    fn confirm(&self, to: &str, c: Confirmation) {
-        let body = confirm::confirmation_body(
+    fn body(&self, to: &str, c: &Confirmation) -> String {
+        confirm::confirmation_body(
             &self.from,
             to,
             self.reply_to.as_deref(),
             self.notify_to.as_deref(),
-            &c,
+            c,
             &self.origin,
-        );
+        )
+    }
+}
+
+/// How long one attempt to hand over an invoice may take, and the pauses before the later ones.
+/// Together they stay under the 30 s that Cloudflare allows after a response.
+const INVOICE_ATTEMPT: Duration = Duration::from_secs(7);
+const INVOICE_PAUSES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+/// Posts one email to Resend. Resend sends emails with the same `idempotency_key` only once.
+/// Logs the outcome, never the address.
+async fn post_email(
+    api_key: &str,
+    body: &str,
+    idempotency_key: Option<&str>,
+    what: &str,
+) -> Handover {
+    let result = async {
+        let headers = Headers::new();
+        headers.set("content-type", "application/json")?;
+        headers.set("authorization", &format!("Bearer {api_key}"))?;
+        if let Some(k) = idempotency_key {
+            headers.set("idempotency-key", k)?;
+        }
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post)
+            .with_headers(headers)
+            .with_body(Some(JsValue::from_str(body)));
+        let req = Request::new_with_init(confirm::RESEND_URL, &init)?;
+        Ok::<_, worker::Error>(Fetch::Request(req).send().await?.status_code())
+    }
+    .await;
+    let handover = Handover::from_answer(result.as_ref().ok().copied());
+    // Only the status code: Resend's error text can repeat the recipient's address.
+    match (handover, result) {
+        (Handover::Accepted, _) => console_log!("email sent: {what}"),
+        (_, Ok(code)) => console_error!("email failed: {what}: Resend answered {code}"),
+        (_, Err(e)) => console_error!("email failed: {what}: {e}"),
+    }
+    handover
+}
+
+/// [`post_email`] for an invoice: asks again, under the same key, while the outcome is unclear.
+async fn post_invoice(api_key: &str, body: &str, idempotency_key: &str, what: &str) -> Handover {
+    let attempt = async || {
+        let post = pin!(post_email(api_key, body, Some(idempotency_key), what));
+        match select(post, Delay::from(INVOICE_ATTEMPT)).await {
+            Either::Left((handover, _)) => handover,
+            Either::Right(_) => {
+                console_error!("email failed: {what}: no answer in time");
+                Handover::Unknown
+            }
+        }
+    };
+    let mut handover = attempt().await;
+    for pause in INVOICE_PAUSES {
+        if handover != Handover::Unknown {
+            break;
+        }
+        Delay::from(pause).await;
+        handover = handover.then(attempt().await);
+    }
+    handover
+}
+
+impl Mailer for Resend {
+    fn confirm(&self, to: &str, c: Confirmation) {
+        let body = self.body(to, &c);
         let what = match &c {
             Confirmation::Order { order_number, .. } => format!("confirmation {order_number}"),
             Confirmation::Inquiry { reference } => format!("confirmation {reference}"),
@@ -633,6 +688,33 @@ impl Mailer for Resend {
             }
         };
         self.send(body, what);
+    }
+
+    fn invoice(&self, to: &str, order_number: String, pdf: Vec<u8>, attempt: &str) {
+        let c = Confirmation::Invoice { order_number, pdf };
+        let body = self.body(to, &c);
+        let Confirmation::Invoice { order_number, .. } = c else {
+            return;
+        };
+        let attempt = attempt.to_string();
+        let api_key = self.api_key.clone();
+        let (env, wctx, origin) = (self.env.clone(), Rc::clone(&self.wctx), self.origin.clone());
+        self.wctx.wait_until(async move {
+            let key = format!("invoice/{attempt}");
+            let what = format!("invoice {order_number}");
+            let job = match post_invoice(&api_key, &body, &key, &what).await {
+                Handover::Accepted => return,
+                Handover::Refused => Job::InvoiceFailed {
+                    order_number,
+                    attempt,
+                },
+                Handover::Unknown => Job::InvoiceUnconfirmed {
+                    order_number,
+                    attempt,
+                },
+            };
+            run_job(&env, &wctx, &origin, job).await;
+        });
     }
 }
 

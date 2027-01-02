@@ -48,6 +48,31 @@ pub(super) fn Agreement(d: DetailCtx) -> impl IntoView {
     }
 }
 
+#[cfg(feature = "hydrate")]
+const SIGN_AGAIN: &str = "The customer signed for another price. Saving this one takes the \
+    signature back, and the customer has to sign again. Only 3D print orders show the price on \
+    the customer's page: for other orders, send a message with the new price. Save anyway?";
+
+#[cfg(feature = "hydrate")]
+const SEND_AGAIN: &str = "This invoice was handed to the email service before. The customer may \
+    have it even if there's no hidden copy in the studio's inbox, and sending again would give \
+    them a second one. Send it again?";
+
+/// Whether saving `items` means that the customer has to sign the order again.
+#[cfg(feature = "hydrate")]
+fn undoes_signature(d: DetailCtx, items: &[InvoiceItem]) -> bool {
+    d.detail.with_untracked(|o| {
+        o.as_ref().is_some_and(|o| {
+            o.signature.is_some()
+                && !matches!(
+                    o.view.status,
+                    OrderStatus::Completed | OrderStatus::Cancelled
+                )
+                && orders::api::price_needs_new_signature(&o.invoice_items, items)
+        })
+    })
+}
+
 /// One editable invoice line: description, quantity, unit price (as typed).
 #[derive(Clone, Default)]
 pub(super) struct Line {
@@ -107,6 +132,14 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
                 .map(|o| (o.invoice_items.clone(), o.suggested_items.clone()))
         })
         .unwrap_or_default();
+    // The lines stay as typed when the rest of the page is refreshed, so what they were edited from
+    // is kept with them: a save is refused if the prices or the signature changed since.
+    #[cfg(feature = "hydrate")]
+    let based_on = StoredValue::new(
+        d.detail
+            .with_untracked(|o| o.as_ref().map(|o| o.agreement.clone()))
+            .unwrap_or_default(),
+    );
     // Nothing saved yet: start from the price list (banner size, rush fee) for the admin to check.
     let from_list = start.is_empty() && !suggested.is_empty();
     let lines = RwSignal::new(if !start.is_empty() {
@@ -244,7 +277,11 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
             Err(e) => message.set(e),
             Ok(items) => {
                 #[cfg(feature = "hydrate")]
-                net::save_prices(d, items, message);
+                if !undoes_signature(d, &items) || confirm(SIGN_AGAIN) {
+                    net::save_prices(d, items, based_on, message);
+                } else {
+                    message.set("Not saved.".into());
+                }
                 #[cfg(not(feature = "hydrate"))]
                 let _ = items;
             }
@@ -252,8 +289,18 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
     };
     let send = move |_| {
         #[cfg(feature = "hydrate")]
-        if confirm("Email the invoice PDF to the customer now?") {
-            net::send_invoice(d, message);
+        {
+            let sent_before = d
+                .detail
+                .with_untracked(|o| o.as_ref().is_some_and(|o| o.invoice_sent_at.is_some()));
+            let question = if sent_before {
+                SEND_AGAIN
+            } else {
+                "Email the invoice PDF to the customer now?"
+            };
+            if confirm(question) {
+                net::send_invoice(d, message);
+            }
         }
     };
 
@@ -261,7 +308,7 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
         <form class="hoksi-card mt-4 p-4 md:p-5" on:submit=save>
             <h3 class="text-lg font-black lowercase">"invoice"</h3>
             <p class="mt-1 text-xs">
-                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically once they approve a proof and prices are saved. Prices like 35 or 12,50."
+                "Prices go on the invoice PDF (invoice number = order number). It's emailed to the customer automatically once they sign and prices are saved, and again when they sign a second time. Another total after they signed needs a new signature. Prices like 35 or 12,50."
             </p>
             {from_list.then(|| view! {
                 <p class="mt-1 text-xs font-bold">
@@ -395,7 +442,10 @@ pub(super) fn Invoice(d: DetailCtx) -> impl IntoView {
             </div>
             <p class="mt-2 text-sm">
                 {move || d.detail.with(|o| match o.as_ref().and_then(|o| o.invoice_sent_at.clone()) {
-                    Some(at) => format!("Last emailed {}.", fmt_date_time(&at)),
+                    Some(at) => format!(
+                        "Last handed to the email service {}. A hidden copy in the studio's inbox means that it went out. Without one, ask the customer before you send again.",
+                        fmt_date_time(&at),
+                    ),
                     None => "Not emailed yet.".to_string(),
                 })}
             </p>

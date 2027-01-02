@@ -91,6 +91,8 @@ MOVE = section("fn move_statements(", "async fn insert_returning_id(")
 GUARD_SOURCE = section("fn move_guard(", "const PROOF_COLS")
 ADD = section("async fn add_proof(", "async fn proofs_for_order(")
 CLAIM = section("async fn claim_invoice(", "async fn held_days(")
+RELEASE = section("async fn release_invoice(", "async fn claim_invoice(")
+PRICE = section("async fn save_prices(", "async fn release_invoice(")
 FEEDBACK = section("async fn apply_feedback(", "async fn insert_message(")
 MOVE_STATUS = one_sql(MOVE, r'"(UPDATE orders SET status = [^"]+)"')
 MOVE_CLEAR = one_sql(MOVE, r'"(UPDATE proofs SET data = [^"]+)"')
@@ -99,6 +101,18 @@ ADD_DOOMED = one_sql(ADD, r'"(SELECT id FROM proofs WHERE order_id[^"]+)"')
 ADD_DETACH = one_sql(ADD, r'"(UPDATE messages SET proof_id = NULL[^"]+)"')
 ADD_REMOVE = one_sql(ADD, r'"(DELETE FROM proofs WHERE id IN[^"]+)"')
 CLAIM_SQL = one_sql(CLAIM, r'"(UPDATE orders SET invoice_sent_at[^"]+)"')
+CLAIM_CLEAR = one_sql(CLAIM, r'"(DELETE FROM earlier_invoices[^"]+)"')
+CLAIM_KEEP = one_sql(CLAIM, r'"(INSERT INTO earlier_invoices[^"]+)"')
+RELEASE_SQL = one_sql(RELEASE, r'"(UPDATE orders SET \(invoice_sent_at[^"]+)"')
+RELEASE_CLEAR = one_sql(RELEASE, r'"(DELETE FROM earlier_invoices[^"]+)"')
+# Frozen legacy statement, worker/src/d1.rs:448-458 at 2d15e4dba0729192f1270d57db05d2647ef2587a.
+# It binds no agreement or attempt ID. Keep this separately from current SQL.
+LEGACY_CLAIM_SQL = "UPDATE orders SET invoice_sent_at = ?1 WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id"
+PRICE_GUARD = one_sql(PRICE, r'"(\{\} AND EXISTS \(SELECT 1 FROM orders WHERE id[^"]+)"')
+PRICE_CLEAR = one_sql(PRICE, r'"(UPDATE proofs SET data[^"]+)"')
+PRICE_PENDING = one_sql(PRICE, r'"(UPDATE proofs SET state = \'pending\'[^"]+)"')
+PRICE_WRITE = one_sql(PRICE, r'"(UPDATE orders SET invoice_enc[^"]+)"')
+PRICE_REVOKE = one_sql(PRICE, r'"(, signature_enc = \'\'[^"]+)"')
 HOLDING = re.findall(
     r"OrderStatus::(\w+)",
     STORE.split("pub const DATE_HOLDING", 1)[1].split("];", 1)[0],
@@ -122,6 +136,10 @@ def move_guard(free):
 
 class OrderFlowStatements(unittest.TestCase):
     def setUp(self):
+        self.make_order_db()
+        self.migrate_invoice_attempt()
+
+    def make_order_db(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.executescript("""
@@ -150,7 +168,10 @@ class OrderFlowStatements(unittest.TestCase):
                 (1,1,'old','customer',1,'old body'),
                 (2,1,'old','customer',2,'approved body'),
                 (3,2,'old','customer',3,'other body');
+            ALTER TABLE orders ADD COLUMN admin_notes_enc TEXT NOT NULL DEFAULT 'old notes';
         """)
+    def migrate_invoice_attempt(self):
+        self.db.executescript((ROOT / "migrations/0009_invoice_attempt.sql").read_text(encoding="utf-8"))
 
     def snapshot(self):
         return tuple(
@@ -277,7 +298,7 @@ class OrderFlowStatements(unittest.TestCase):
 
     def test_invoice_first_claim_and_explicit_resend(self):
         def claim(at, again, order=1):
-            return self.db.execute(CLAIM_SQL, (at, order, again)).fetchall()
+            return self.db.execute(CLAIM_SQL, (at, order, again, 'id-' + at)).fetchall()
 
         self.assertEqual(claim("first", False), [(1,)])
         self.assertEqual(claim("second", False), [])
@@ -292,7 +313,80 @@ class OrderFlowStatements(unittest.TestCase):
             [("third",),("first",),(None,)],
         )
 
-    def approve(self, before, invoice, proof=1):
+
+    def test_same_second_attempts_and_late_release(self):
+        def claim(attempt, again=False):
+            self.db.execute(CLAIM_CLEAR, (1,))
+            self.db.execute(CLAIM_KEEP, (1, again))
+            return self.db.execute(CLAIM_SQL, (STAMP, 1, again, attempt)).fetchall()
+
+        def release(attempt):
+            released = self.db.execute(RELEASE_SQL, (1, attempt)).fetchall()
+            self.db.execute(RELEASE_CLEAR, (1, attempt))
+            return released
+
+        self.assertEqual(claim("a"), [(1,)])
+        self.assertEqual(claim("b"), [])
+        self.assertEqual(release("a"), [(1,)])
+        self.assertEqual(claim("b"), [(1,)])
+        before = self.snapshot()
+        self.assertEqual(release("a"), [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.db.execute(
+            "SELECT invoice_sent_at,invoice_attempt FROM orders WHERE id=1"
+        ).fetchone(), (STAMP, "b"))
+        self.assertEqual(release("b"), [(1,)])
+        self.assertEqual(release("b"), [])
+
+    def save_price(self, status, quote, signature, free=False, reopen=True):
+        guard = PRICE_GUARD.replace("{}", move_guard(free), 1)
+        def sql(statement):
+            return statement.replace("{guard}", guard)
+        read = (1, status, quote, signature)
+        with self.db:
+            self.db.execute(sql(PRICE_CLEAR), (*read, MODEL))
+            if reopen:
+                self.db.execute(sql(PRICE_PENDING), (*read, 2))
+            return self.db.execute(
+                sql(PRICE_WRITE).replace("{signature}", PRICE_REVOKE if reopen else ""),
+                (*read, "new quote", "awaiting_feedback", STAMP, "new notes"),
+            ).rowcount
+
+    def test_combined_price_edit_compares_all_fields_before_any_write(self):
+        self.db.execute("UPDATE orders SET signature_enc='original sig', signed_at='signed', invoice_sent_at='sent' WHERE id=1")
+        for status, quote, signature, free in [
+            ("confirmed", "quote", "original sig", False),
+            ("received", "stale quote", "original sig", False),
+            ("received", "quote", "stale signature", False),
+        ]:
+            before = self.snapshot()
+            self.assertEqual(self.save_price(status, quote, signature, free), 0)
+            self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.move(2, "received", "ready"), 1)
+        before = self.snapshot()
+        self.assertEqual(self.save_price("received", "quote", "original sig", True), 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.move(2, "ready", "cancelled", free=False), 1)
+        self.assertEqual(self.save_price("received", "quote", "original sig", True), 1)
+        self.assertEqual(self.db.execute(
+            "SELECT status,invoice_enc,admin_notes_enc,signature_enc,signed_at,invoice_sent_at FROM orders WHERE id=1"
+        ).fetchone(), ("awaiting_feedback", "new quote", "new notes", "", None, None))
+        self.assertEqual(self.db.execute("SELECT id,state,size FROM proofs ORDER BY id").fetchall(),
+                         [(1,"pending",0),(2,"pending",0),(3,"pending",2)])
+
+    def test_failed_final_price_statement_rolls_back_proof_changes(self):
+        self.db.execute("UPDATE orders SET signature_enc='original sig' WHERE id=1")
+        self.db.commit()
+        self.db.execute("""
+            CREATE TRIGGER refuse_price BEFORE UPDATE OF invoice_enc ON orders
+            BEGIN SELECT RAISE(ABORT, 'synthetic final price failure'); END
+        """)
+        before = self.snapshot()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic final price failure"):
+            self.save_price("received", "quote", "original sig")
+        self.assertEqual(self.snapshot(), before)
+
+    def approve(self, before, invoice, proof=1, signature="signature"):
         # Binds the same six placeholders that the D1 adapter uses. The last
         # statement uses the adapter's replacement of pending with the new state.
         guard = FB_GUARD.replace("{blocked}", "'ready', 'completed', 'cancelled'")
@@ -302,7 +396,7 @@ class OrderFlowStatements(unittest.TestCase):
 
         with self.db:
             self.db.execute(sql(FB_MESSAGE), (1, proof, STAMP, "customer", "new body", invoice))
-            self.db.execute(sql(FB_SIGNATURE), (1, proof, "signature", STAMP, None, invoice))
+            self.db.execute(sql(FB_SIGNATURE), (1, proof, signature, STAMP, None, invoice))
             self.db.execute(sql(FB_PROOF), (1, proof, "approved", None, None, invoice))
             return self.db.execute(
                 sql(FB_STATUS, guard.replace("state = 'pending'", "state = 'approved'")),
@@ -323,6 +417,97 @@ class OrderFlowStatements(unittest.TestCase):
         )
         self.assertEqual(self.db.execute("SELECT state FROM proofs WHERE id=1").fetchone(), ("approved",))
         self.assertEqual(self.db.execute("SELECT count(*) FROM messages").fetchone(), (4,))
+
+
+    def claim_named(self, attempt, again=False):
+        with self.db:
+            self.db.execute(CLAIM_CLEAR, (1,))
+            self.db.execute(CLAIM_KEEP, (1, again))
+            return self.db.execute(CLAIM_SQL, (STAMP, 1, again, attempt)).fetchall()
+
+    def claim_legacy(self, again=False):
+        with self.db:
+            return self.db.execute(LEGACY_CLAIM_SQL, (STAMP, 1, again)).fetchall()
+
+    def release_named(self, attempt):
+        with self.db:
+            released = self.db.execute(RELEASE_SQL, (1, attempt)).fetchall()
+            self.db.execute(RELEASE_CLEAR, (1, attempt))
+            return released
+
+    def invoice_state(self):
+        return self.db.execute(
+            "SELECT invoice_sent_at,invoice_attempt FROM orders WHERE id=1"
+        ).fetchone()
+
+    def read_agreement(self):
+        return self.db.execute(
+            "SELECT invoice_enc,signature_enc FROM orders WHERE id=1"
+        ).fetchone()
+
+    def test_legacy_claims_refused_with_and_without_named_attempt(self):
+        # Actual 0009 boundary: old automatic and manual paths both refuse,
+        # including a manual attempt with the same timestamp as a named claim.
+        self.db.execute("UPDATE orders SET signature_enc='signed A' WHERE id=1")
+        self.assertEqual(self.claim_legacy(), [])
+        self.assertEqual(self.claim_legacy(again=True), [])
+        self.assertEqual(self.invoice_state(), (None, None))
+        self.assertEqual(self.claim_named("A"), [(1,)])
+        self.assertEqual(self.claim_legacy(), [])
+        self.assertEqual(self.claim_legacy(again=True), [])
+        self.assertEqual(self.invoice_state(), (STAMP, "A"))
+        self.assertEqual(self.release_named("A"), [(1,)])
+        self.assertEqual(self.invoice_state(), (None, None))
+        self.assertEqual(self.claim_named("B"), [(1,)])
+
+    def test_pre_migration_legacy_invoice_survives_failed_new_resend(self):
+        # Seed the old database via the actual legacy claim before 0009.
+        self.make_order_db()
+        self.db.execute("UPDATE orders SET signature_enc='signed A' WHERE id=1")
+        self.assertEqual(self.claim_legacy(), [(1,)])
+        self.migrate_invoice_attempt()
+        self.assertEqual(self.invoice_state(), (STAMP, None))
+        self.assertEqual(self.claim_legacy(), [])
+        self.assertEqual(self.claim_legacy(again=True), [])
+        self.assertEqual(self.claim_named("C"), [])
+        self.assertEqual(self.claim_named("C", again=True), [(1,)])
+        self.assertEqual(self.invoice_state(), (STAMP, "C"))
+        self.assertEqual(self.release_named("C"), [(1,)])
+        self.assertEqual(self.invoice_state(), (STAMP, None))
+        self.assertEqual(self.claim_named("D"), [])
+        self.assertEqual(self.claim_legacy(again=True), [])
+
+    def test_paused_legacy_reader_cannot_cover_renewed_agreement(self):
+        # Model the legacy handler's read/render -> claim -> enqueue split,
+        # using production D1 statements and synthetic agreement tokens in a
+        # fake mailer. Does not execute the Rust renderer or HTTP transport.
+        self.assertEqual(self.move(1, "received", "awaiting_feedback"), 1)
+        self.assertEqual(self.approve("awaiting_feedback", "quote"), 1)
+        old_pdf = self.read_agreement()
+        self.assertEqual(old_pdf, ("quote", "signature"))
+        # Old handler pauses after rendering A, before it claims by ID.
+        self.assertEqual(self.save_price("in_progress", "quote", "signature"), 1)
+        self.assertEqual(self.approve(
+            "awaiting_feedback", "new quote", proof=2, signature="signature B"
+        ), 1)
+        new_pdf = self.read_agreement()
+        self.assertEqual(new_pdf, ("new quote", "signature B"))
+        self.assertEqual(self.invoice_state(), (None, None))
+        queued = []
+        old_claim = self.claim_legacy()
+        if old_claim:
+            queued.append(old_pdf)  # Legacy queues without a fresh agreement read.
+        new_claim = self.claim_named("B")
+        if new_claim:
+            queued.append(new_pdf)
+        self.assertEqual(
+            (queued, new_claim, self.invoice_state()),
+            ([new_pdf], [(1,)], (STAMP, "B")),
+            "a stale legacy PDF must not count as the renewed agreement's invoice",
+        )
+        self.assertEqual(self.release_named("B"), [(1,)])
+        self.assertEqual(self.invoice_state(), (None, None))
+        self.assertEqual(self.claim_named("B-retry"), [(1,)])
 
     def test_already_approved_proof_cannot_move_order_or_claim_success(self):
         # Race: the order is still awaiting feedback, but the proof is already

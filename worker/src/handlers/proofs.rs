@@ -57,6 +57,55 @@ pub(super) fn latest_model_approved(proofs: &[ProofMeta]) -> bool {
         .is_some_and(|p| p.state == ProofState::Approved)
 }
 
+/// The approved proof the customer signs again: the one their `signature` names, unless a newer
+/// one of its kind has taken its place.
+fn signed_proof(signature: &SignatureRecord, proofs: &[ProofMeta]) -> Option<i64> {
+    let approved = |p: &&ProofMeta| {
+        p.state == ProofState::Approved && p.content_type != orders::MODEL_PROOF_TYPE
+    };
+    let signed = match signature.proof_id {
+        Some(id) => proofs.iter().filter(approved).find(|p| p.id == id),
+        None => proofs.iter().filter(approved).max_by_key(|p| p.id),
+    }?;
+    let kind = ProofKind::of(&signed.content_type);
+    proofs
+        .iter()
+        .all(|p| p.id <= signed.id || ProofKind::of(&p.content_type) != kind)
+        .then_some(signed.id)
+}
+
+impl Ctx<'_> {
+    /// What saving `items` does to the customer's signature: with another price than the one they
+    /// signed for, it's taken back and they sign again. `status` is the one the order gets
+    /// otherwise; the one returned replaces it.
+    pub(super) fn sign_again(
+        &self,
+        row: &OrderRow,
+        status: OrderStatus,
+        proofs: &[ProofMeta],
+        items: &[InvoiceItem],
+    ) -> R<Option<(OrderStatus, SignAgain)>> {
+        let pii = &row.order.pii;
+        if FeedbackWrite::CLOSED.contains(&status)
+            || !price_needs_new_signature(&self.invoice_items(pii)?, items)
+        {
+            return Ok(None);
+        }
+        let Some(signature) = self.signature(pii)? else {
+            return Ok(None);
+        };
+        let proof_id = signed_proof(&signature, proofs);
+        let waiting = proof_id.is_some() || proofs.iter().any(|p| p.state == ProofState::Pending);
+        let to = match status {
+            // It holds no day yet, and asking for a signature must not take one.
+            _ if !DATE_HOLDING.contains(&status) => status,
+            _ if waiting => OrderStatus::AwaitingFeedback,
+            _ => OrderStatus::Confirmed,
+        };
+        Ok(Some((to, SignAgain { proof_id })))
+    }
+}
+
 /// The newest print proof of an order.
 pub(super) fn latest_print_proof(proofs: &[ProofMeta]) -> Option<i64> {
     proofs
@@ -253,8 +302,9 @@ pub(super) async fn feedback(ctx: &Ctx<'_>, req: &ApiRequest) -> R<ApiResponse> 
             (None, _) => FeedbackKind::Message,
         },
     });
-    if next == OrderStatus::InProgress && status != OrderStatus::InProgress {
-        ctx.started(&row.order.order_number).await?;
+    // Signed, also when the admin had already moved the order to In progress.
+    if r.approve && !model_only {
+        ctx.signed(&row.order.order_number).await?;
     }
     let row = ctx.reload(&row.order.order_number).await?;
     Ok(json(200, &ctx.status_view(&row).await?))

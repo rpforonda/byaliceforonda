@@ -109,7 +109,7 @@ impl D1Store {
 const ORDER_COLS: &str = "o.id, o.order_number, o.kind, o.status, o.created_at, o.updated_at, o.needed_by, o.occasion, \
     o.banner_size, o.ball_type, o.buy_ball, o.print_material, o.print_colors, o.print_size, o.rush, o.delivery, o.payment, \
     o.name_enc, o.email_enc, o.phone_enc, o.address_enc, o.design_enc, o.admin_notes_enc, o.email_hmac, \
-    o.photo_permission, o.invoice_enc, o.invoice_sent_at, o.signature_enc, o.signed_at";
+    o.photo_permission, o.invoice_enc, o.invoice_sent_at, o.invoice_attempt, o.signature_enc, o.signed_at";
 
 #[derive(Deserialize)]
 struct RawOrder {
@@ -140,6 +140,7 @@ struct RawOrder {
     photo_permission: Option<i64>,
     invoice_enc: String,
     invoice_sent_at: Option<String>,
+    invoice_attempt: Option<String>,
     signature_enc: String,
     signed_at: Option<String>,
 }
@@ -151,6 +152,7 @@ impl RawOrder {
             updated_at: self.updated_at,
             signed_at: self.signed_at,
             invoice_sent_at: self.invoice_sent_at,
+            invoice_attempt: self.invoice_attempt,
             order: NewOrder {
                 order_number: self.order_number,
                 kind: parse_enum(&self.kind)?,
@@ -306,12 +308,13 @@ const INQUIRY_COLS: &str = "id, reference, created_at, updated_at, status, name_
 
 /// Whether the batch's last statement changed a row.
 fn last_changed(results: &[worker::D1Result]) -> bool {
-    results
-        .last()
-        .and_then(|r| r.meta().ok().flatten())
-        .and_then(|m| m.changes)
-        .unwrap_or(0)
-        > 0
+    results.last().is_some_and(changed)
+}
+
+/// Whether the statement changed a row.
+fn changed(result: &worker::D1Result) -> bool {
+    let meta = result.meta().ok().flatten();
+    meta.and_then(|m| m.changes).unwrap_or(0) > 0
 }
 
 #[async_trait(?Send)]
@@ -438,24 +441,110 @@ impl Store for D1Store {
             .await?;
         rows.into_iter().map(RawOrder::into_row).collect()
     }
-    async fn set_invoice(&self, id: i64, enc: &str, now: &str) -> StoreResult<()> {
-        self.run(
-            "UPDATE orders SET invoice_enc = ?1, updated_at = ?2 WHERE id = ?3",
-            &[s(enc), s(now), n(id)],
-        )
-        .await
+    async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool> {
+        let m = &w.order;
+        // Every statement repeats the guard, and the one that changes what it checks comes last.
+        let guard = format!(
+            "{} AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND invoice_enc = ?3 \
+             AND signature_enc = ?4)",
+            move_guard(m)
+        );
+        let read = [
+            n(m.order_id),
+            s(m.from.as_str()),
+            s(w.invoice_was),
+            s(w.signature_was),
+        ];
+        let with = |args: &[JsValue]| [&read[..], args].concat();
+        let mut stmts = Vec::new();
+        if let Some(kind) = m.clear_proof_type {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET data = X'', size = 0 \
+                     WHERE order_id = ?1 AND content_type = ?5 AND {guard}"
+                ),
+                &with(&[s(kind)]),
+            )?);
+        }
+        if let Some(pid) = w.sign_again.and_then(|a| a.proof_id) {
+            stmts.push(self.stmt(
+                &format!(
+                    "UPDATE proofs SET state = 'pending' \
+                     WHERE id = ?5 AND order_id = ?1 AND state = 'approved' AND {guard}"
+                ),
+                &with(&[n(pid)]),
+            )?);
+        }
+        let signature = if w.sign_again.is_some() {
+            ", signature_enc = '', signed_at = NULL, invoice_sent_at = NULL, invoice_attempt = NULL"
+        } else {
+            ""
+        };
+        stmts.push(self.stmt(
+            &format!(
+                "UPDATE orders SET invoice_enc = ?5, status = ?6, updated_at = ?7, \
+                 admin_notes_enc = COALESCE(?8, admin_notes_enc){signature} \
+                 WHERE id = ?1 AND {guard}"
+            ),
+            &with(&[
+                s(w.invoice_enc),
+                s(m.to.as_str()),
+                s(m.now),
+                w.admin_notes_enc.map_or(JsValue::NULL, s),
+            ]),
+        )?);
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        Ok(last_changed(&results))
     }
-    async fn claim_invoice(&self, id: i64, at: &str, again: bool) -> StoreResult<bool> {
-        let claimed = self
-            .stmt(
-                "UPDATE orders SET invoice_sent_at = ?1 \
+    async fn release_invoice(&self, id: i64, attempt: &str) -> StoreResult<bool> {
+        let args = [n(id), s(attempt)];
+        let stmts = vec![
+            self.stmt(
+                "UPDATE orders SET (invoice_sent_at, invoice_attempt) = \
+                 (SELECT sent_at, attempt FROM earlier_invoices WHERE order_id = ?1 \
+                  ORDER BY id DESC LIMIT 1) \
+                 WHERE id = ?1 AND invoice_attempt = ?2 AND invoice_sent_at IS NOT NULL RETURNING id",
+                &args,
+            )?,
+            // The one that took its place back, or `attempt` itself if a newer one had replaced it.
+            self.stmt(
+                "DELETE FROM earlier_invoices WHERE order_id = ?1 AND (attempt = ?2 \
+                 OR attempt IS (SELECT invoice_attempt FROM orders WHERE id = ?1))",
+                &args,
+            )?,
+        ];
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        Ok(results.first().is_some_and(changed))
+    }
+    async fn claim_invoice(
+        &self,
+        id: i64,
+        attempt: &str,
+        at: &str,
+        again: bool,
+    ) -> StoreResult<bool> {
+        let stmts = vec![
+            // An invoice that doesn't count as sent has none before it that would: they failed, or
+            // were for an agreement that was signed anew.
+            self.stmt(
+                "DELETE FROM earlier_invoices WHERE order_id = ?1 \
+                 AND EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND invoice_sent_at IS NULL)",
+                &[n(id)],
+            )?,
+            self.stmt(
+                "INSERT INTO earlier_invoices (order_id, attempt, sent_at) \
+                 SELECT id, invoice_attempt, invoice_sent_at FROM orders \
+                 WHERE id = ?1 AND ?2 AND invoice_sent_at IS NOT NULL",
+                &[n(id), b(again)],
+            )?,
+            self.stmt(
+                "UPDATE orders SET invoice_sent_at = ?1, invoice_attempt = ?4 \
                  WHERE id = ?2 AND (?3 OR invoice_sent_at IS NULL) RETURNING id",
-                &[s(at), n(id), b(again)],
-            )?
-            .first::<i64>(Some("id"))
-            .await
-            .map_err(err)?;
-        Ok(claimed.is_some())
+                &[s(at), n(id), b(again), s(attempt)],
+            )?,
+        ];
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        Ok(last_changed(&results))
     }
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>> {
         #[derive(Deserialize)]
@@ -699,25 +788,29 @@ impl Store for D1Store {
             .await?;
         rows.into_iter().map(RawProof::into_meta).collect()
     }
-    async fn delete_proofs(&self, order_id: i64, ids: &[i64]) -> StoreResult<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let ids = serde_json::to_string(ids).map_err(|e| StoreError::Other(e.to_string()))?;
-        let doomed = "SELECT id FROM proofs WHERE order_id = ?1 AND state != 'approved' \
-                      AND id IN (SELECT value FROM json_each(?2))";
+    async fn remove_proof(&self, order_id: i64, proof_id: i64, now: &str) -> StoreResult<bool> {
+        let ids = [n(order_id), n(proof_id)];
         let stmts = vec![
+            // First, while the proof can still be seen waiting.
             self.stmt(
-                &format!("UPDATE messages SET proof_id = NULL WHERE proof_id IN ({doomed})"),
-                &[n(order_id), s(&ids)],
+                "UPDATE orders SET status = 'confirmed', updated_at = ?3 \
+                 WHERE id = ?1 AND status = 'awaiting_feedback' \
+                 AND EXISTS (SELECT 1 FROM proofs WHERE id = ?2 AND order_id = ?1 AND state = 'pending') \
+                 AND NOT EXISTS (SELECT 1 FROM proofs WHERE id <> ?2 AND order_id = ?1 AND state = 'pending')",
+                &[ids[0].clone(), ids[1].clone(), s(now)],
             )?,
             self.stmt(
-                &format!("DELETE FROM proofs WHERE id IN ({doomed})"),
-                &[n(order_id), s(&ids)],
+                "UPDATE messages SET proof_id = NULL WHERE proof_id IN \
+                 (SELECT id FROM proofs WHERE id = ?2 AND order_id = ?1 AND state != 'approved')",
+                &ids,
+            )?,
+            self.stmt(
+                "DELETE FROM proofs WHERE id = ?2 AND order_id = ?1 AND state != 'approved'",
+                &ids,
             )?,
         ];
-        self.db.batch(stmts).await.map_err(err)?;
-        Ok(())
+        let results = self.db.batch(stmts).await.map_err(err)?;
+        Ok(last_changed(&results))
     }
     async fn replace_proof_crypto(
         &self,
@@ -772,9 +865,14 @@ impl Store for D1Store {
             )?);
         }
         if let Some(sig) = w.signature_enc {
+            // An invoice sent before the first signature still counts, one for an earlier signature
+            // doesn't.
             stmts.push(self.stmt(
                 &format!(
-                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4 WHERE id = ?1 AND {guard}{unmoved}"
+                    "UPDATE orders SET signature_enc = ?3, signed_at = ?4, \
+                     invoice_sent_at = CASE signature_enc WHEN '' THEN invoice_sent_at END, \
+                     invoice_attempt = CASE signature_enc WHEN '' THEN invoice_attempt END \
+                     WHERE id = ?1 AND {guard}{unmoved}"
                 ),
                 &[
                     n(w.order_id),

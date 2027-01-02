@@ -114,11 +114,20 @@ pub(super) async fn admin(
                     "Set the SELLER_NAME, SELLER_ADDRESS and SELLER_IBAN secrets in Cloudflare first.",
                 ));
             }
-            if ctx.send_invoice(&row, true).await? == InvoiceMail::Waiting {
-                return Err(error(
-                    409,
-                    "Add the prices first (and check the customer's email address).",
-                ));
+            match ctx.send_invoice(&row, true).await? {
+                InvoiceMail::Sent | InvoiceMail::AlreadySent => {}
+                InvoiceMail::Waiting => {
+                    return Err(error(
+                        409,
+                        "Add the prices first (and check the customer's email address).",
+                    ));
+                }
+                InvoiceMail::Outdated => {
+                    return Err(error(
+                        409,
+                        "The order changed while the invoice was made, so it wasn't sent. Please try again.",
+                    ));
+                }
             }
             Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
         }
@@ -245,6 +254,15 @@ fn order_moved(now: OrderStatus) -> ApiResponse {
     )
 }
 
+/// The prices or the signature aren't the ones that the admin edited from.
+fn prices_changed() -> ApiResponse {
+    error(
+        412,
+        "The prices changed, the customer signed, or the order moved since you opened it, so \
+         nothing was saved. Open the order again and check it first.",
+    )
+}
+
 pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<ApiResponse> {
     let u: AdminUpdate = parse_json(req)?;
     let row = ctx.reload(n).await?;
@@ -268,10 +286,23 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             ));
         }
     }
-    // The page chose the new status looking at an order that has moved since (the customer
-    // cancelled or signed, say): saving would undo that, so the admin looks again first.
-    if u.status.is_some() && u.status_was.is_some_and(|was| was != row.order.status) {
+    // The page chose the new status or prices looking at an order that has moved since (the
+    // customer cancelled or signed, say): saving would undo that, so the admin looks again first.
+    if (u.status.is_some() || u.invoice_items.is_some())
+        && u.status_was.is_some_and(|was| was != row.order.status)
+    {
         return Err(order_moved(row.order.status));
+    }
+    // The prices were edited from ones that were replaced, or before the customer signed.
+    if u.invoice_items.is_some() {
+        let pii = &row.order.pii;
+        let current = match &u.agreement_was {
+            Some(was) => *was == agreement_revision(pii),
+            None => pii.signature_enc.is_empty(),
+        };
+        if !current {
+            return Err(prices_changed());
+        }
     }
     // One order a day: confirming onto a day another order holds (or a blocked day) needs a
     // deliberate second click.
@@ -284,33 +315,19 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
     {
         return Err(error(409, &format!("{taken} Confirm anyway?")));
     }
-    // First, because it's the only part that can be refused: then nothing else is saved.
-    if let Some(to) = u.status.filter(|to| *to != row.order.status) {
-        let moved = ctx
-            .store
-            .move_order(&StatusMove {
-                order_id: row.id,
-                from: row.order.status,
-                to,
-                needs_free_day: takes_day && !u.allow_double_booking,
-                // 3D proofs are the customer's design files: they go as soon as the order closes.
-                clear_proof_type: FeedbackWrite::CLOSED
-                    .contains(&to)
-                    .then_some(orders::MODEL_PROOF_TYPE),
-                now: &now,
-            })
-            .await
-            .map_err(store_err)?;
-        if !moved {
-            return Err(order_moved(ctx.reload(n).await?.order.status));
-        }
-    }
-    if let Some(notes) = &u.admin_notes {
-        ctx.store
-            .set_admin_notes(row.id, &ctx.enc(notes)?, &now)
-            .await
-            .map_err(store_err)?;
-    }
+    let mut change = StatusMove {
+        order_id: row.id,
+        from: row.order.status,
+        to: u.status.unwrap_or(row.order.status),
+        needs_free_day: takes_day && !u.allow_double_booking,
+        // 3D proofs are the customer's design files: they go as soon as the order closes.
+        clear_proof_type: u
+            .status
+            .is_some_and(|to| to != row.order.status && FeedbackWrite::CLOSED.contains(&to))
+            .then_some(orders::MODEL_PROOF_TYPE),
+        now: &now,
+    };
+    let notes_enc = u.admin_notes.as_deref().map(|n| ctx.enc(n)).transpose()?;
     // The prices the customer saw before this save, to tell them only when those change.
     // Read only when prices are saved: they bind to the latest print proof.
     let proofs = match u.invoice_items {
@@ -322,6 +339,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
         None => Vec::new(),
     };
     let shown_before = ctx.visible_quote(&row.order.pii, &proofs)?.items;
+    let mut sign_again = None;
     if let Some(items) = &u.invoice_items {
         let items: Vec<InvoiceItem> = items
             .iter()
@@ -339,15 +357,45 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
         let enc = if items.is_empty() {
             String::new()
         } else {
-            let stored = StoredInvoice::Quote(Quote { items, proof_id });
+            let stored = StoredInvoice::Quote(Quote {
+                items: items.clone(),
+                proof_id,
+            });
             ctx.enc(&serde_json::to_string(&stored).map_err(|e| internal("json", e))?)?
         };
-        ctx.store
-            .set_invoice(row.id, &enc, &now)
+        if let Some((to, again)) = ctx.sign_again(&row, change.to, &proofs, &items)? {
+            change.to = to;
+            sign_again = Some(again);
+        }
+        // With the status and the notes in one write, so that a refusal saves none of them.
+        let saved = ctx
+            .store
+            .save_prices(&PriceWrite {
+                order: change.clone(),
+                admin_notes_enc: notes_enc.as_deref(),
+                invoice_enc: &enc,
+                invoice_was: &row.order.pii.invoice_enc,
+                signature_was: &row.order.pii.signature_enc,
+                sign_again,
+            })
             .await
             .map_err(store_err)?;
+        if !saved {
+            return Err(prices_changed());
+        }
+    } else {
+        // The move first: it's the only part that can be refused, and then nothing is saved.
+        if change.to != change.from && !ctx.store.move_order(&change).await.map_err(store_err)? {
+            return Err(order_moved(ctx.reload(n).await?.order.status));
+        }
+        if let Some(notes) = &notes_enc {
+            ctx.store
+                .set_admin_notes(row.id, notes, &now)
+                .await
+                .map_err(store_err)?;
+        }
     }
-    let status = u.status.unwrap_or(row.order.status);
+    let status = change.to;
     let became_started = status == OrderStatus::InProgress
         && (row.order.status != OrderStatus::InProgress || u.invoice_items.is_some());
     let mut invoice_sent = false;
@@ -365,7 +413,7 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
                     order_number: fresh.order.order_number.clone(),
                 });
             }
-            InvoiceMail::Waiting | InvoiceMail::AlreadySent => {}
+            InvoiceMail::Waiting | InvoiceMail::AlreadySent | InvoiceMail::Outdated => {}
         }
     }
     // Prices the customer can now see that differ from what they saw. The invoice email
@@ -382,6 +430,9 @@ pub(super) async fn admin_update(ctx: &Ctx<'_>, req: &ApiRequest, n: &str) -> R<
             let shown = ctx.visible_quote(&fresh.order.pii, &proofs_now)?.items;
             if !shown.is_empty() && shown != shown_before {
                 ctx.tell_customer(&fresh, UpdateKind::Price).await;
+            } else if sign_again.is_some_and(|a| a.proof_id.is_some()) {
+                // No price on the page, but a proof that waits for a signature again.
+                ctx.tell_customer(&fresh, UpdateKind::Proof).await;
             }
         }
     }
@@ -545,15 +596,20 @@ pub(super) async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str)
     }
     let now = ctx.now();
     // The new proof replaces the earlier ones of its kind that weren't approved: one version
-    // to look at, and less space used.
+    // to look at, and less space used. A new model also replaces the print sliced from the old
+    // one.
     let kind = ProofKind::of(&declared);
+    let outdated = |p: &ProofMeta| {
+        let other = ProofKind::of(&p.content_type);
+        other == kind || (kind == ProofKind::Model && other == ProofKind::Print)
+    };
     let replaced: Vec<i64> = ctx
         .store
         .proofs_for_order(row.id)
         .await
         .map_err(store_err)?
         .into_iter()
-        .filter(|p| p.state != ProofState::Approved && ProofKind::of(&p.content_type) == kind)
+        .filter(|p| p.state != ProofState::Approved && outdated(p))
         .map(|p| p.id)
         .collect();
     let meta = ProofMeta {
@@ -592,7 +648,8 @@ pub(super) async fn admin_upload_proof(ctx: &Ctx<'_>, req: &ApiRequest, n: &str)
 }
 
 /// Removes one of the order's proofs that the customer hasn't approved. Approved proofs are the
-/// signed record and stay.
+/// signed record and stay. With no other proof waiting for the customer, the order goes back to
+/// Confirmed.
 pub(super) async fn admin_remove_proof(ctx: &Ctx<'_>, n: &str, id: &str) -> R<ApiResponse> {
     let row = ctx.reload(n).await?;
     let id: i64 = id.parse().map_err(|_| error(404, "No such proof."))?;
@@ -604,15 +661,18 @@ pub(super) async fn admin_remove_proof(ctx: &Ctx<'_>, n: &str, id: &str) -> R<Ap
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| error(404, "No such proof."))?;
-    if proof.state == ProofState::Approved {
+    // Approved before the admin asked, or while they did.
+    let removed = proof.state != ProofState::Approved
+        && ctx
+            .store
+            .remove_proof(row.id, id, &ctx.now())
+            .await
+            .map_err(store_err)?;
+    if !removed {
         return Err(error(
             409,
             "The customer approved this proof, so it stays as the signed record.",
         ));
     }
-    ctx.store
-        .delete_proofs(row.id, &[id])
-        .await
-        .map_err(store_err)?;
     Ok(json(200, &ctx.admin_detail(&ctx.reload(n).await?).await?))
 }

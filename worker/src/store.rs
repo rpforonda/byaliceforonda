@@ -70,6 +70,15 @@ pub struct OrderRow {
     pub order: NewOrder,
     pub signed_at: Option<String>,
     pub invoice_sent_at: Option<String>,
+    /// The [`Store::claim_invoice`] behind `invoice_sent_at`. Means nothing without it.
+    pub invoice_attempt: Option<String>,
+}
+
+impl OrderRow {
+    /// Whether the order's invoice counts as sent, and by this attempt.
+    pub fn invoice_sent_by(&self, attempt: &str) -> bool {
+        self.invoice_sent_at.is_some() && self.invoice_attempt.as_deref() == Some(attempt)
+    }
 }
 
 /// Statuses whose order holds its date: the studio makes at most one order a day.
@@ -151,6 +160,31 @@ pub struct StatusMove<'a> {
     pub now: &'a str,
 }
 
+/// New prices for an order, and what the admin changed with them. See [`Store::save_prices`].
+#[derive(Debug, Clone)]
+pub struct PriceWrite<'a> {
+    /// The order, the status it was read with and the one it gets, often the same.
+    pub order: StatusMove<'a>,
+    /// New admin notes (encrypted), or `None` to leave them.
+    pub admin_notes_enc: Option<&'a str>,
+    /// The new prices (encrypted), empty for none.
+    pub invoice_enc: &'a str,
+    /// The prices and the signed agreement (both encrypted) as read, empty if there were none: the
+    /// write only goes through while they're still the ones on the order.
+    pub invoice_was: &'a str,
+    pub signature_was: &'a str,
+    /// The customer signed for another price and has to sign again.
+    pub sign_again: Option<SignAgain>,
+}
+
+/// Takes an order's signature back, so that the customer signs again. The invoice that went out
+/// with it no longer counts as sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignAgain {
+    /// The approved proof that waits for the customer again.
+    pub proof_id: Option<i64>,
+}
+
 /// What one piece of customer feedback writes. See [`Store::apply_feedback`].
 #[derive(Debug, Clone)]
 pub struct FeedbackWrite<'a> {
@@ -162,7 +196,8 @@ pub struct FeedbackWrite<'a> {
     /// (status the order had when read, status to leave it with; the same one to stay). With it,
     /// nothing is written unless the order still has the status it was read with.
     pub status: Option<(OrderStatus, OrderStatus)>,
-    /// The signed agreement (encrypted JSON) that comes with an approval.
+    /// The signed agreement (encrypted JSON) that comes with an approval. When it takes the place
+    /// of an earlier one, the invoice sent before it no longer counts and a new one goes out.
     pub signature_enc: Option<&'a str>,
     /// The saved prices (encrypted) as read when an approval was checked against them: the
     /// write only goes through if they haven't changed since.
@@ -243,10 +278,25 @@ pub trait Store {
     ) -> StoreResult<bool>;
     /// Every order whose email has this keyed hash, newest first.
     async fn orders_by_email_hmac(&self, email_hmac: &str) -> StoreResult<Vec<OrderRow>>;
-    async fn set_invoice(&self, order_id: i64, invoice_enc: &str, now: &str) -> StoreResult<()>;
-    /// Records that the invoice goes out now. Unless `again`, only the first caller gets `true`;
-    /// `false` means it already went out, so whoever asked must not send it.
-    async fn claim_invoice(&self, order_id: i64, at: &str, again: bool) -> StoreResult<bool>;
+    /// Saves an order's prices with the rest of a [`PriceWrite`], all together or not at all.
+    /// `false`, having written nothing, when the prices changed, the customer signed, or the order
+    /// moved (or its day was taken), in the meantime.
+    async fn save_prices(&self, w: &PriceWrite<'_>) -> StoreResult<bool>;
+    /// Records that the invoice goes out now, as `attempt`, a new name each time. Unless `again`,
+    /// only the first caller gets `true`; `false` means it already went out, so whoever asked must
+    /// not send it. What went out before is kept for [`release_invoice`](Self::release_invoice).
+    async fn claim_invoice(
+        &self,
+        order_id: i64,
+        attempt: &str,
+        at: &str,
+        again: bool,
+    ) -> StoreResult<bool>;
+    /// Takes back [`claim_invoice`](Self::claim_invoice), because the email of `attempt` failed or
+    /// was never queued. An earlier sending of the same agreement that hasn't failed counts again;
+    /// without one the invoice counts as not sent. `false` when the order's invoice isn't sent by
+    /// `attempt` (any more): what the order shows stays then.
+    async fn release_invoice(&self, order_id: i64, attempt: &str) -> StoreResult<bool>;
     /// (needed_by, order number) of orders in [`DATE_HOLDING`] statuses due on or after `from`.
     async fn held_days(&self, from: &str) -> StoreResult<Vec<(String, String)>>;
     /// Days blocked by hand, on or after `from`, sorted.
@@ -294,9 +344,10 @@ pub trait Store {
     async fn proof_data(&self, proof_id: i64) -> StoreResult<Option<Vec<u8>>>;
     /// Every proof, without its image (for key rotation).
     async fn all_proofs(&self) -> StoreResult<Vec<ProofMeta>>;
-    /// Deletes these proofs of the order, skipping any that were approved meanwhile. Messages
-    /// about them stay, no longer tied to a proof.
-    async fn delete_proofs(&self, order_id: i64, proof_ids: &[i64]) -> StoreResult<()>;
+    /// Deletes one of the order's proofs. Messages about it stay, no longer tied to a proof. When
+    /// it was the last one waiting for the customer, an order in Awaiting feedback goes back to
+    /// Confirmed. `false`, having written nothing, when the proof is gone or approved.
+    async fn remove_proof(&self, order_id: i64, proof_id: i64, now: &str) -> StoreResult<bool>;
     /// Replaces a proof's encrypted note and file (key rotation), only while the stored file is
     /// still `old_len` bytes. `false`: the file was wiped or the proof removed meanwhile, and
     /// nothing changed.
